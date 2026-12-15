@@ -9,6 +9,9 @@ namespace FinEduApp;
 
 public partial class ModelMenu : UserControl
 {
+    private const double MenuSurfaceWidth = 360;
+    private const double EffortSurfaceWidth = 316;
+
     internal event Action<ModelInfo>? ModelPicked;
     internal event Action<string>? EffortPicked;
     internal event Action? ResetRequested;
@@ -27,6 +30,7 @@ public partial class ModelMenu : UserControl
     {
         InitializeComponent();
         Menu.PlacementTarget = Pill;
+        EffortControl.EffortChosen += key => EffortPicked?.Invoke(key);
         Loaded += (_, _) => HookWindow();
     }
 
@@ -90,7 +94,9 @@ public partial class ModelMenu : UserControl
         ModelsNotice.Visibility = notice.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         RefreshModels.IsEnabled = canRefresh && !busy;
         BuildModelList();
-        BuildEffortList(selected, effectiveEffort);
+        EffortControl.SetState(selected?.Id, selected?.Name, BuildEffortOptions(selected), effectiveEffort, !busy);
+        EffortHint.Text = selected != null && selected.Levels.Length == 0 ? "该模型没有可选的思考档位，将使用「关闭」。" : "";
+        EffortHint.Visibility = EffortHint.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void BuildModelList()
@@ -134,39 +140,13 @@ public partial class ModelMenu : UserControl
         }
     }
 
-    private void BuildEffortList(ModelInfo? model, string effectiveEffort)
+    private static List<EffortOption> BuildEffortOptions(ModelInfo? model)
     {
-        EffortList.Children.Clear();
-        var options = new List<(string Key, string Text)> { ("none", "关闭") };
-        if (model != null) foreach (var level in model.Levels) options.Add((level, EffortText(level)));
-        foreach (var (key, text) in options)
-        {
-            var isSelected = effectiveEffort == key;
-            var grid = new Grid();
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            grid.Children.Add(new TextBlock
-            {
-                Text = text, FontSize = 13, VerticalAlignment = VerticalAlignment.Center,
-                FontWeight = isSelected ? FontWeights.SemiBold : FontWeights.Normal,
-                Foreground = (Brush)FindResource(isSelected ? "Teal" : "Ink")
-            });
-            var check = new TextBlock
-            {
-                Text = "\uE73E", FontFamily = new FontFamily("Segoe MDL2 Assets"), FontSize = 13,
-                Foreground = (Brush)FindResource("Teal"), VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(8, 0, 2, 0), Visibility = isSelected ? Visibility.Visible : Visibility.Hidden
-            };
-            Grid.SetColumn(check, 1);
-            grid.Children.Add(check);
-            var safeKey = string.Concat(key.Select(c => char.IsLetterOrDigit(c) ? c : '_'));
-            var row = RowButton(grid, $"EffortOption_{safeKey}", $"思考等级：{text}", isSelected);
-            var picked = key;
-            row.Click += (_, _) => ChooseEffort(picked);
-            EffortList.Children.Add(row);
-        }
-        EffortHint.Text = model != null && model.Levels.Length == 0 ? "该模型没有可选的思考档位，将使用「关闭」。" : "";
-        EffortHint.Visibility = EffortHint.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        var options = new List<EffortOption>();
+        if (model == null || model.Levels.Length == 0) return options;
+        options.Add(new EffortOption("none", EffortText("none")));
+        foreach (var level in model.Levels) options.Add(new EffortOption(level, EffortText(level)));
+        return options;
     }
 
     private Button RowButton(UIElement content, string automationId, string automationName, bool selectedRow)
@@ -240,16 +220,21 @@ public partial class ModelMenu : UserControl
     {
         if (!EffortRow.IsEnabled) return;
         ShowView(EffortView);
-        EffortList.Children.OfType<Button>().FirstOrDefault(x => AutomationProperties.GetHelpText(x) == "已选中")?.Focus();
-        FocusFirst(EffortList, EffortBack);
+        Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(() =>
+        {
+            if (EffortControl.IsEnabled) EffortControl.Focus();
+            else EffortBack.Focus();
+        }));
     }
 
     private void BackToMain(object sender, RoutedEventArgs e)
     {
+        var fromEffort = EffortView.Visibility == Visibility.Visible;
         ShowView(MainView);
         Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(() =>
         {
-            if (ModelRow.IsEnabled) ModelRow.Focus();
+            if (fromEffort && EffortRow.IsEnabled) EffortRow.Focus();
+            else if (ModelRow.IsEnabled) ModelRow.Focus();
         }));
     }
 
@@ -270,12 +255,6 @@ public partial class ModelMenu : UserControl
     {
         Close();
         ModelPicked?.Invoke(model);
-    }
-
-    private void ChooseEffort(string key)
-    {
-        Close();
-        EffortPicked?.Invoke(key);
     }
 
     private void MenuOpened(object? sender, EventArgs e)
@@ -299,9 +278,10 @@ public partial class ModelMenu : UserControl
         var window = Window.GetWindow(this);
         if (window == null) return;
         var pos = Pill.TranslatePoint(new Point(0, 0), window);
-        // The popup has a 12px transparent margin for its shadow and a 300px surface; align the
+        // The popup has a 12px transparent margin for its shadow and the surface width; align the
         // surface's right edge with the pill, then keep it inside the window.
-        var left = Math.Clamp(pos.X + Pill.ActualWidth - 312, 8, Math.Max(8, window.ActualWidth - 308));
+        var left = Math.Clamp(pos.X + Pill.ActualWidth - (Surface.Width + 12), 8,
+            Math.Max(8, window.ActualWidth - (Surface.Width + 8)));
         Menu.HorizontalOffset = left - pos.X;
     }
 
@@ -310,6 +290,10 @@ public partial class ModelMenu : UserControl
         MainView.Visibility = ReferenceEquals(view, MainView) ? Visibility.Visible : Visibility.Collapsed;
         ModelsView.Visibility = ReferenceEquals(view, ModelsView) ? Visibility.Visible : Visibility.Collapsed;
         EffortView.Visibility = ReferenceEquals(view, EffortView) ? Visibility.Visible : Visibility.Collapsed;
+        // The effort view is a compact panel (smaller slider), so the popup narrows while it is shown
+        // and keeps its right edge aligned with the pill.
+        Surface.Width = ReferenceEquals(view, EffortView) ? EffortSurfaceWidth : MenuSurfaceWidth;
+        PositionMenu();
     }
 
     private void FocusFirst(Panel panel, Button fallback)

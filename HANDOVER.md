@@ -7,7 +7,7 @@
 
 - 产品：**FinEdu**（仓库文件夹仍叫 `FinEdu-App-main`，可执行文件/命名空间/数据目录仍是 `FinEduApp`，这是有意的兼容决定，不要改）。
 - 形态：Windows 桌面应用 = WPF（.NET 8，`desktop/`）+ 本机 FastAPI 子进程（Python 3.11+，`backend/`）。Python 子进程只监听 `127.0.0.1` 随机端口，由 WPF 启动并管理生命周期。
-- 功能：知识答疑 / 备课设计 / 练习生成 / 作业点评四种**独立单次任务**；可并行提交、排队、取消、复制结果；模型列表与思考档位从 DeepSeek `/models` 读取，生成请求不再写死 4096 tokens。
+- 功能：知识答疑 / 备课设计 / 练习生成 / 作业点评四种**独立单次任务**；可并行提交、排队、取消、复制结果；模型列表与思考档位从 DeepSeek `/models` 读取，生成请求不再写死 4096 tokens；思考档位用带角色跑动光效的滑块浮层选择（参考 dsh-reasoning-effort 浅色主题，C#/WPF 重写，MIT 声明见 `THIRD_PARTY_NOTICES.md`）。
 - 密钥：前端密码框 → DPAPI(CurrentUser) 封装 → 后端校验/内存持有；可选再经 DPAPI 写入 `%LOCALAPPDATA%\FinEduApp\key.dpapi`。前端从不读回密钥。
 - 当前验证：**20 项离线自动化测试通过**；构建 0 警告 0 错误。真实 DeepSeek 联机验收独立进行，自动化使用模拟服务与假密钥。
 - 构建前查看 `git status` 并关闭正在运行的 `FinEduApp.exe` 实例。
@@ -46,7 +46,11 @@ Get-Process FinEduApp -ErrorAction SilentlyContinue
 | `app-meta.json` | 程序元数据（`name`/`version`/`codename`/`description`），前端启动时读取 | 仓库根目录副本优先；构建会把根副本拷到 exe 旁；改后**重启生效**，无需重编译 |
 | `desktop/AppMeta.cs` | 元数据加载与清洗（根优先→exe 旁回退；缺失/损坏回退默认；codename 白名单式清洗） | 与 `tests/test_metadata.py`、`README.md`「程序元数据」同步 |
 | `desktop/MainWindow.xaml` / `.xaml.cs` | 主界面、四种模式（选中标记滑动与文案淡入动画）、任务列表、轮询、取消、后端断连恢复、窗口适配、`ApplyMeta` | **最热文件**；同一时间只允许一个 AI 改；不要改 `Title`/`AutomationId` 约定（见 §8） |
-| `desktop/ModelMenu.xaml` / `.xaml.cs` | 输入区右下的「模型与思考」胶囊与浮层菜单（模型/思考两行入口、模型列表与刷新、思考档位、恢复默认、主菜单/子视图与 Esc 层级） | 只做展示与事件回调（`ModelPicked`/`EffortPicked`/`ResetRequested`/`RefreshRequested`）；状态与 `/models` 请求在 `MainWindow.xaml.cs`；显式 `none`（关闭）不能被归一成默认档；改 UIA id 同步 §8 |
+| `desktop/ModelMenu.xaml` / `.xaml.cs` | 输入区右下的「模型与思考」胶囊与浮层菜单（模型/思考两行入口、模型列表与刷新、思考滑块宿主、恢复默认、主菜单/子视图与 Esc 层级） | 只做展示与事件回调（`ModelPicked`/`EffortPicked`/`ResetRequested`/`RefreshRequested`）；状态与 `/models` 请求在 `MainWindow.xaml.cs`；显式 `none`（关闭）不能被归一成默认档；浮层宽度按视图自适应（主菜单/模型 360、思考滑块 316，`MenuSurfaceWidth`/`EffortSurfaceWidth`）且右对齐胶囊；思考视图内嵌 `EffortSlider`，选档保持打开、选模型关闭；改 UIA id 同步 §8 |
+| `desktop/EffortSlider.cs` | 思考等级滑块控件：圆角轨道 + 波纹/粒子/速度线/光晕/拖拽尾迹 + 角色跑动；点击/拖动（拖动中实时预览档位与选中刻度，松手吸附提交）、键盘 `←`/`→`/`Home`/`End`；`EffortChosen` 回调；`SetState(modelId, modelName, options, currentEffort, enabled)` | 布局/视觉常量集中在顶部（当前 `PreferredHeight 82`、`TrackTop 10`、`TrackHeight 26`、`RunnerWidth 33`/`RunnerHeight 45`、`NameTop 66` 等）；改尺寸须同步 `ModelMenu.xaml` 的 `EffortControl.Height`、`ModelMenu.xaml.cs` 的 `EffortSurfaceWidth` 与 §7 轨道几何；参考 `THIRD_PARTY_NOTICES.md`，勿删 MIT 声明；`EffortSlider` 是 Grid，无 AutomationPeer，UIA 只能看到 `EffortName`（§8） |
+| `desktop/RunnerThemes.cs` | 9 个模型家族（DeepSeek/OpenAI/Claude/Gemini/Grok/Kimi/GLM/Qwen/MiniMax）的浅色跑道配色、角色精灵帧读取与模型家族探测 | 家族探测顺序/正则仿参考 `runners.ts`（先 id 末段、再整 id 与显示名，fallback DeepSeek）；配色仿 `track-themes.ts` 浅色；新增家族须同时加精灵、配色与 `THIRD_PARTY_NOTICES.md` |
+| `desktop/Assets/Runners/` | 9 张 16 帧角色精灵（80×110）与 `LICENSE.txt`（MIT，取自 dsh-reasoning-effort） | 由 csproj `<Resource Include="Assets\Runners\*.png" />` 内嵌；不要改图/删许可；改动同步 `THIRD_PARTY_NOTICES.md` 与 `RunnerThemes.cs` |
+| `THIRD_PARTY_NOTICES.md` | 第三方来源、许可与修改说明（dsh-reasoning-effort，MIT） | 必须随仓库保留；新增/替换第三方素材或扩大移植范围时同步 |
 | `desktop/Backend.cs` | 启动/握手/停子进程、HTTP 客户端、模型列表、DPAPI 封装、`Exited` 事件、`Status`/`JobInfo` 记录 | 改接口字段必须同步 `backend/api.py` 与 `MainWindow.xaml.cs` |
 | `desktop/KeyWindow.xaml` / `.xaml.cs` | 密钥设置对话框（PasswordBox/SecureString、记住开关、移除确认） | 不要用 `PasswordBox.Password` 回读密钥；`Remember` 初值来自 `status.Remembered` |
 | `desktop/CaptionButtons.xaml` / `.xaml.cs` | 自绘标题栏按钮 + NativeWindow 命中测试（保证 Snap 布局、最大化可点） | 动窗口边缘/最大化前先读它和 `FitToWorkArea` |
@@ -61,7 +65,7 @@ Get-Process FinEduApp -ErrorAction SilentlyContinue
 | `tests/test_metadata.py` | `app-meta.json` 契约（5 项） | 改元数据字段/格式时同步；**测试会读仓库根 JSON**，验证改值后要还原 |
 | `Start.cmd` | 找 Python → 建/校验 venv → 装依赖 → 缺 exe 时构建 → 校验 Runtime → 启动 | ASCII + CRLF；`cmd` 语法，不要用 PowerShell；改动必须做 fresh 副本验证 |
 | `README.md` / `CHANGELOG.md` / `HANDOVER.md` | 使用说明 / 变更日志 / 本文 | 每个改动都要追加 CHANGELOG；本文件在重大变更后更新 |
-| `FinEdu-preview.png` | README 界面预览（1160×790，干净无其他窗口遮挡） | UI 改动后重截替换同名文件；旧名 `FinEduApp-preview.png` 已废弃 |
+| `FinEdu-preview.png` / `FinEdu-effort.png` | README 主界面预览 / 思考滑块演示截图（均 1160×790，干净无其他窗口遮挡） | UI 改动后重截替换同名文件；旧名 `FinEduApp-preview.png` 已废弃；截图前关闭其他遮挡窗口/覆盖层 |
 | `LICENSE` / `.gitignore` / `.gitattributes` | 许可 / 忽略（`.venv`、`.tools`、`bin/obj`、`*.dpapi` 等）/ 行尾（`*.cmd` 强制 CRLF） | 构建产物不提交 |
 
 ## 3. 接口契约（改一侧必须同步另一侧 + 测试）
@@ -84,7 +88,7 @@ Get-Process FinEduApp -ErrorAction SilentlyContinue
 - 并发：最多 3 个生成请求和 12 个等待任务；每个生成任务最长 30 分钟（不含排队）。另预留一个上游连接用于模型目录，目录刷新串行，每次远端请求最长 9 秒。
 - 错误文案（`detail`，前端原样显示）：`请先配置 DeepSeek 密钥。`、`任务队列已满，请等待或取消其他任务。`、`任务不存在或已过期。`、`请检查任务类型、输入长度及所选模型参数。`、`请输入有效的 Secret Key，不含空格或换行。`、`密钥解密失败，请重新输入。`、`密钥存储不可用，未更改配置。`、`拒绝访问。`、`请求大小无效。`
 - 生成失败文案（写入 `job.error`）为固定中文提示，不透传远端错误正文。`finish_reason == "length"` 时保留部分答案并提示截断；如果没有正文，则提示降低思考等级或缩小范围。
-- 上游请求体按界面选择生成：`model` 来自 `/models`，`reasoning_effort` 来自思考档位（胶囊浮层中的「思考」）。思考关闭时只发送 `thinking={"type":"disabled"}`。存在远端 `max_output_tokens` 时原样作为 `max_tokens`，否则不发送该字段。不自动续写或增加计费请求；答案中若出现明文密钥会被替换为 `[已隐藏]`。
+- 上游请求体按界面选择生成：`model` 来自 `/models`，`reasoning_effort` 来自思考滑块当前档位。思考关闭时只发送 `thinking={"type":"disabled"}`，不发送 `reasoning_effort`。存在远端 `max_output_tokens` 时原样作为 `max_tokens`，否则不发送该字段。不自动续写或增加计费请求；答案中若出现明文密钥会被替换为 `[已隐藏]`。
 
 ## 4. 红线（任何 AI 都不要做）
 
@@ -92,8 +96,9 @@ Get-Process FinEduApp -ErrorAction SilentlyContinue
 2. **不弱化后端边界**：不开放 `docs/openapi`、不放宽 `X-FinEdu-Session`/`Origin`/大小限制、不开启代理/重定向（`trust_env=False`、`UseProxy=false`、`AllowAutoRedirect=false`）、不把上游错误正文透传给前端、后端仍只绑 `127.0.0.1`、仍单进程（多 worker 会破坏调度器状态）。
 3. **不要改**：exe 名 `FinEduApp.exe`、命名空间 `FinEduApp`、数据目录 `%LOCALAPPDATA%\FinEduApp`、`Start.cmd` 文件名；不要重新加回顶部 `deepseek-flash` 胶囊（用户明确要求去掉）；不要提交 `bin/`、`obj/`、`.venv/`、`.tools/`、`*.dpapi`、个人截图/临时调试文件；不要删除用户的 `%LOCALAPPDATA%\FinEduApp\key.dpapi`（除非清理自己测试产生的假密钥并确认）。
 4. **不要同时**：两个 AI 同时 `dotnet build` 到同一 `desktop\bin`；同时启动多个 app 实例；一边改 `app-meta.json` 一边跑 `tests/test_metadata.py`（测试读仓库根文件）；同时改同一个共享文件（见 §5）。
-5. **UI 文案与交互**：中文界面、固定错误提示、`AutomationId`（`BrandName`、`VersionPillText`、`KeyState`、`Settings`、`Run`、`Prompt`、`Answer`、`History`、`Stop`、`Copy`、`LengthLabel`、`Question`、`Hint`、`Example`、`ModelPill`、`PillModel`、`PillEffort`、`ModelRow`、`EffortRow`、`ResetDefault`、`ModelsBack`、`RefreshModels`、`ModelOption_<id>`、`EffortOption_<key>`、`NoticeText`、`RetryModels`、`ModelsNotice`）被冒烟脚本/UIA 使用，改名前先全仓搜索并同步说明；最小窗口 950×660、默认 1160×790。
+5. **UI 文案与交互**：中文界面、固定错误提示、`AutomationId`（`BrandName`、`VersionPillText`、`KeyState`、`Settings`、`Run`、`Prompt`、`Answer`、`History`、`Stop`、`Copy`、`LengthLabel`、`Question`、`Hint`、`Example`、`ModelPill`、`PillModel`、`PillEffort`、`ModelRow`、`EffortRow`、`ResetDefault`、`ModelsBack`、`RefreshModels`、`ModelOption_<id>`、`EffortBack`、`EffortName`、`EffortHint`、`NoticeText`、`RetryModels`、`ModelsNotice`）被冒烟脚本/UIA 使用，改名前先全仓搜索并同步说明；思考子视图已改为滑块，不再有 `EffortOption_*` 行；`EffortSlider` 为 Grid、无 AutomationPeer；最小窗口 950×660、默认 1160×790。
 6. **不要把真实 API Key、学生个人信息写进任何文件/提交/截图**。
+7. **第三方许可**：`desktop/Assets/Runners/*.png`、`desktop/RunnerThemes.cs`、`desktop/EffortSlider.cs` 与 `THIRD_PARTY_NOTICES.md` 中 dsh-reasoning-effort（MIT）的署名、许可全文与修改说明不得删除或含糊化；替换素材/扩大移植范围时同步更新声明。
 
 ## 5. 多 AI 并行分工（关键）
 
@@ -101,14 +106,14 @@ Get-Process FinEduApp -ErrorAction SilentlyContinue
 
 | 工作包 | 建议 owner 写域 | 不要碰 | 适用任务 |
 |---|---|---|---|
-| **A. 桌面界面/交互** | `desktop/MainWindow.xaml`、`MainWindow.xaml.cs`、`ModelMenu.*`、`KeyWindow.*`、`CaptionButtons.*`、`App.xaml*` | `backend/*`、`Backend.cs`、`Start.cmd` | 布局/主题/模式/快捷键/任务列表/结果区/窗口行为/模型与思考浮层 |
+| **A. 桌面界面/交互** | `desktop/MainWindow.xaml`、`MainWindow.xaml.cs`、`ModelMenu.*`、`EffortSlider.cs`、`RunnerThemes.cs`、`desktop/Assets/Runners/*`、`KeyWindow.*`、`CaptionButtons.*`、`App.xaml*` | `backend/*`、`Backend.cs`、`Start.cmd` | 布局/主题/模式/快捷键/任务列表/结果区/窗口行为/模型与思考浮层/思考滑块视觉 |
 | **B. 桌面服务层** | `desktop/Backend.cs`、`desktop/FinEduApp.csproj`、`app.manifest` | 后端文案/契约（需与 C 对齐）、`MainWindow.xaml.cs` | 启动握手/重启/HTTP 超时/DPAPI 封装/程序集版本 |
 | **C. 后端** | `backend/*.py`、`tests/test_service.py`、`tests/test_framing.py` | `desktop/*` | 调度/超时/错误映射/提示词/模型/鉴权/大小限制 |
 | **D. 启动脚本/环境** | `Start.cmd`（仓库根；根目录 wrapper 仅在必要时） | `.venv`/`.tools` 内容（不提交） | 首次安装、修复 venv、SDK/Runtime 探测、启动提示 |
-| **E. 元数据/文档** | `app-meta.json`、`desktop/AppMeta.cs`、`README.md`、`CHANGELOG.md`、`FinEdu-preview.png`、`HANDOVER.md` | 业务逻辑文件 | 品牌/版本/代号/元数据字段/文档/预览图 |
+| **E. 元数据/文档** | `app-meta.json`、`desktop/AppMeta.cs`、`README.md`、`CHANGELOG.md`、`FinEdu-preview.png`、`FinEdu-effort.png`、`THIRD_PARTY_NOTICES.md`、`HANDOVER.md` | 业务逻辑文件 | 品牌/版本/代号/元数据字段/文档/预览图/第三方声明 |
 | **F. 测试/QA** | 新增测试文件（如 `tests/test_ui_*.py`、`tests/ui_smoke.ps1`）、独立验证报告 | 不改他人测试与源码（发现问题交 owner 修） | 回归矩阵、边界、UIA 冒烟、发布前验收 |
 
-**共享文件清单（必须串行/单一写者）**：`CHANGELOG.md`（各包在顶部 `## [版本]` 下追加自己的条目；合并冲突按版本号排）、`README.md`、`app-meta.json`（E 包 owner）、`desktop/MainWindow.xaml.cs` 与 `desktop/ModelMenu.*`（A 包）、`desktop/Backend.cs`（B 包）、`tests/test_service.py`（C 包）、`FinEdu-preview.png`（UI 变更后由 A/E 统一重截）。
+**共享文件清单（必须串行/单一写者）**：`CHANGELOG.md`（各包在顶部 `## [版本]` 下追加自己的条目；合并冲突按版本号排）、`README.md`、`app-meta.json`（E 包 owner）、`desktop/MainWindow.xaml.cs`、`desktop/ModelMenu.*`、`desktop/EffortSlider.cs` 与 `desktop/RunnerThemes.cs`（A 包）、`desktop/Backend.cs`（B 包）、`tests/test_service.py`（C 包）、`FinEdu-preview.png` / `FinEdu-effort.png`（UI 变更后由 A/E 统一重截）、`THIRD_PARTY_NOTICES.md`（素材/许可变更时同步）。
 
 **并行操作纪律**
 - 构建：先关掉正在运行的 `FinEduApp.exe`；`dotnet build` 串行执行（输出目录文件锁）。构建完再启动 app。
@@ -144,10 +149,17 @@ Get-Process FinEduApp -ErrorAction SilentlyContinue
 - 模型元数据读取与请求体参数（`thinking`、`reasoning_effort`、可选 `max_tokens`）在 `backend/agent.py`；同步 `tests/test_service.py` 的 mock 断言（若断言了 body）与 `README.md`。改完需真实 Key 实测确认（当前未实测）。
 
 **改模型/思考选择 UI**（A；勿动后端模型目录契约）
-- 展示在 `desktop/ModelMenu.xaml` / `.xaml.cs`：胶囊 + 浮层主菜单（模型/思考/恢复默认）与模型、思考两个子视图；状态与 `/models` 请求在 `MainWindow.xaml.cs`（`RefreshModelsAsync`/`PickModel`/`PickEffort`/`ResetModelSelection`），由 `ModelMenu.SetState(models, selected, effort, notice, noticeIsError, busy, canRefresh)` 传入，事件 `ModelPicked`/`EffortPicked`/`ResetRequested`/`RefreshRequested` 回传。
+- 展示在 `desktop/ModelMenu.xaml` / `.xaml.cs`：胶囊 + 浮层主菜单（模型/思考/恢复默认）、模型子视图与思考子视图（内嵌 `desktop/EffortSlider.cs`）；状态与 `/models` 请求在 `MainWindow.xaml.cs`（`RefreshModelsAsync`/`PickModel`/`PickEffort`/`ResetModelSelection`），由 `ModelMenu.SetState(models, selected, effort, notice, noticeIsError, busy, canRefresh)` 传入，事件 `ModelPicked`/`EffortPicked`/`ResetRequested`/`RefreshRequested` 回传。
 - 显式「关闭」=`effort == "none"`：模型无档位或关闭时都要原样保留，不能被 `DefaultEffort` 覆盖；只有 `DefaultLevel` 属于 `Levels` 时才作为默认档。
+- 思考滑块：`RenderModelMenu` 构造 `EffortOption`（`none` + 各档位）并调用 `EffortControl.SetState(selected?.Id, selected?.Name, options, effectiveEffort, !busy)`；滑块内部处理点击/拖动/键盘，松手或按键时经 `EffortChosen` → `EffortPicked` 提交。**选档后浮层保持打开**，不要改回 `Close()`；拖动中 label 与选中刻度实时跟随最近档位（`SelectedIndexFor` 在 `_dragging` 时用 `_display`），松手吸附到目标档提交；拖动中浮层关闭/失活会回滚、不提交。
 - 浮层用 `StaysOpen="True"` + 位置计算（放胶囊上方、右对齐；`VerticalOffset="-14"` 含阴影边距，必须让浮层底边高于胶囊顶边，否则透明阴影会挡住胶囊点击）；点外部/移动/缩放/失活/主视图 Esc 关闭，子视图 Esc 先返回主菜单。WPF 会把浮层内鼠标按下同样隧道到主窗 `PreviewMouseDown`，所以关浮层前必须用 `IsWithinMenu(OriginalSource)` 排除浮层内部点击。
+- 思考视图的 `Surface.Width` 用 `EffortSurfaceWidth`（316），其它视图用 `MenuSurfaceWidth`（360）；`ShowView` 切视图时同步宽度并重跑 `PositionMenu()`；胶囊模型名 `PillModel MaxWidth` 当前 190。
 - 改 `AutomationId`/文案时同步 §8 与冒烟脚本；UI 改动后重截预览图。
+
+**改思考滑块视觉/尺寸**（A；勿动 `/models` 契约与许可声明）
+- 布局与视觉常量集中在 `desktop/EffortSlider.cs` 顶部与绘制函数（`PreferredHeight/PreferredWidth`、`TrackTop/TrackHeight/TrackRadius`、`TicksCenterY/NameTop/HitBottom`、`RunnerWidth/RunnerHeight/RunnerTop/RunnerThumbMargin`、`DrawFx`/`DrawRunner` 的光晕/脚影/速度线）与 `desktop/RunnerThemes.cs` 的家族配色/精灵映射；参考实现来自 dsh-reasoning-effort（见 `THIRD_PARTY_NOTICES.md`，仓库不保存原项目源码，勿未经声明复制外部素材/源码）。
+- 改浮层尺寸须同步三处：`EffortSlider` 常量、`ModelMenu.xaml` 的 `EffortControl.Height`、`ModelMenu.xaml.cs` 的 `EffortSurfaceWidth`（当前 316；轨道宽 302）；并用 §7 的 `EffortName` 几何回归（`trackX = EffortName.X`、`trackCenterY = EffortName.Y - 43`；若改 `NameTop`/`TicksCenterY`，同步该差值）。
+- 视觉回归：真实鼠标点击/拖动后核对 label、选中刻度、runner 位置、浮层保持打开；键盘 `←/→/Home/End` 直接提交；`EffortChosen` 只在松手/按键时触发一次（拖动中 `ModelPill` 不变）；更新 `FinEdu-effort.png`（1160×790、无遮挡），并同步 `THIRD_PARTY_NOTICES.md` 的修改说明。
 
 **改品牌/版本/代号**（E）
 - 只改 `app-meta.json`（`name`/`version`/`codename`/`description`）；重启应用即生效。
@@ -191,7 +203,8 @@ Set-Location 'C:\Users\akanexxxx\Documents\Project\FinEdu-App-main'
 - 关键点：`BrandName` 文本 = JSON `name`；`VersionPillText` = 大写 codename（隐藏时 UIA 仍可能返回元素但 `BoundingRectangle` 为 `Infinity`/`-Infinity`，判定"可见"必须要求正面积；隐藏时不要只按 Name 判断）；`KeyState` 显示配置态；`Settings`/`Run`/`Stop`/`Copy` 的 `IsEnabled`；`History` 条目数；切换模式后 `Question` 文案变化。
 - 截图：`PrintWindow(hwnd, hdc, 2)` 到 1160×790 位图（窗口本体）；不要用全屏截图做预览（桌面有其他窗口/覆盖层）。UIA 的 `BoundingRectangle` 是屏幕坐标，像素采样要减去窗口 origin（`GetWindowRect`）。
 - 模式切换动画：选中按钮下方应有 36×3 的 Teal（`#006C63`）圆角标记，切换后约 200ms 滑到目标按钮下方居中（位置 = 目标按钮中心 − 18），快速连点后停在最后选中项；最大化/还原后仍对齐（`ModesResized` 重新定位）；关闭系统动画效果时直接切换、不播放动画。
-- 模型与思考浮层：`ModelPill` 的 UIA Name 为 `模型与思考设置：<当前摘要>`；点/Invoke 胶囊后主菜单含 `ModelRow`/`EffortRow`/`ResetDefault`。`ModelRow`→模型子视图（`ModelsBack`/`RefreshModels`/`ModelOption_<id>`/`ModelsNotice`），选中模型后浮层关闭并应用默认或保留档位；`EffortRow`→思考子视图（`EffortBack`/`EffortOption_<key>`/`EffortHint`），无档位模型禁行、选中后关闭；`ResetDefault` 回到首个模型 + 默认档并关闭；刷新后停留在模型子视图。鼠标点击浮层行/按钮必须用真实鼠标或 UIA `InvokePattern`（Invoke 不触发主窗 `PreviewMouseDown`），两者都应保持浮层打开或按预期切换。Esc：主视图关闭、子视图返回主菜单；点外部、移动/缩放窗口自动关闭。无密钥时 `ModelRow` 可用但子视图仅提示 `配置密钥后加载模型`；模型加载失败时 `ModelPill` 名称为 `模型与思考设置：模型列表不可用`，浮层出现 `NoticeText` 与 `RetryModels`；`Run` 在未配置密钥/未选模型/空输入时禁用。
+- 模型与思考浮层：`ModelPill` 的 UIA Name 为 `模型与思考设置：<当前摘要>`；点/Invoke 胶囊后主菜单含 `ModelRow`/`EffortRow`/`ResetDefault`。`ModelRow`→模型子视图（`ModelsBack`/`RefreshModels`/`ModelOption_<id>`/`ModelsNotice`），选中模型后浮层关闭并应用默认档；`EffortRow`→思考子视图（`EffortBack`/`EffortName`/`EffortHint` + `EffortSlider` 滑块，无 `EffortOption_*` 行），选档/拖动松手/键盘提交后**浮层保持打开**；`ResetDefault` 回到首个模型 + 默认档并关闭；刷新后停留在模型子视图。鼠标点击浮层行/按钮必须用真实鼠标或 UIA `InvokePattern`（Invoke 不触发主窗 `PreviewMouseDown`），两者都应保持浮层打开或按预期切换。Esc：主视图关闭、子视图返回主菜单；点外部、移动/缩放窗口自动关闭。无密钥时 `ModelRow` 可用但子视图仅提示 `配置密钥后加载模型`；模型加载失败时 `ModelPill` 名称为 `模型与思考设置：模型列表不可用`，浮层出现 `NoticeText` 与 `RetryModels`；`Run` 在未配置密钥/未选模型/空输入时禁用。
+- 思考滑块：进入思考视图后 `EffortName` 文本为当前档位（`关闭/低/中/高/最高`），`trackX = EffortName.X`、`trackCenterY = EffortName.Y - 43`（宽 302 = Surface 316 − 2×6 边距 − 2）。真实鼠标点轨道 `x = trackX + i/(count-1)*trackWidth` 应选中第 i 档，label 与胶囊（`PillEffort`）同步、浮层保持打开；拖动时 label 与选中刻度实时跟随最近档位、胶囊在松手后才更新；键盘 `←/→` 切一档、`Home/End` 到两端并直接提交；拖动中按 Esc/点外部/失活会回滚、不提交。无档位模型（如 `mock-chat`）`EffortRow` 禁用、`PillEffort` 隐藏、`EffortName` 显示 `无档位`；模型切换后回到新模型默认档；runner 家族按模型 id/名切换（DeepSeek/OpenAI/Claude/Gemini/Grok/Kimi/GLM/Qwen/MiniMax，fallback DeepSeek），`deepseek-chat` 无档位时只显示静态胶囊。
 - 关闭：优先 UIA `WindowPattern.Close()` 或 `CloseMainWindow()`；确认 `FinEduApp` 与 `python` 进程均退出。
 - 后端起停：应用运行期应有 2 个 `python.exe`（`-m backend` 的 launcher + uvicorn 子进程）；关闭窗口后应为 0。直接单独调试后端时，`python -m backend` 需要按 §3 的握手读取首行并保持 stdin 打开；更简单是复用 `tests/test_service.py` 里的 `create_app(..., transport=...)` 模式。
 
@@ -205,6 +218,7 @@ Set-Location 'C:\Users\akanexxxx\Documents\Project\FinEdu-App-main'
 - [ ] 启动冒烟：标题/品牌/胶囊/密钥态正常；提交空输入不可点；关闭后无残留进程
 - [ ] 后端断连恢复：任务运行中杀掉 `python.exe` → 界面提示断开、任务失败；点「密钥设置」重启后重试可用
 - [ ] 改动涉及 UI：`FinEdu-preview.png` 已重截且无其他窗口/覆盖层
+- [ ] 改动涉及滑块：`FinEdu-effort.png` 已重截（1160×790、无遮挡）；`THIRD_PARTY_NOTICES.md` 已同步
 - [ ] `CHANGELOG.md` 已更新；`README.md` 与实际行为一致；`HANDOVER.md` 如有流程变化已更新
 - [ ] `git status` 干净；无构建产物/临时文件/真实密钥被提交
 
@@ -217,12 +231,14 @@ Set-Location 'C:\Users\akanexxxx\Documents\Project\FinEdu-App-main'
 | `VersionPillText` | 胶囊文本（`ALPHA`/`BETA`/其他大写） | 隐藏时 offscreen，需过滤 |
 | `KeyState` | `尚未配置密钥` / `已配置 · 仅本次使用` / `已配置 · 当前用户加密保存` / 断开/读取失败提示 | 文本随后端/密钥状态变化 |
 | `Settings` / `Run` / `Stop` / `Copy` | 密钥设置 / 提交 / 取消 / 复制按钮 | `Run` 需配置密钥、选好模型且输入非空 |
-| `ModelPill` / `PillModel` / `PillEffort` | 输入区右下的模型与思考胶囊；`ModelPill` 为无障碍名称（`模型与思考设置：…`）与悬停提示，`PillModel`/`PillEffort` 为显示文本 | 无密钥时显示 `选择模型`；加载失败时显示 `模型列表不可用`；模型无档位时 `PillEffort` 隐藏 |
-| `ModelRow` / `ModelValue` / `EffortRow` / `EffortValue` | 浮层主菜单两行入口；`ModelRow` 打开模型子视图，`EffortRow` 打开思考子视图（无档位时禁用） | 主视图 Esc 关闭浮层，子视图 Esc 返回主菜单 |
+| `ModelPill` / `PillModel` / `PillEffort` | 输入区右下的模型与思考胶囊；`ModelPill` 为无障碍名称（`模型与思考设置：…`）与悬停提示，`PillModel`/`PillEffort` 为显示文本 | 无密钥时显示 `选择模型`；加载失败时显示 `模型列表不可用`；模型无档位时 `PillEffort` 隐藏；`PillModel.MaxWidth=190` |
+| `ModelRow` / `ModelValue` / `EffortRow` / `EffortValue` | 浮层主菜单两行入口；`ModelRow` 打开模型子视图，`EffortRow` 打开思考子视图（无档位时禁用） | 主视图 Esc 关闭浮层，子视图 Esc 返回主菜单；选模型后浮层关闭，滑块提交后保持打开 |
 | `ModelsBack` / `RefreshModels` / `ModelOption_<id>` / `ModelsNotice` | 模型子视图：返回、刷新目录、`模型：<Name>` 行（Help 区分 `已选中`/`选择模型`）、提示或错误文案 | 刷新后停留在模型子视图；选中后浮层关闭；`RefreshModels` 在加载中/未配置时禁用 |
-| `EffortBack` / `EffortOption_<key>` / `EffortHint` | 思考子视图：返回、`关闭/低/中/高/最高` 行（key 为 `none`/`low`/…）、说明文本 | 选中后浮层关闭；无档位模型只有 `关闭`；模型无档位时 `EffortRow` 禁用 |
+| `EffortBack` / `EffortName` / `EffortHint` | 思考子视图：返回、当前档位文本（`关闭/低/中/高/最高`，拖动中实时变化）、说明文本 | 滑块无 `AutomationId` 行；`EffortName` 是唯一可读档位文本；无档位模型显示 `无档位` 且 `EffortRow` 禁用 |
+| `EffortSlider`（自绘 Grid，非 UIA 元素） | 思考滑块本体：轨道 + 辐射波/速度线/runner 动画 + 刻度 + 档位名 | 无 AutomationPeer，不出现在 UIA 树；交互用真实鼠标坐标（`EffortName` 几何推导轨道）或键盘，`InvokePattern` 不可用；提交入口为鼠标松开或键盘，`EffortChosen` 只触发一次；拖动中关闭/失活回滚不提交 |
+| 滑块视觉/素材 | 家族配色与 runner 精灵：9 家族 × 16 帧（`desktop/Assets/Runners/*.png`，单帧 80×110，显示 33×45）；缺精灵时回退矢量 runner | `RunnerThemes.DetectFamily`（id 末段 → 整 id/显示名，fallback DeepSeek）；改素材/配色同步 `THIRD_PARTY_NOTICES.md`、`FinEdu-effort.png` 与 README 说明 |
 | `ResetDefault` / `RetryModels` / `NoticeText` | 恢复默认（默认模型 + 默认档位并关闭）、重试读取模型目录、错误/提示文本 | 无密钥或加载中时禁用；加载失败时 `RetryModels` 可见可用 |
-| 浮层关闭行为 | 点胶囊切换；点浮层外、移动/缩放窗口、应用失去前台、主视图 Esc 关闭；Popup 位于胶囊上方右对齐并随窗口宽度调整 | 真实鼠标点在浮层行上会被主窗 `PreviewMouseDown` 隧道，代码用 `IsWithinMenu` 放行；owned 窗口不出现在顶层窗口枚举，需从主窗口 UIA 后代查 |
+| 浮层关闭行为 | 点胶囊切换；点浮层外、移动/缩放窗口、应用失去前台、主视图 Esc 关闭；Popup 位于胶囊上方右对齐并随窗口宽度调整 | 思考视图 `Surface.Width=316`、其它视图 `360`；真实鼠标点在浮层行/滑块上会被主窗 `PreviewMouseDown` 隧道，代码用 `IsWithinMenu` 放行；owned 窗口不出现在顶层窗口枚举，需从主窗口 UIA 后代查 |
 | `Prompt` / `Answer` / `History` / `Modes` 子项 | 输入 / 结果 / 任务列表 / 四个模式 RadioButton | RadioButton 用 `SelectionItemPattern`，`InvokePattern` 不支持 |
 | 密钥窗口 | `Window` 标题 `DeepSeek 密钥设置`；按钮 `应用密钥`、`取消`、`移除密钥`；复选框 `在当前 Windows 账户下加密记住密钥`；密码框 `DeepSeek Secret Key` | 用 UIA `ValuePattern` 填入**假 key**即可做自动化；不要用真实 key |
 
@@ -230,7 +246,7 @@ Set-Location 'C:\Users\akanexxxx\Documents\Project\FinEdu-App-main'
 
 **快照（2026-12-15）**
 - 远端：`origin` = `https://github.com/sakihanaraku/FinEdu-App`，默认分支 `main`（推拉凭据不要写进仓库或文档）；本地 `main` 跟踪 `origin/main`。
-- 历史：`git log --oneline -8` 查看。本次交接相关提交：`feat: load models via DeepSeek API and add pill-style model/effort menu`（模型目录/思考档位契约 + 胶囊浮层选择 UI + 预览图/文档）、`feat: animate mode switch and fix caption button accessibility binding`（模式切换动画 + 标题栏无障碍绑定修复 + 提示文案 + slnx + 预览图）、`docs: add multi-AI handover guide and collaboration boundaries`、`refactor: remove model-name badge from the header`、`feat: rebrand to FinEdu with app-meta.json metadata and version codename pill (v0.2.0)`、`fix: harden startup, backend recovery, and UI edge cases for v0.1.1`；更早为远端原始历史 4 个提交（`Build FinEduApp...`、`Use custom title bars...`、`Add project changelog`、`Initial commit`；前三个的 hash 已随身份重写变化，以 `git log` 为准）。本地旧基线（`ceda13f`）在变基时丢弃，内容差异仅 `.gitattributes`，已单独补回。
+- 历史：`git log --oneline -10` 查看。本次交接相关提交（新→旧）：`feat: add Codex-style reasoning-effort slider ported from dsh-reasoning-effort`（思考滑块 + runner 主题/精灵 + 调小浮层与实时预览 + 第三方声明 + 文档/预览）、`feat: load models via DeepSeek API and add pill-style model/effort menu`（模型目录/思考档位契约 + 胶囊浮层选择 UI + 预览图/文档）、`feat: animate mode switch and fix caption button accessibility binding`（模式切换动画 + 标题栏无障碍绑定修复 + 提示文案 + slnx + 预览图）、`docs: add multi-AI handover guide and collaboration boundaries`、`refactor: remove model-name badge from the header`、`feat: rebrand to FinEdu with app-meta.json metadata and version codename pill (v0.2.0)`、`fix: harden startup, backend recovery, and UI edge cases for v0.1.1`；更早为远端原始历史 4 个提交（`Build FinEduApp...`、`Use custom title bars...`、`Add project changelog`、`Initial commit`；前三个的 hash 已随身份重写变化，以 `git log` 为准）。本地旧基线（`ceda13f`）在变基时丢弃，内容差异仅 `.gitattributes`，已单独补回。
 - 提交身份：除 `Initial commit`（`7de89e1`，保留 GitHub 网页签名/committer）外，其他提交的作者与提交者均已统一为 `✿あかね✿ ~ <karaku77@outlook.jp>`；本地 `git config user.name/email` 同此身份。重写历史后已 force-push 到 `origin/main`；本地备份分支 `backup/pre-initial-identity` 指向重写前的旧 main（不推送）。
 - `app-meta.json` 规范值（90 字节，UTF-8 无 BOM，compact + 末尾 LF；SHA-256 `49A4C7872AF49984ABC6A240A4312A09FB76D68064443B8F10361C447526893E`，版本号变更后 hash 会变，以文件内容为准）：
   ```json
@@ -239,6 +255,7 @@ Set-Location 'C:\Users\akanexxxx\Documents\Project\FinEdu-App-main'
   构建产物 `desktop\bin\Release\net8.0-windows\app-meta.json` 与根副本保持一致（`dotnet build` 自动从根拷贝；改 bin 副本无效）。
 - 测试：`Ran 20 tests`，其中 metadata 5、framing 3、service 12。
 - 模型/思考选择：模型目录来自 `GET /models`（换密钥或后端重连后需重新加载）；当前模型与思考档位只保存在 `MainWindow.xaml.cs` 的 `selectedModel`/`selectedEffort`，不持久化；显式「关闭」（`none`）与无档位模型都原样保留在胶囊上。
+- 思考滑块：`desktop/EffortSlider.cs`（自绘 Grid，`PreferredWidth=280`/`PreferredHeight=82`，轨道 302×26、圆角 13、runner 33×45）+ `desktop/RunnerThemes.cs`；`EffortSlider.SetState(modelId, modelName, options, currentEffort, enabled)`，`EffortChosen` 只在提交时触发；`ModelMenu.EffortView` 的 `EffortSurfaceWidth=316`；9 家族 16 帧精灵在 `desktop/Assets/Runners/`（MIT，见 `THIRD_PARTY_NOTICES.md`）；`FinEdu-effort.png` 为 README 滑块预览（1160×790，mock 模型名 `DeepSeek Reasoner`/`DeepSeek Chat`，仅用于截图）。
 
 **已知限制/未验证项（不要假设已覆盖）**
 1. **真实 DeepSeek 联机验收独立进行**：离线测试以 mock 验证模型发现、思考档位、输出上限和错误处理。真实验收可在应用中配置密钥，刷新目录，选模型和思考等级后，用不含个人信息的示例提交一次。不要把密钥交给验收工具或写入脚本。
@@ -254,6 +271,11 @@ Set-Location 'C:\Users\akanexxxx\Documents\Project\FinEdu-App-main'
 11. 关闭/重启后端会取消该实例所有运行中任务（`change_key`/`cancel_all` 设计如此）；UI 会轮询到 `cancelled`。这是预期行为，不要当作 bug 修掉。
 12. 模型与思考选择不持久化：每次启动、换密钥或恢复连接后重新读取模型目录，模型/档位回到默认；`/models` 获取失败时无法提交任务（`Run` 禁用），需重试或检查密钥/网络。
 13. UIA 自动化注意：Popup/KeyWindow 是 owned 窗口，不出现在顶层窗口枚举里，需从主窗口 UIA 后代查找；`InvokePattern` 点浮层不会触发主窗 `PreviewMouseDown`，真实鼠标则会，两种输入都要按 §7 验证。
+14. 滑块未实现参考项目的设置面板：固定 DeepSeek 主题/默认精灵，无家族选择、尺寸调节、winter/夜间变体与设置持久化；9 家族配色/精灵已随模型名自动切换。参考项目按 `dsh-reasoning-effort` 的 MIT 许可移植，修改说明见 `THIRD_PARTY_NOTICES.md`；未移植参考项目的其他 DSH 集成功能。
+15. 滑块无 AutomationPeer：`EffortSlider` 本体不出现在 UIA 树，`EffortName` 是唯一可读档位文本；自动化需用真实鼠标坐标/键盘或直接调用 `SetState`/`EffortChosen`；读屏器无法通过 RangeValue 模式操作滑块（后续可补自定义 Peer）。
+16. 滑块动画由 WPF `CompositionTarget.Rendering` 驱动，未读取系统"关闭动画"设置（如需可接 `SystemParameters.ClientAreaAnimation`）；高 DPI 下按 DIP 绘制并在 DPI 变化时重建缓存位图；失焦/隐藏时停止渲染。
+17. 滑块素材来自上游 `assets/runners/*.png`（16 帧 80×110）；新增/替换精灵或改动配色需同步 `THIRD_PARTY_NOTICES.md`、`FinEdu-effort.png` 与 README；缺精灵时回退矢量 runner。
+18. 滑块提交路径已用 mock 验证：最高档记录 `reasoning_effort=max`、`thinking={"type":"enabled"}`、`max_tokens=393216`，关闭档记录 `thinking={"type":"disabled"}` 且无 `reasoning_effort`；真实 DeepSeek 各模型档位与 `reasoning_effort` 兼容性仍待真实密钥验收（同限制 1）。
 
 ## 10. 给接手 AI 的开场模板（可直接粘贴）
 
