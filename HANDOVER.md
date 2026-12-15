@@ -1,7 +1,7 @@
 # FinEdu 交接文档（多 AI 并行改动指南）
 
 > 面向接手本项目的 AI / 开发者。动手前先读完本文，按「工作区划分」领取互不重叠的文件范围；共享文件保持单一写者。
-> 最近更新：2026-12-15 · 对应版本 `0.2.0`（`app-meta.json`）· 当前 HEAD `56e8146`
+> 最近更新：2026-12-15 · 对应版本 `0.2.0`（`app-meta.json`）· 当前 HEAD 以 `git log -1 --oneline` 为准
 
 ## 0. 30 秒速览
 
@@ -215,7 +215,8 @@ Set-Location 'C:\Users\akanexxxx\Documents\Project\FinEdu-App-main'
 
 **快照（2026-12-15）**
 - 远端：`origin` = `https://github.com/sakihanaraku/FinEdu-App`，默认分支 `main`（推拉凭据不要写进仓库或文档）；本地 `main` 跟踪 `origin/main`。
-- 历史：`git log --oneline -8` 查看。本次交接相关提交：`feat: animate mode switch and fix caption button accessibility binding`（模式切换动画 + 标题栏无障碍绑定修复 + 提示文案 + slnx + 预览图）、`docs: add multi-AI handover guide and collaboration boundaries`、`refactor: remove model-name badge from the header`、`feat: rebrand to FinEdu with app-meta.json metadata and version codename pill (v0.2.0)`、`fix: harden startup, backend recovery, and UI edge cases for v0.1.1`；更早为远端原始历史 `ba4769a` 等 4 个提交（本地旧基线 `ceda13f` 在变基时丢弃，内容差异仅 `.gitattributes`，已单独补回）。
+- 历史：`git log --oneline -8` 查看。本次交接相关提交：`feat: animate mode switch and fix caption button accessibility binding`（模式切换动画 + 标题栏无障碍绑定修复 + 提示文案 + slnx + 预览图）、`docs: add multi-AI handover guide and collaboration boundaries`、`refactor: remove model-name badge from the header`、`feat: rebrand to FinEdu with app-meta.json metadata and version codename pill (v0.2.0)`、`fix: harden startup, backend recovery, and UI edge cases for v0.1.1`；更早为远端原始历史 4 个提交（`Build FinEduApp...`、`Use custom title bars...`、`Add project changelog`、`Initial commit`；前三个的 hash 已随身份重写变化，以 `git log` 为准）。本地旧基线（`ceda13f`）在变基时丢弃，内容差异仅 `.gitattributes`，已单独补回。
+- 提交身份：除 `Initial commit`（`7de89e1`，保留 GitHub 网页签名/committer）外，其他提交的作者与提交者均已统一为 `✿あかね✿ ~ <karaku77@outlook.jp>`；本地 `git config user.name/email` 同此身份。重写历史后已 force-push 到 `origin/main`；本地备份分支 `backup/pre-initial-identity` 指向重写前的旧 main（不推送）。
 - `app-meta.json` 规范值（90 字节，UTF-8 无 BOM，compact + 末尾 LF；SHA-256 `49A4C7872AF49984ABC6A240A4312A09FB76D68064443B8F10361C447526893E`，版本号变更后 hash 会变，以文件内容为准）：
   ```json
   {"name":"FinEdu","version":"0.2.0","codename":"alpha","description":"AI 教育工作台"}
