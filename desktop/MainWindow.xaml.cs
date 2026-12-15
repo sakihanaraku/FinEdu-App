@@ -1,5 +1,7 @@
 using System.Collections.ObjectModel;
 using System.ComponentModel;
+using System.Runtime.InteropServices;
+using System.Windows.Media;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -51,6 +53,38 @@ public partial class MainWindow : Window
         History.ItemsSource = entries;
         ((RadioButton)Modes.Children[0]).IsChecked = true;
         RefreshInput();
+    }
+
+    [DllImport("user32.dll")]
+    private static extern int GetSystemMetricsForDpi(int index, uint dpi);
+
+    protected override void OnStateChanged(EventArgs e)
+    {
+        base.OnStateChanged(e);
+        UpdateFrame(VisualTreeHelper.GetDpi(this));
+    }
+
+    protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
+    {
+        base.OnDpiChanged(oldDpi, newDpi);
+        UpdateFrame(newDpi);
+    }
+
+    private void UpdateFrame(DpiScale scale)
+    {
+        // Windows maximizes the outer HWND beyond the work area by the sizing frame.
+        if (Content is not FrameworkElement root) return;
+        if (WindowState != WindowState.Maximized)
+        {
+            root.Margin = default;
+            return;
+        }
+        const int SM_CXSIZEFRAME = 32, SM_CYSIZEFRAME = 33, SM_CXPADDEDBORDER = 92;
+        uint dpi = (uint)Math.Round(scale.PixelsPerInchX);
+        int padding = GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+        double x = (GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi) + padding) / scale.DpiScaleX;
+        double y = (GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) + padding) / scale.DpiScaleY;
+        root.Margin = new Thickness(x, y, x, y);
     }
 
     private async void OnLoaded(object sender, RoutedEventArgs e)

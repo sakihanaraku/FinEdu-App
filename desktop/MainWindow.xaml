@@ -2,7 +2,10 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="FinEduApp · AI 教育工作台"
         WindowStartupLocation="CenterScreen" Width="1160" Height="790" MinWidth="950" MinHeight="660"
         FontFamily="Microsoft YaHei UI" FontSize="14" Foreground="{StaticResource Ink}" Background="#F3F6F6"
-        Loaded="OnLoaded" Closed="OnClosed">
+        xmlns:local="clr-namespace:FinEduApp" Loaded="OnLoaded" Closed="OnClosed">
+    <WindowChrome.WindowChrome>
+        <WindowChrome CaptionHeight="60" GlassFrameThickness="1" UseAeroCaptionButtons="False"/>
+    </WindowChrome.WindowChrome>
     <Window.Resources>
         <Style TargetType="Border" x:Key="Panel">
             <Setter Property="CornerRadius" Value="16"/><Setter Property="Background" Value="White"/>
@@ -94,12 +97,12 @@
                 <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
                 <RowDefinition Height="*"/><RowDefinition Height="Auto"/>
             </Grid.RowDefinitions>
-            <DockPanel Margin="0,0,0,18">
+            <StackPanel Orientation="Horizontal" Margin="0,0,120,18">
                 <TextBlock Text="AI 教育工作台" FontSize="25" FontWeight="Bold"/>
-                <Border Background="#E3ECEB" CornerRadius="14" VerticalAlignment="Center" HorizontalAlignment="Right" Padding="13,5">
+                <Border Background="#E3ECEB" CornerRadius="14" VerticalAlignment="Center" Margin="16,0,0,0" Padding="13,5">
                     <TextBlock x:Name="Model" FontSize="13" Foreground="{StaticResource Teal}" Text="DeepSeek"/>
                 </Border>
-            </DockPanel>
+            </StackPanel>
             <UniformGrid x:Name="Modes" Grid.Row="1" Rows="1" Margin="0,0,-9,16">
                 <RadioButton Style="{StaticResource Mode}" Tag="&#xE8BD;" Content="知识答疑" Checked="ModeChanged"/>
                 <RadioButton Style="{StaticResource Mode}" Tag="&#xE8A5;" Content="备课设计" Checked="ModeChanged"/>
@@ -146,5 +149,6 @@
             </Border>
             <TextBlock Grid.Row="4" Text="内容由 AI 生成，请核对关键知识点。提交前请移除学生姓名、联系方式等个人信息。" Foreground="{StaticResource Muted}" Margin="0,12,0,0" FontSize="12" TextWrapping="Wrap"/>
         </Grid>
+        <local:CaptionButtons Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Top"/>
     </Grid>
 </Window>
