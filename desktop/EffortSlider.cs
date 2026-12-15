@@ -17,11 +17,20 @@ namespace FinEduApp;
 /// <param name="Label">User-visible label, e.g. "关闭", "低", "中", "高", "最高".</param>
 public sealed record EffortOption(string Key, string Label);
 
+/// <summary>Opaque sRGB triple used by the fixed Gemini light palette.</summary>
+internal readonly record struct EffortRgb(byte R, byte G, byte B)
+{
+    /// <summary>Builds a WPF color with the given alpha.</summary>
+    public Color ToColor(byte alpha = 255) => Color.FromArgb(alpha, R, G, B);
+}
+
+/// <summary>One stop of a horizontal gradient; <see cref="Offset"/> is 0..1.</summary>
+internal readonly record struct EffortStop(double Offset, EffortRgb Color);
+
 /// <summary>
-/// WPF port of the reasoning-effort slider visual effect (light theme only).
-/// Draws a pill track with family-themed fill, pixel radiation, slipstream/speed lines and a
-/// 16-frame runner sprite; supports drag/click/keyboard selection and raises
-/// <see cref="EffortChosen"/> once per user commit.
+/// WPF port of the reasoning-effort slider visual effect (light theme only): the Gemini track
+/// palette with pixel radiation, streaming motes, drag slipstream and a white circular knob.
+/// Supports drag/click/keyboard selection and raises <see cref="EffortChosen"/> once per commit.
 /// </summary>
 public sealed class EffortSlider : Grid
 {
@@ -36,20 +45,16 @@ public sealed class EffortSlider : Grid
     private const double TrackRadius = 13;
     private const double TicksCenterY = 56;
     private const double NameTop = 66;
-    private const double HitBottom = 62; // track band + runner overhang + ticks row; the label starts at 66
-    private const double RunnerWidth = 33;
-    private const double RunnerHeight = 45;
-    private const double RunnerTop = 0.5; // track center (23) - runner height / 2
-    private const double RunnerThumbMargin = 9;
-    private const double RunnerDragScale = 1.07;
-    private const double RunnerScaleOriginY = RunnerTop + RunnerHeight * 0.68;
+    private const double HitBottom = 62; // track band + ticks row; the label starts at 66
+    private const double KnobDiameter = 28;
+    private const double KnobRadius = KnobDiameter * 0.5;
+    private const double KnobMargin = 14; // reference non-chibi knob: clamp(14px, progress, 100% - 14px)
+    private const double KnobCenterY = TrackTop + TrackHeight * 0.5;
 
     // ---------------------------------------------------------------------
     // Animation timing (all values ported from the reference light-theme loop).
     // ---------------------------------------------------------------------
     private const double SnapDurationMs = 190;
-    private const double RunnerIdleLoopMs = 720;
-    private const double RunnerDragLoopMs = 420;
     private const double TopBreathePeriodMs = 1900;
     private const double MaxFrameStepMs = 50;
 
@@ -69,6 +74,50 @@ public sealed class EffortSlider : Grid
     private static readonly Brush DisabledTrackBrush = Freeze(new SolidColorBrush(DisabledTrackColor));
     private static readonly Brush DisabledRingBrush = Freeze(new SolidColorBrush(DisabledRingColor));
     private static readonly Brush ShadowBlackBrush = Freeze(new SolidColorBrush(Color.FromRgb(0, 0, 0)));
+    private static readonly Brush TopHighlightBrush = Freeze(new SolidColorBrush(Color.FromArgb(ToAlpha(0.90), 255, 255, 255)));
+
+    // ---------------------------------------------------------------------
+    // Gemini light-theme palette (ported from the reference track-themes.ts and
+// runner-trail.ts light values). The slider always uses this Gemini light palette;
+    // detection and sprite strips are intentionally not ported.
+    // ---------------------------------------------------------------------
+    private static readonly EffortRgb GeminiBackground = new(0xF4, 0xF2, 0xFB);
+    private static readonly EffortRgb GeminiAccent = new(0x4B, 0x5D, 0xB8);
+    private static readonly EffortStop[] GeminiFillStops =
+    {
+        new(0.00, new EffortRgb(255, 255, 255)),
+        new(0.15, new EffortRgb(255, 241, 214)),
+        new(0.35, new EffortRgb(200, 245, 214)),
+        new(0.55, new EffortRgb(188, 226, 254)),
+        new(0.78, new EffortRgb(216, 198, 252)),
+        new(1.00, new EffortRgb(253, 188, 213)),
+    };
+    private static readonly EffortStop[] GeminiPeakStops =
+    {
+        new(0.00, new EffortRgb(255, 255, 255)),
+        new(0.15, new EffortRgb(253, 224, 155)),
+        new(0.35, new EffortRgb(134, 227, 182)),
+        new(0.55, new EffortRgb(132, 194, 250)),
+        new(0.78, new EffortRgb(181, 157, 247)),
+        new(1.00, new EffortRgb(245, 148, 181)),
+    };
+    private static readonly EffortRgb GeminiTrail0 = new(0x64, 0x79, 0xCA);
+    private static readonly EffortRgb GeminiTrail1 = new(0x80, 0x54, 0xD6);
+    private static readonly EffortRgb GeminiOverlayEnd = new(0x82, 0x47, 0xE5);
+    private const double GeminiOverlayWhiteAlpha = 0.50;
+    private const double GeminiOverlayEndAlpha = 0.08;
+    private static readonly EffortRgb GeminiWaveTint = new(89, 108, 183); // light "89 108 183"
+    private const double GeminiWaveOpacity = 0.45;
+    private const double GeminiMoteOpacityScale = 0.78;
+    private static readonly EffortRgb GeminiMoteTip = new(184, 203, 255);
+    private static readonly EffortRgb GeminiGlowTint = GeminiTrail0; // effectColor(gemini, light, 0)
+
+    // Knob shadow tones (reference light-theme .re-effort-knob box-shadow): a blue-tinted
+    // ring/glow normally, switching to the Gemini accent ring/glow on [data-top] and while dragging.
+    private static readonly Color KnobRingColor = Color.FromRgb(58, 124, 207);
+    private static readonly Color KnobGlowColor = Color.FromRgb(48, 118, 207);
+    private static readonly Color KnobBorderColor = Color.FromRgb(126, 160, 197);
+    private static readonly Color KnobDropColor = Color.FromRgb(39, 77, 119);
 
     private const string HelpText = "拖动或点击滑块调节思考等级，方向键微调，Esc 返回模型菜单";
     private const string AutomationId = "EffortSlider";
@@ -84,27 +133,52 @@ public sealed class EffortSlider : Grid
     private const int FxCellInner = 3;
     private const double FxOpacity = 0.84;
 
+    // Frozen palette brushes (the Gemini palette is fixed, so they are shared by all instances).
+    private static readonly Brush BgBrush;
+    private static readonly Brush FillBrush;
+    private static readonly Brush PeakBrush;
+    private static readonly Brush OverlayWhiteBrush;
+    private static readonly Brush OverlayEndBrush;
+    private static readonly Brush KnobFillBrush;
+    private static readonly Pen KnobBorderPen;
+
+    static EffortSlider()
+    {
+        BgBrush = Freeze(new SolidColorBrush(GeminiBackground.ToColor()));
+        FillBrush = BuildStopsBrush(GeminiFillStops);
+        PeakBrush = BuildStopsBrush(GeminiPeakStops);
+
+        var whiteStops = new GradientStopCollection
+        {
+            new GradientStop(Color.FromArgb(ToAlpha(GeminiOverlayWhiteAlpha), 255, 255, 255), 0.0),
+            new GradientStop(Color.FromArgb(0, 255, 255, 255), 1.0),
+        };
+        OverlayWhiteBrush = Freeze(new LinearGradientBrush(whiteStops, new Point(0, 0), new Point(1, 0)));
+
+        var endStops = new GradientStopCollection
+        {
+            new GradientStop(GeminiOverlayEnd.ToColor(0), 0.0),
+            new GradientStop(GeminiOverlayEnd.ToColor(ToAlpha(GeminiOverlayEndAlpha)), 1.0),
+        };
+        OverlayEndBrush = Freeze(new LinearGradientBrush(endStops, new Point(0, 0), new Point(1, 0)));
+
+        KnobFillBrush = Freeze(new SolidColorBrush(Colors.White));
+        KnobBorderPen = Freeze(new Pen(
+            Freeze(new SolidColorBrush(Color.FromArgb(ToAlpha(0.32), KnobBorderColor.R, KnobBorderColor.G, KnobBorderColor.B))),
+            1.0));
+    }
+
     private readonly FlareLayer _flareLayer;
-    private readonly RunnerLayer _runnerLayer;
+    private readonly KnobLayer _knobLayer;
     private readonly TextBlock _nameBlock;
     private readonly Stopwatch _clock = new();
-    private readonly Brush _topHighlightBrush;
 
     // State set by SetState.
     private EffortOption[] _options = Array.Empty<EffortOption>();
     private bool _enabled;
     private string _label = DisabledLabel;
-    private RunnerFamily _family = RunnerFamily.DeepSeek;
-    private RunnerTheme _theme;
     private int _committedIndex;
     private double _display; // rendered index; continuous while dragging, "from" while snapping
-
-    // Theme-derived brushes.
-    private Brush _bgBrush = Brushes.Transparent;
-    private Brush _fillBrush = Brushes.Transparent;
-    private Brush _peakBrush = Brushes.Transparent;
-    private Brush _overlayWhiteBrush = Brushes.Transparent;
-    private Brush _overlayEndBrush = Brushes.Transparent;
 
     // Interaction state.
     private bool _dragging;
@@ -118,10 +192,7 @@ public sealed class EffortSlider : Grid
     private double _waveTime;
     private double _particleDistance;
     private double _dragAmount;
-    private double _runnerPhase;
     private double _topElapsed;
-    private double _runnerScale = 1.0;
-    private double _dragGlow;
 
     // FX raster buffers (track-local coordinates; 1 bitmap pixel per DIP).
     private double[] _fxR = Array.Empty<double>();
@@ -148,7 +219,6 @@ public sealed class EffortSlider : Grid
     /// <summary>Creates the slider in the disabled "无档位" state until <see cref="SetState"/> is called.</summary>
     public EffortSlider()
     {
-        _theme = RunnerThemes.GetTheme(RunnerFamily.DeepSeek);
         _reducedMotion = !SystemParameters.ClientAreaAnimation;
 
         Focusable = true;
@@ -160,14 +230,10 @@ public sealed class EffortSlider : Grid
         UseLayoutRounding = false;
         RenderOptions.SetBitmapScalingMode(this, BitmapScalingMode.NearestNeighbor);
 
-        // Light track `inset 0 1px 0 rgba(255,255,255,.9)`: a solid 1 DIP top highlight.
-        _topHighlightBrush = Freeze(new SolidColorBrush(Color.FromArgb(ToAlpha(0.90), 255, 255, 255)));
-        BuildThemeBrushes();
-
         _flareLayer = new FlareLayer(this);
         RenderOptions.SetBitmapScalingMode(_flareLayer, BitmapScalingMode.HighQuality);
-        _runnerLayer = new RunnerLayer(this);
-        RenderOptions.SetBitmapScalingMode(_runnerLayer, BitmapScalingMode.HighQuality);
+        _knobLayer = new KnobLayer(this);
+        RenderOptions.SetBitmapScalingMode(_knobLayer, BitmapScalingMode.HighQuality);
 
         _nameBlock = new TextBlock
         {
@@ -187,7 +253,7 @@ public sealed class EffortSlider : Grid
         AutomationProperties.SetLiveSetting(_nameBlock, AutomationLiveSetting.Polite);
 
         Children.Add(_flareLayer);
-        Children.Add(_runnerLayer);
+        Children.Add(_knobLayer);
         Children.Add(_nameBlock);
 
         AutomationProperties.SetAutomationId(this, AutomationId);
@@ -209,12 +275,10 @@ public sealed class EffortSlider : Grid
     /// Updates the slider from the caller's state. Options are ordered low to high; when the
     /// model supports effort this is <c>[none, low, ...]</c> with at least two entries.
     /// </summary>
-    /// <param name="modelId">Model id used for family auto-detection (id tail, then full id).</param>
-    /// <param name="modelName">Display name used as a family-detection fallback.</param>
     /// <param name="options">Ordered effort levels; fewer than two options disables the control.</param>
     /// <param name="currentEffort">Committed option key; unknown keys fall back to index 0.</param>
     /// <param name="enabled">False renders the static "无档位" track and ignores input.</param>
-    public void SetState(string? modelId, string? modelName, IReadOnlyList<EffortOption> options, string currentEffort, bool enabled = true)
+    public void SetState(IReadOnlyList<EffortOption> options, string currentEffort, bool enabled = true)
     {
         EffortOption[] list = options is null
             ? Array.Empty<EffortOption>()
@@ -235,8 +299,6 @@ public sealed class EffortSlider : Grid
             }
         }
 
-        RunnerFamily family = RunnerThemes.DetectFamily(modelId, modelName);
-        bool familyChanged = family != _family;
         bool optionsChanged = !OptionsEqual(_options, list);
 
         string newLabel;
@@ -258,12 +320,6 @@ public sealed class EffortSlider : Grid
         double now = _clock.Elapsed.TotalMilliseconds;
         _options = list;
         _enabled = enabledNow;
-        if (familyChanged)
-        {
-            _family = family;
-            _theme = RunnerThemes.GetTheme(family);
-            BuildThemeBrushes();
-        }
         _label = newLabel;
         _committedIndex = newIndex;
 
@@ -275,17 +331,12 @@ public sealed class EffortSlider : Grid
         }
         else if (_dragging)
         {
-            if (optionsChanged || familyChanged)
+            if (optionsChanged)
             {
                 // The list changed under a live drag: roll back to the caller's committed index.
                 CancelDrag();
                 _snap = null;
                 _display = newIndex;
-                if (_reducedMotion)
-                {
-                    _runnerScale = 1.0;
-                    _dragGlow = 0.0;
-                }
             }
             else
             {
@@ -337,7 +388,7 @@ public sealed class EffortSlider : Grid
     }
 
     // =====================================================================
-    // Rendering: track, fill, overlay, effects, ticks (runner + name are children).
+    // Rendering: track, fill, overlay, effects, ticks (knob + name are children).
     // =====================================================================
 
     /// <inheritdoc />
@@ -369,32 +420,31 @@ public sealed class EffortSlider : Grid
             : 0.0;
 
         // Outer shadow: light track `0 3px 10px accent 13%` -> top keyframe `0 0 19px accent 24%`.
-        Color accent = _theme.Accent.ToColor();
+        Color accent = GeminiAccent.ToColor();
         DrawSoftShadow(dc, trackRect, TrackRadius, accent, 10 + 9 * topMix, 0.13 + 0.11 * topMix, 3 * (1 - topMix));
 
         dc.PushClip(new RectangleGeometry(trackRect, TrackRadius, TrackRadius));
 
         // Track background, inset accent ring and inset top highlight, in CSS box-shadow paint order:
         // the ring is listed first (drawn below the highlight); both sit under the fill/overlay children.
-        dc.DrawRectangle(_bgBrush, null, trackRect);
+        dc.DrawRectangle(BgBrush, null, trackRect);
         Pen ringPen = BuildRingPen(0.16 + 0.06 * topMix);
         dc.DrawRoundedRectangle(null, ringPen, new Rect(0.5, TrackTop + 0.5, w - 1, TrackHeight - 1), TrackRadius - 0.5, TrackRadius - 0.5);
-        dc.DrawRectangle(_topHighlightBrush, null, new Rect(0, TrackTop, w, 1.0));
+        dc.DrawRectangle(TopHighlightBrush, null, new Rect(0, TrackTop, w, 1.0));
 
         // Fill (::before) is compressed into [0, origin]; overlay (::after) spans the full track.
         if (origin > 0.35)
         {
-            dc.DrawRectangle(isTop ? _peakBrush : _fillBrush, null, new Rect(0, TrackTop, origin, TrackHeight));
+            dc.DrawRectangle(isTop ? PeakBrush : FillBrush, null, new Rect(0, TrackTop, origin, TrackHeight));
         }
-        dc.DrawRectangle(_overlayWhiteBrush, null, new Rect(0, TrackTop, w * 0.34, TrackHeight));
-        dc.DrawRectangle(_overlayEndBrush, null, new Rect(w * 0.34, TrackTop, w * 0.66, TrackHeight));
+        dc.DrawRectangle(OverlayWhiteBrush, null, new Rect(0, TrackTop, w * 0.34, TrackHeight));
+        dc.DrawRectangle(OverlayEndBrush, null, new Rect(w * 0.34, TrackTop, w * 0.66, TrackHeight));
 
-        // FX layers drawn by this visual: multiply-approximated radiation bitmap, then normal-blend
-        // speed lines. The screen-blended hot-tip flare is drawn by the FlareLayer child above both.
+        // Multiply-approximated radiation bitmap. The screen-blended hot-tip flare and the white
+        // knob are drawn by child layers above the track (flare then knob, matching the reference).
         if (origin > 0.35)
         {
             DrawRadiationFx(dc, w, origin, isTop);
-            DrawSpeedLines(dc, w, origin);
         }
 
         dc.Pop(); // pill clip
@@ -410,7 +460,7 @@ public sealed class EffortSlider : Grid
         dc.DrawRectangle(DisabledTrackBrush, null, trackRect);
         Pen ring = Freeze(new Pen(DisabledRingBrush, 1.0) { LineJoin = PenLineJoin.Round });
         dc.DrawRoundedRectangle(null, ring, new Rect(0.5, TrackTop + 0.5, w - 1, TrackHeight - 1), TrackRadius - 0.5, TrackRadius - 0.5);
-        dc.DrawRectangle(_topHighlightBrush, null, new Rect(0, TrackTop, w, 1.0));
+        dc.DrawRectangle(TopHighlightBrush, null, new Rect(0, TrackTop, w, 1.0));
         dc.Pop();
     }
 
@@ -462,7 +512,7 @@ public sealed class EffortSlider : Grid
 
     private Pen BuildRingPen(double alpha)
     {
-        var brush = Freeze(new SolidColorBrush(_theme.Accent.ToColor(ToAlpha(alpha))));
+        var brush = Freeze(new SolidColorBrush(GeminiAccent.ToColor(ToAlpha(alpha))));
         return Freeze(new Pen(brush, 1.0) { LineJoin = PenLineJoin.Round });
     }
 
@@ -484,10 +534,8 @@ public sealed class EffortSlider : Grid
         _fxClipX1 = Math.Clamp(origin, 0.0, bw);
 
         double H = TrackHeight;
-        RunnerTheme theme = _theme;
-        bool isGemini = _family == RunnerFamily.Gemini;
-        RunnerRgb? waveTint = theme.WaveTint;
-        double waveOpacity = theme.WaveOpacity;
+        EffortRgb waveTint = GeminiWaveTint;
+        const double waveOpacity = GeminiWaveOpacity;
 
         // ---- Column + pixel radiation ----
         for (double x = 0; x < origin; x += FxCell)
@@ -511,19 +559,8 @@ public sealed class EffortSlider : Grid
 
             if (columnEnergy > 0.012)
             {
-                double nearness = Math.Max(0.0, 1.0 - distance / Math.Max(1.0, w * 0.78));
-                double red = Math.Round(28.0 + 58.0 * nearness + 15.0 * wave);
-                double green = Math.Round(88.0 + 72.0 * nearness + 30.0 * crest);
-                double blue = Math.Round(182.0 + 62.0 * nearness);
                 double alpha = Math.Min(0.62, columnEnergy * 0.54) * waveOpacity;
-                if (waveTint is { } wt)
-                {
-                    FxAdd(x, 0, x + FxCellInner, H, wt.R, wt.G, wt.B, alpha);
-                }
-                else
-                {
-                    FxAdd(x, 0, x + FxCellInner, H, red, green, blue, alpha);
-                }
+                FxAdd(x, 0, x + FxCellInner, H, waveTint.R, waveTint.G, waveTint.B, alpha);
             }
 
             for (double y = 0; y < H; y += FxCell)
@@ -536,18 +573,7 @@ public sealed class EffortSlider : Grid
                 double alpha = Math.Min(0.96, (columnEnergy * 0.88 + halo + crest * 0.19) * verticalShape * grain);
                 if (alpha < 0.035) continue;
 
-                double hot = Math.Max(0.0, 1.0 - radial / 2.4);
-                double red = Math.Round(25.0 + 72.0 * hot + 12.0 * wave);
-                double green = Math.Round(98.0 + 72.0 * hot + 24.0 * crest);
-                double blue = Math.Round(194.0 + 56.0 * hot);
-                if (waveTint is { } wt)
-                {
-                    FxAdd(x, y, x + FxCellInner, y + FxCellInner, wt.R, wt.G, wt.B, alpha * waveOpacity * 0.72);
-                }
-                else
-                {
-                    FxAdd(x, y, x + FxCellInner, y + FxCellInner, red, green, blue, alpha * 0.72);
-                }
+                FxAdd(x, y, x + FxCellInner, y + FxCellInner, waveTint.R, waveTint.G, waveTint.B, alpha * waveOpacity * 0.72);
             }
         }
 
@@ -561,55 +587,23 @@ public sealed class EffortSlider : Grid
             double length = 14.0 + (i % 4) * 7.0 + _dragAmount * 14.0;
             double baseOpacity = 0.56 + (i % 5) * 0.095;
             double height = i % 3 == 0 ? 2.0 : 1.0;
-            double opacity = Math.Min(0.98, baseOpacity * (isGemini ? 0.78 : 1.0));
-            FxStreak(particleX, particleX + length, particleY, height, i, opacity, isGemini);
+            double opacity = Math.Min(0.98, baseOpacity * GeminiMoteOpacityScale);
+            FxStreak(particleX, particleX + length, particleY, height, i, opacity);
         }
 
         // ---- Radial glow at the fill edge ----
-        FxStop[] glowStops;
-        if (theme.Tint is { } tint)
+        var glowStops = new[]
         {
-            glowStops = new[]
-            {
-                new FxStop(0.0, 255, 255, 255, 0.88),
-                new FxStop(0.14, tint.R, tint.G, tint.B, 0.54),
-                new FxStop(0.44, tint.R, tint.G, tint.B, 0.28),
-                new FxStop(1.0, 255, 255, 255, 0.0),
-            };
-        }
-        else
-        {
-            glowStops = new[]
-            {
-                new FxStop(0.0, 255, 255, 255, 0.88),
-                new FxStop(0.14, theme.GlowNear.R, theme.GlowNear.G, theme.GlowNear.B, 0.48),
-                new FxStop(0.44, theme.GlowFar.R, theme.GlowFar.G, theme.GlowFar.B, 0.22),
-                new FxStop(1.0, 255, 255, 255, 0.0),
-            };
-        }
+            new FxStop(0.0, 255, 255, 255, 0.88),
+            new FxStop(0.14, GeminiGlowTint.R, GeminiGlowTint.G, GeminiGlowTint.B, 0.54),
+            new FxStop(0.44, GeminiGlowTint.R, GeminiGlowTint.G, GeminiGlowTint.B, 0.28),
+            new FxStop(1.0, 255, 255, 255, 0.0),
+        };
         FxAddRadialGlow(origin, H * 0.5, 24.0, glowStops);
 
-        // ---- Five-row slipstream trail anchored behind the clamped thumb ----
-        double thumbX = ThumbX(origin, w);
-        double slipstreamAmount = Math.Max(0.58, _dragAmount);
-        DrawDragTrail(thumbX - 6.0, H, slipstreamAmount, isGemini);
-
-        // ---- Family extras ----
-        switch (_family)
-        {
-            case RunnerFamily.Kimi:
-                DrawKimiExtras(w, origin, H);
-                break;
-            case RunnerFamily.Glm:
-                DrawGlmExtras(w, origin, H);
-                break;
-            case RunnerFamily.Qwen:
-                DrawQwenExtras(w, origin, H);
-                break;
-            case RunnerFamily.MiniMax:
-                DrawMiniMaxExtras(w, origin, H);
-                break;
-        }
+        // ---- Five-row slipstream trail anchored behind the clamped knob (drag only, no runner) ----
+        double knobX = KnobX(origin, w);
+        DrawDragTrail(knobX - 6.0, H, _dragAmount);
 
         // ---- Multiply by the fill/overlay color under each pixel and emit the PBGRA bitmap ----
         for (int py = 0; py < bh; py++)
@@ -661,10 +655,10 @@ public sealed class EffortSlider : Grid
         _fxBitmap = new WriteableBitmap(w, h, 96, 96, PixelFormats.Pbgra32, null);
     }
 
-    private void FxStreak(double start, double end, double y, double height, int colorIndex, double opacity, bool geminiTip)
+    private void FxStreak(double start, double end, double y, double height, int colorIndex, double opacity)
     {
-        RunnerRgb color = colorIndex % 2 == 0 ? _theme.Trail0 : _theme.Trail1;
-        RunnerRgb tip = geminiTip ? new RunnerRgb(184, 203, 255) : color;
+        EffortRgb color = colorIndex % 2 == 0 ? GeminiTrail0 : GeminiTrail1;
+        EffortRgb tip = GeminiMoteTip;
         var stops = new[]
         {
             new FxStop(0.0, color.R, color.G, color.B, 0.0),
@@ -675,7 +669,7 @@ public sealed class EffortSlider : Grid
         FxAddGradient(start, y, end, y + height, stops);
     }
 
-    private void DrawDragTrail(double head, double height, double amount, bool geminiTip)
+    private void DrawDragTrail(double head, double height, double amount)
     {
         if (amount <= 0 || head <= 0) return;
         double clamped = Math.Clamp(amount, 0.0, 1.0);
@@ -690,104 +684,10 @@ public sealed class EffortSlider : Grid
             double start = end - length * (1.0 - i * 0.11);
             double h = i == 0 ? 3.0 : 2.0;
             double op = opacity * (i == 0 ? 0.98 : 0.86);
-            FxStreak(start, end, height * rows[i], h, i, op, geminiTip);
+            FxStreak(start, end, height * rows[i], h, i, op);
         }
     }
 
-    private void DrawKimiExtras(double w, double origin, double H)
-    {
-        if (origin <= 10 || H < 8) return;
-        const byte starCoreR = 156, starCoreG = 98, starCoreB = 4;
-        const byte starRayR = 196, starRayG = 134, starRayB = 14;
-        double span = Math.Max(48.0, origin + 16.0);
-        double[] yRatios = { 0.24, 0.72, 0.42, 0.28, 0.78, 0.54, 0.34 };
-        for (int i = 0; i < yRatios.Length; i++)
-        {
-            double travel = (_particleDistance * (0.34 + (i % 3) * 0.14) + i * (span / yRatios.Length) + 10.0) % span;
-            int cx = JsRound(origin - travel);
-            if (cx < 4 || cx > Math.Min(origin - 4, w - 4)) continue;
-            int cy = JsRound(Math.Clamp(H * yRatios[i] + Math.Sin(_time * 0.0028 + i * 1.9) * 1.4, 3.0, H - 4.0));
-            double twinkle = 0.45 + 0.55 * Math.Pow(0.5 + 0.5 * Math.Sin(_time * 0.0052 + i * 2.4), 2.0);
-            double rayAlpha = twinkle * 0.92;
-            if (i % 2 == 0)
-            {
-                FxAdd(cx - 2, cy, cx + 3, cy + 1, starRayR, starRayG, starRayB, rayAlpha);
-                FxAdd(cx, cy - 2, cx + 1, cy + 3, starRayR, starRayG, starRayB, rayAlpha);
-            }
-            else
-            {
-                FxAdd(cx - 1, cy, cx + 2, cy + 1, starRayR, starRayG, starRayB, rayAlpha);
-                FxAdd(cx, cy - 1, cx + 1, cy + 2, starRayR, starRayG, starRayB, rayAlpha);
-            }
-            FxAdd(cx, cy, cx + 1, cy + 1, starCoreR, starCoreG, starCoreB, twinkle);
-        }
-    }
-
-    private void DrawGlmExtras(double w, double origin, double H)
-    {
-        if (origin <= 10 || H < 8) return;
-        const byte wispCoreR = 12, wispCoreG = 114, wispCoreB = 54;
-        const byte wispRimR = 24, wispRimG = 168, wispRimB = 82;
-        double span = Math.Max(46.0, origin + 14.0);
-        for (int i = 0; i < 8; i++)
-        {
-            double travel = (_particleDistance * (0.42 + (i % 3) * 0.14) + i * (span / 8.0) + 8.0) % span;
-            int cx = JsRound(origin - travel);
-            if (cx < 4 || cx > Math.Min(origin - 4, w - 4)) continue;
-            double lift = (_time * 0.012 + i * 3.7) % Math.Max(8.0, H - 6.0);
-            int cy = JsRound(Math.Max(3.0, Math.Min(H - 4.0, H - 3.0 - lift)));
-            double pulse = 0.56 + 0.44 * Math.Sin(_time * 0.0046 + i * 2.1);
-            double rimAlpha = pulse * 0.88;
-            FxAdd(cx - 1, cy, cx + 2, cy + 1, wispRimR, wispRimG, wispRimB, rimAlpha);
-            FxAdd(cx, cy - 1, cx + 1, cy + 2, wispRimR, wispRimG, wispRimB, rimAlpha);
-            FxAdd(cx, cy, cx + 1, cy + 1, wispCoreR, wispCoreG, wispCoreB, pulse);
-        }
-    }
-
-    private void DrawQwenExtras(double w, double origin, double H)
-    {
-        if (origin <= 10 || H < 8) return;
-        const byte facetCoreR = 6, facetCoreG = 112, facetCoreB = 128;
-        const byte facetEdgeR = 10, facetEdgeG = 168, facetEdgeB = 188;
-        double span = Math.Max(48.0, origin + 16.0);
-        double[] lanes = { 0.26, 0.72, 0.46, 0.30, 0.68, 0.52 };
-        for (int i = 0; i < lanes.Length; i++)
-        {
-            double travel = (_particleDistance * (0.48 + (i % 3) * 0.14) + i * (span / lanes.Length) + 12.0) % span;
-            int cx = JsRound(origin - travel);
-            if (cx < 5 || cx > Math.Min(origin - 5, w - 5)) continue;
-            int cy = JsRound(Math.Clamp(H * lanes[i] + Math.Sin(_time * 0.003 + i * 2.0) * 1.2, 3.0, H - 4.0));
-            double shimmer = 0.55 + 0.45 * Math.Sin(_time * 0.005 + i * 2.2);
-            double edgeAlpha = shimmer * 0.85;
-            FxAdd(cx - 2, cy, cx + 3, cy + 1, facetEdgeR, facetEdgeG, facetEdgeB, edgeAlpha);
-            FxAdd(cx - 1, cy - 1, cx + 2, cy, facetEdgeR, facetEdgeG, facetEdgeB, edgeAlpha);
-            FxAdd(cx - 1, cy + 1, cx + 2, cy + 2, facetEdgeR, facetEdgeG, facetEdgeB, edgeAlpha);
-            FxAdd(cx - 1, cy, cx + 2, cy + 1, facetCoreR, facetCoreG, facetCoreB, shimmer);
-        }
-    }
-
-    private void DrawMiniMaxExtras(double w, double origin, double H)
-    {
-        if (origin <= 10 || H < 8) return;
-        const byte ringR = 178, ringG = 24, ringB = 106;
-        const byte glintR = 138, glintG = 14, glintB = 78;
-        double span = Math.Max(48.0, origin + 16.0);
-        double[] lanes = { 0.28, 0.72, 0.46, 0.24, 0.76, 0.54, 0.36 };
-        for (int i = 0; i < lanes.Length; i++)
-        {
-            double travel = (_particleDistance * (0.36 + (i % 3) * 0.13) + i * (span / lanes.Length) + 10.0) % span;
-            int cx = JsRound(origin - travel);
-            if (cx < 4 || cx > Math.Min(origin - 4, w - 4)) continue;
-            int cy = JsRound(Math.Clamp(H * lanes[i] + Math.Sin(_time * 0.0026 + i * 1.8) * 1.8, 3.0, H - 4.0));
-            double pulse = 0.58 + 0.42 * Math.Sin(_time * 0.0042 + i * 2.1);
-            double ringAlpha = pulse * 0.88;
-            FxAdd(cx - 1, cy - 2, cx + 1, cy - 1, ringR, ringG, ringB, ringAlpha);
-            FxAdd(cx - 1, cy + 1, cx + 1, cy + 2, ringR, ringG, ringB, ringAlpha);
-            FxAdd(cx - 2, cy - 1, cx - 1, cy + 1, ringR, ringG, ringB, ringAlpha);
-            FxAdd(cx + 1, cy - 1, cx + 2, cy + 1, ringR, ringG, ringB, ringAlpha);
-            FxAdd(cx - 1, cy - 1, cx, cy, glintR, glintG, glintB, pulse);
-        }
-    }
 
     // ---- FX raster primitives (source-over accumulation into premultiplied buffers) ----
 
@@ -940,28 +840,27 @@ public sealed class EffortSlider : Grid
     /// <summary>Color under the FX layer at track-local x (background or fill, then light overlay).</summary>
     private (double R, double G, double B) UnderColor(double x, double w, double origin, bool isTop)
     {
-        RunnerTheme theme = _theme;
         double r;
         double g;
         double b;
         if (origin > 0.35 && x <= origin + 0.001)
         {
-            RunnerRgb fill = SampleStops(isTop ? theme.PeakStops : theme.FillStops, Math.Clamp(x / origin, 0.0, 1.0));
+            EffortRgb fill = SampleStops(isTop ? GeminiPeakStops : GeminiFillStops, Math.Clamp(x / origin, 0.0, 1.0));
             r = fill.R;
             g = fill.G;
             b = fill.B;
         }
         else
         {
-            r = theme.Background.R;
-            g = theme.Background.G;
-            b = theme.Background.B;
+            r = GeminiBackground.R;
+            g = GeminiBackground.G;
+            b = GeminiBackground.B;
         }
 
         double t = w > 0.001 ? Math.Clamp(x / w, 0.0, 1.0) : 0.0;
         if (t < 0.34)
         {
-            double whiteAlpha = theme.OverlayWhiteAlpha * (1.0 - t / 0.34);
+            double whiteAlpha = GeminiOverlayWhiteAlpha * (1.0 - t / 0.34);
             if (whiteAlpha > 0)
             {
                 r += (255.0 - r) * whiteAlpha;
@@ -971,18 +870,18 @@ public sealed class EffortSlider : Grid
         }
         else
         {
-            double endAlpha = theme.OverlayEndAlpha * ((t - 0.34) / 0.66);
+            double endAlpha = GeminiOverlayEndAlpha * ((t - 0.34) / 0.66);
             if (endAlpha > 0)
             {
-                r += (theme.OverlayEnd.R - r) * endAlpha;
-                g += (theme.OverlayEnd.G - g) * endAlpha;
-                b += (theme.OverlayEnd.B - b) * endAlpha;
+                r += (GeminiOverlayEnd.R - r) * endAlpha;
+                g += (GeminiOverlayEnd.G - g) * endAlpha;
+                b += (GeminiOverlayEnd.B - b) * endAlpha;
             }
         }
         return (r, g, b);
     }
 
-    private static RunnerRgb SampleStops(IReadOnlyList<RunnerStop> stops, double t)
+    private static EffortRgb SampleStops(IReadOnlyList<EffortStop> stops, double t)
     {
         if (stops.Count == 0) return default;
         if (t <= stops[0].Offset) return stops[0].Color;
@@ -990,11 +889,11 @@ public sealed class EffortSlider : Grid
         {
             if (t <= stops[i].Offset)
             {
-                RunnerStop a = stops[i - 1];
-                RunnerStop b = stops[i];
+                EffortStop a = stops[i - 1];
+                EffortStop b = stops[i];
                 double span = b.Offset - a.Offset;
                 double u = span <= 1e-9 ? 0.0 : Math.Clamp((t - a.Offset) / span, 0.0, 1.0);
-                return new RunnerRgb(
+                return new EffortRgb(
                     (byte)Math.Round(a.Color.R + (b.Color.R - a.Color.R) * u),
                     (byte)Math.Round(a.Color.G + (b.Color.G - a.Color.G) * u),
                     (byte)Math.Round(a.Color.B + (b.Color.B - a.Color.B) * u));
@@ -1003,122 +902,13 @@ public sealed class EffortSlider : Grid
         return stops[^1].Color;
     }
 
-    // =====================================================================
-    // Normal-blend speed lines (drawRunningSpeedLinesOverlay light constants), vector-drawn.
-    // =====================================================================
-
-    private void DrawSpeedLines(DrawingContext dc, double w, double origin)
-    {
-        if (w < 12 || TrackHeight < 8 || origin <= 6) return;
-
-        double clampedDrag = Math.Clamp(_dragAmount, 0.0, 1.0);
-        double power = 0.82 + 0.18 * Math.Sqrt(clampedDrag);
-        RunnerRgb accentRgb = _theme.Trail0;
-        RunnerRgb altRgb = _theme.Trail1;
-
-        double anchorX = ThumbX(origin, w);
-        const double spriteClearance = 9.0; // min(26, max(8, 9 * runnerVisualScale=1))
-        double streamHead = Math.Min(origin, anchorX - spriteClearance * 0.45);
-        double baseLength = (78.0 + spriteClearance * 1.45) * (0.9 + 0.32 * clampedDrag);
-
-        dc.PushClip(new RectangleGeometry(new Rect(0, TrackTop, origin, TrackHeight)));
-
-        // 6 slipstream beams.
-        (double yRatio, double lenScale, double heightPx, double speedMul, double driftSpan, double alphaMul, double whiteCoreRatio)[] specs =
-        {
-            (0.50, 1.08, 3.0, 0.00, 0.0, 1.00, 0.62),
-            (0.30, 0.92, 2.2, 0.95, 28.0, 0.92, 0.56),
-            (0.72, 0.88, 2.2, 1.12, 32.0, 0.90, 0.54),
-            (0.17, 0.72, 1.5, 1.28, 38.0, 0.78, 0.48),
-            (0.84, 0.68, 1.5, 1.35, 40.0, 0.76, 0.48),
-            (0.60, 0.82, 1.8, 1.05, 24.0, 0.85, 0.52),
-        };
-        for (int i = 0; i < specs.Length; i++)
-        {
-            var spec = specs[i];
-            double drift = spec.driftSpan > 0 ? (_particleDistance * spec.speedMul + i * 17.0) % spec.driftSpan : 0.0;
-            double endX = streamHead - drift;
-            double len = Math.Max(26.0, baseLength * spec.lenScale);
-            double startX = endX - len;
-            if (endX <= 2) continue;
-
-            double y = Math.Max(1.0, Math.Min(TrackHeight - spec.heightPx - 1.0, TrackHeight * spec.yRatio - spec.heightPx / 2.0));
-            RunnerRgb beam = i % 2 == 0 ? accentRgb : altRgb;
-            double alpha = Math.Min(1.0, power * spec.alphaMul);
-
-            var outerStops = new[]
-            {
-                new FxStop(0.00, beam.R, beam.G, beam.B, 0.0),
-                new FxStop(0.35, beam.R, beam.G, beam.B, alpha * 0.34),
-                new FxStop(0.78, beam.R, beam.G, beam.B, alpha * 0.62),
-                new FxStop(1.00, 255, 255, 255, alpha * 0.92),
-            };
-            FillHorizontalGradient(dc, startX, TrackTop + y - 0.5, endX, TrackTop + y - 0.5 + spec.heightPx + 1.0, outerStops);
-
-            double coreStart = startX + len * (1.0 - spec.whiteCoreRatio);
-            double coreLen = endX - coreStart;
-            if (coreLen > 4)
-            {
-                double coreY = y + (spec.heightPx > 2 ? 0.5 : 0.0);
-                var coreStops = new[]
-                {
-                    new FxStop(0.00, 255, 255, 255, 0.0),
-                    new FxStop(0.45, 255, 255, 255, alpha * 0.78),
-                    new FxStop(0.88, 255, 255, 255, alpha * 0.98),
-                    new FxStop(1.00, 255, 255, 255, alpha),
-                };
-                FillHorizontalGradient(dc, coreStart, TrackTop + coreY, endX, TrackTop + coreY + Math.Max(1.0, spec.heightPx - 0.8), coreStops);
-            }
-        }
-
-        // 12 wind dashes.
-        const int DashCount = 12;
-        double travelSpan = Math.Max(48.0, origin + 56.0);
-        for (int i = 0; i < DashCount; i++)
-        {
-            double speed = 1.05 + (i % 4) * 0.22;
-            double travel = (_particleDistance * speed + i * (travelSpan / DashCount) + 18.0) % travelSpan;
-            double endX = origin - travel;
-            double dashLen = 16.0 + (i % 4) * 8.0 + clampedDrag * 16.0;
-            double startX = endX - dashLen;
-            if (endX <= 0 || startX >= origin) continue;
-
-            double yLane = 2.0 + ((i * 7.3 + Math.Sin(_time * 0.0028 + i * 1.4) * 2.2) % Math.Max(6.0, TrackHeight - 5.0));
-            double dashH = i % 3 == 0 ? 1.8 : 1.2;
-            double dashAlpha = Math.Min(0.95, (0.48 + (i % 4) * 0.11) * power);
-            RunnerRgb dashRgb = i % 2 == 0 ? accentRgb : altRgb;
-            var stops = new[]
-            {
-                new FxStop(0.00, dashRgb.R, dashRgb.G, dashRgb.B, 0.0),
-                new FxStop(0.55, dashRgb.R, dashRgb.G, dashRgb.B, dashAlpha * 0.45),
-                new FxStop(0.90, 255, 255, 255, dashAlpha * 0.90),
-                new FxStop(1.00, 255, 255, 255, dashAlpha),
-            };
-            FillHorizontalGradient(dc, startX, TrackTop + yLane, endX, TrackTop + yLane + dashH, stops);
-        }
-
-        dc.Pop();
-    }
-
-    private static void FillHorizontalGradient(DrawingContext dc, double x0, double y0, double x1, double y1, FxStop[] stops)
-    {
-        if (x1 <= x0 || y1 <= y0) return;
-        var collection = new GradientStopCollection(stops.Length);
-        for (int i = 0; i < stops.Length; i++)
-        {
-            FxStop stop = stops[i];
-            collection.Add(new GradientStop(Color.FromArgb(ToAlpha(stop.Alpha), stop.R, stop.G, stop.B), stop.Offset));
-        }
-        var brush = Freeze(new LinearGradientBrush(collection, new Point(0, 0), new Point(1, 0)));
-        dc.DrawRectangle(brush, null, new Rect(x0, y0, x1 - x0, y1 - y0));
-    }
 
     // =====================================================================
     // Hot-tip flare: the reference light theme draws the flare group with `mix-blend-mode: screen`
     // (plus blur(2px)), so its accent parts lighten the track instead of darkening it. We rasterize
     // the group (radial + beams + beam-shadow bloom) into a bitmap and composite it with screen
     // math against the fill/radiation under-color; it is drawn by the FlareLayer child above the
-    // vector speed lines. Rendered at 1 bitmap pixel per DIP and upscaled smoothly.
+    // track FX and below the white knob. Rendered at 1 bitmap pixel per DIP and upscaled smoothly.
     // =====================================================================
 
     private void DrawFlareFx(DrawingContext dc)
@@ -1139,7 +929,7 @@ public sealed class EffortSlider : Grid
         Array.Clear(_flB, 0, _flB.Length);
         Array.Clear(_flA, 0, _flA.Length);
 
-        RunnerRgb accent = _theme.Accent;
+        EffortRgb accent = GeminiAccent;
         bool isTop = SelectedIndexFor() == count - 1;
         double cy = TrackHeight * 0.5;
         double halfH = TrackHeight * 0.5;
@@ -1355,99 +1145,91 @@ public sealed class EffortSlider : Grid
     }
 
     // =====================================================================
-    // Runner (drawn by the child layer so bitmaps are smoothly scaled).
+    // White circular knob (drawn by the KnobLayer child above the flare and track FX)
     // =====================================================================
 
-    private void DrawRunner(DrawingContext dc)
+    private void DrawKnob(DrawingContext dc)
     {
         double w = ActualWidth;
-        if (double.IsNaN(w) || w <= 1 || !_enabled || _options.Length < 2) return;
+        if (double.IsNaN(w) || w <= 1 || !CanInteract) return;
 
         int count = _options.Length;
         double display = CurrentDisplay();
         double progress = Math.Clamp(display / (count - 1), 0.0, 1.0);
-        double thumbX = ThumbX(progress * w, w);
-        RunnerTheme theme = _theme;
-        RunnerRgb accent = theme.Accent;
-        double drag = Math.Clamp(_dragGlow, 0.0, 1.0);
-        double runnerCenterY = TrackTop + TrackHeight * 0.5; // 27
+        double x = KnobX(progress * w, w);
+        double y = KnobCenterY;
+        double r = KnobRadius;
+        bool strong = IsTopNow() || _dragging;
 
-        // Soft accent glow behind the runner. The reference uses
-        // drop-shadow(0 0 5px accent 44%) idle / drop-shadow(0 0 8px accent 72%) while dragging;
-        // a radial halo sized to the sprite content (17.5 x 21.75 DIP half extents) approximates it.
-        // The chibi knob never shows the top-state ring glow (box-shadow: none in the reference).
-        // Tuned against the reference screenshot: the glow has mostly faded by ~10 DIP beyond the
-        // sprite content (alpha ~0.14 at the content edge, ~0.03 at 10 DIP out, 0 at ~14 DIP).
-        double glowAlpha = Math.Min(1.0, 0.44 + 0.28 * drag);
-        double glowRx = 22.0 + 2.0 * drag;
-        double glowRy = 24.0 + 2.0 * drag;
-        var glowBrush = new RadialGradientBrush
+        // CSS box-shadow layers, bottom-up: drop shadow, outer glow, ring.
+        DrawKnobDropShadow(dc, x, y);
+        if (strong)
         {
-            Center = new Point(0.5, 0.5),
-            GradientOrigin = new Point(0.5, 0.5),
-            GradientStops = new GradientStopCollection
-            {
-                new GradientStop(accent.ToColor(ToAlpha(glowAlpha)), 0.0),
-                new GradientStop(accent.ToColor(ToAlpha(glowAlpha)), 0.45),
-                new GradientStop(accent.ToColor(ToAlpha(glowAlpha * 0.36)), 0.62),
-                new GradientStop(accent.ToColor(ToAlpha(glowAlpha * 0.18)), 0.77),
-                new GradientStop(accent.ToColor(ToAlpha(glowAlpha * 0.045)), 0.92),
-                new GradientStop(accent.ToColor(0), 1.0),
-            },
-        };
-        glowBrush.Freeze();
-        dc.DrawRectangle(glowBrush, null, new Rect(thumbX - glowRx, runnerCenterY - glowRy, glowRx * 2, glowRy * 2));
-
-        // Tight ground shadow under the runner's feet (drop-shadow(0 1px 1px rgba(0,0,0,.28));
-        // 2px / .30 while dragging). Foot contact sits around 88% of the runner height.
-        double shadowAlpha = 0.22 + 0.05 * drag;
-        double shadowCenterY = RunnerTop + RunnerHeight * 0.88;
-        var shadowBrush = new RadialGradientBrush
-        {
-            Center = new Point(0.5, 0.5),
-            GradientOrigin = new Point(0.5, 0.5),
-            GradientStops = new GradientStopCollection
-            {
-                new GradientStop(Color.FromArgb(ToAlpha(shadowAlpha), 0, 0, 0), 0.0),
-                new GradientStop(Color.FromArgb(ToAlpha(shadowAlpha * 0.66), 0, 0, 0), 0.42),
-                new GradientStop(Color.FromArgb(ToAlpha(shadowAlpha * 0.22), 0, 0, 0), 0.76),
-                new GradientStop(Color.FromArgb(0, 0, 0, 0), 1.0),
-            },
-        };
-        shadowBrush.Freeze();
-        dc.DrawRectangle(shadowBrush, null, new Rect(thumbX - 9.5, shadowCenterY - 3, 19, 6));
-
-        // 16-frame sprite: 720 ms idle / 420 ms dragging, phase preserved across the rate change.
-        int frame = _reducedMotion
-            ? 0
-            : Math.Min(RunnerThemes.FrameCount - 1, (int)Math.Floor(_runnerPhase * RunnerThemes.FrameCount));
-        BitmapSource? sprite = RunnerThemes.GetSpriteFrame(_family, frame);
-        double scale = Math.Clamp(_runnerScale, 1.0, RunnerDragScale);
-        bool scaled = Math.Abs(scale - 1.0) > 0.0005;
-        if (scaled) dc.PushTransform(new ScaleTransform(scale, scale, thumbX, RunnerScaleOriginY));
-        if (sprite is not null)
-        {
-            dc.DrawImage(sprite, new Rect(thumbX - RunnerWidth * 0.5, RunnerTop, RunnerWidth, RunnerHeight));
+            DrawKnobGlow(dc, x, y, GeminiAccent.ToColor(), 0.42, 18.0);
+            DrawKnobRing(dc, x, y, r + 3.0, GeminiAccent.ToColor(), 0.18);
         }
         else
         {
-            DrawFallbackRunner(dc, thumbX, theme);
+            DrawKnobGlow(dc, x, y, KnobGlowColor, 0.30, 13.0);
+            DrawKnobRing(dc, x, y, r + 2.0, KnobRingColor, 0.09);
         }
-        if (scaled) dc.Pop();
+
+        // Keyboard focus ring (:focus-visible -> 0 0 0 3px accent 20%).
+        if (IsKeyboardFocused && !_dragging)
+        {
+            DrawKnobRing(dc, x, y, r + 3.0, GeminiAccent.ToColor(), 0.20);
+        }
+
+        dc.DrawEllipse(KnobFillBrush, KnobBorderPen, new Point(x, y), r, r);
     }
 
-    private static void DrawFallbackRunner(DrawingContext dc, double thumbX, RunnerTheme theme)
+    /// <summary>Approximates <c>0 3px 8px rgba(39,77,119,.18)</c> with a soft radial ellipse.</summary>
+    private static void DrawKnobDropShadow(DrawingContext dc, double x, double y)
     {
-        var rect = new Rect(thumbX - 7.5, 8, 15, 23);
-        Color accent = theme.Accent.ToColor();
-        var brush = Freeze(new LinearGradientBrush(
-            Color.FromArgb(0xF2, accent.R, accent.G, accent.B),
-            Color.FromArgb(0x99, accent.R, accent.G, accent.B),
-            new Point(0, 0),
-            new Point(0, 1)));
-        var pen = Freeze(new Pen(Freeze(new SolidColorBrush(Color.FromArgb(0xCC, 255, 255, 255))), 1.5));
-        dc.DrawRoundedRectangle(brush, pen, rect, 9, 9);
+        var brush = new RadialGradientBrush
+        {
+            Center = new Point(0.5, 0.5),
+            GradientOrigin = new Point(0.5, 0.5),
+            GradientStops = new GradientStopCollection
+            {
+                new GradientStop(Color.FromArgb(ToAlpha(0.20), KnobDropColor.R, KnobDropColor.G, KnobDropColor.B), 0.0),
+                new GradientStop(Color.FromArgb(ToAlpha(0.18), KnobDropColor.R, KnobDropColor.G, KnobDropColor.B), 0.66),
+                new GradientStop(Color.FromArgb(ToAlpha(0.07), KnobDropColor.R, KnobDropColor.G, KnobDropColor.B), 0.84),
+                new GradientStop(Color.FromArgb(0, KnobDropColor.R, KnobDropColor.G, KnobDropColor.B), 1.0),
+            },
+        };
+        brush.Freeze();
+        double outer = KnobRadius + 9.0;
+        dc.DrawEllipse(brush, null, new Point(x, y + 3.0), outer, outer);
     }
+
+    /// <summary>Approximates <c>0 0 Npx color</c> with a soft radial glow around the knob body.</summary>
+    private static void DrawKnobGlow(DrawingContext dc, double x, double y, Color color, double alpha, double extent)
+    {
+        var brush = new RadialGradientBrush
+        {
+            Center = new Point(0.5, 0.5),
+            GradientOrigin = new Point(0.5, 0.5),
+            GradientStops = new GradientStopCollection
+            {
+                new GradientStop(Color.FromArgb(ToAlpha(alpha), color.R, color.G, color.B), 0.0),
+                new GradientStop(Color.FromArgb(ToAlpha(alpha), color.R, color.G, color.B), 0.52),
+                new GradientStop(Color.FromArgb(ToAlpha(alpha * 0.52), color.R, color.G, color.B), 0.72),
+                new GradientStop(Color.FromArgb(ToAlpha(alpha * 0.18), color.R, color.G, color.B), 0.88),
+                new GradientStop(Color.FromArgb(0, color.R, color.G, color.B), 1.0),
+            },
+        };
+        brush.Freeze();
+        double radius = KnobRadius + extent;
+        dc.DrawEllipse(brush, null, new Point(x, y), radius, radius);
+    }
+
+    private static void DrawKnobRing(DrawingContext dc, double x, double y, double radius, Color color, double alpha)
+    {
+        var brush = Freeze(new SolidColorBrush(Color.FromArgb(ToAlpha(alpha), color.R, color.G, color.B)));
+        dc.DrawEllipse(brush, null, new Point(x, y), radius, radius);
+    }
+
 
     // =====================================================================
     // State helpers
@@ -1469,28 +1251,7 @@ public sealed class EffortSlider : Grid
         return true;
     }
 
-    private void BuildThemeBrushes()
-    {
-        _bgBrush = Freeze(new SolidColorBrush(_theme.Background.ToColor()));
-        _fillBrush = BuildStopsBrush(_theme.FillStops);
-        _peakBrush = BuildStopsBrush(_theme.PeakStops);
-
-        var whiteStops = new GradientStopCollection
-        {
-            new GradientStop(Color.FromArgb(ToAlpha(_theme.OverlayWhiteAlpha), 255, 255, 255), 0.0),
-            new GradientStop(Color.FromArgb(0, 255, 255, 255), 1.0),
-        };
-        _overlayWhiteBrush = Freeze(new LinearGradientBrush(whiteStops, new Point(0, 0), new Point(1, 0)));
-
-        var endStops = new GradientStopCollection
-        {
-            new GradientStop(_theme.OverlayEnd.ToColor(0), 0.0),
-            new GradientStop(_theme.OverlayEnd.ToColor(ToAlpha(_theme.OverlayEndAlpha)), 1.0),
-        };
-        _overlayEndBrush = Freeze(new LinearGradientBrush(endStops, new Point(0, 0), new Point(1, 0)));
-    }
-
-    private static Brush BuildStopsBrush(IReadOnlyList<RunnerStop> stops)
+    private static Brush BuildStopsBrush(IReadOnlyList<EffortStop> stops)
     {
         var collection = new GradientStopCollection(stops.Count);
         for (int i = 0; i < stops.Count; i++)
@@ -1502,12 +1263,10 @@ public sealed class EffortSlider : Grid
 
     private int RoundToIndex(double value) => (int)Math.Floor(value + 0.5);
 
-    private static int JsRound(double value) => (int)Math.Floor(value + 0.5);
-
-    private double ThumbX(double origin, double trackWidth)
+    private static double KnobX(double origin, double trackWidth)
     {
-        if (trackWidth <= RunnerThumbMargin * 2) return trackWidth * 0.5;
-        return Math.Clamp(origin, RunnerThumbMargin, trackWidth - RunnerThumbMargin);
+        if (trackWidth <= KnobMargin * 2) return trackWidth * 0.5;
+        return Math.Clamp(origin, KnobMargin, trackWidth - KnobMargin);
     }
 
     private double CurrentDisplay()
@@ -1518,9 +1277,9 @@ public sealed class EffortSlider : Grid
     }
 
     /// <summary>
-    /// The "selected" level: ticks, the name, data-top and the runner's top glow follow the
+    /// The "selected" level: ticks, the name, data-top and the knob's strong shadow follow the
     /// committed index (reference: <c>selectedIndex = effortIndex(effort)</c>), while the fill,
-    /// runner position and radiation follow the preview / snap display value. While dragging the
+    /// knob position and radiation follow the preview / snap display value. While dragging the
     /// reference updates the previewed effort to the nearest level, so the label and selected tick
     /// follow the snapped preview and only commit on release.
     /// </summary>
@@ -1615,7 +1374,7 @@ public sealed class EffortSlider : Grid
     {
         InvalidateVisual();
         _flareLayer.InvalidateVisual();
-        _runnerLayer.InvalidateVisual();
+        _knobLayer.InvalidateVisual();
     }
 
     // =====================================================================
@@ -1679,10 +1438,6 @@ public sealed class EffortSlider : Grid
         _waveTime += elapsed * (1.16 + 2.0 * average);
         _particleDistance += elapsed * (0.092 + 0.12 * average);
 
-        // Runner frames advance at 720 ms/cycle idle and 420 ms/cycle while dragging, preserving phase.
-        _runnerPhase += elapsed / (dragging ? RunnerDragLoopMs : RunnerIdleLoopMs);
-        if (_runnerPhase >= 1.0) _runnerPhase -= Math.Floor(_runnerPhase);
-
         if (IsTopNow())
         {
             _topElapsed += elapsed;
@@ -1692,11 +1447,6 @@ public sealed class EffortSlider : Grid
         {
             _topElapsed = 0;
         }
-
-        double targetScale = dragging ? RunnerDragScale : 1.0;
-        _runnerScale += (targetScale - _runnerScale) * (1.0 - Math.Exp(-elapsed / 48.0));
-        double targetGlow = dragging ? 1.0 : 0.0;
-        _dragGlow += (targetGlow - _dragGlow) * (1.0 - Math.Exp(-elapsed / 42.0));
     }
 
     private void OnLoadedHandler(object sender, RoutedEventArgs e)
@@ -1707,8 +1457,6 @@ public sealed class EffortSlider : Grid
         if (_reducedMotion)
         {
             _dragAmount = 0;
-            _runnerScale = _dragging ? RunnerDragScale : 1.0;
-            _dragGlow = _dragging ? 1.0 : 0.0;
             _topElapsed = 0;
         }
         UpdateLoopAttachment();
@@ -1726,8 +1474,6 @@ public sealed class EffortSlider : Grid
         _snap = null;
         _display = _committedIndex;
         SyncLabelToSelection();
-        _runnerScale = 1.0;
-        _dragGlow = 0.0;
         UpdateLoopAttachment();
         InvalidateEverything();
     }
@@ -1741,8 +1487,6 @@ public sealed class EffortSlider : Grid
             _snap = null;
             _display = _committedIndex;
             SyncLabelToSelection();
-            _runnerScale = 1.0;
-            _dragGlow = 0.0;
         }
         UpdateLoopAttachment();
         InvalidateEverything();
@@ -1757,8 +1501,6 @@ public sealed class EffortSlider : Grid
         if (reduced)
         {
             _dragAmount = 0;
-            _runnerScale = _dragging ? RunnerDragScale : 1.0;
-            _dragGlow = _dragging ? 1.0 : 0.0;
             _topElapsed = 0;
             if (_snap is { } snap)
             {
@@ -1835,11 +1577,6 @@ public sealed class EffortSlider : Grid
         _snap = null;
         _display = _committedIndex;
         SyncLabelToSelection();
-        if (_reducedMotion)
-        {
-            _runnerScale = 1.0;
-            _dragGlow = 0.0;
-        }
         UpdateLoopAttachment();
         InvalidateEverything();
     }
@@ -1850,11 +1587,6 @@ public sealed class EffortSlider : Grid
         _dragging = true;
         _display = RawFromX(x);
         SyncLabelToSelection();
-        if (_reducedMotion)
-        {
-            _runnerScale = RunnerDragScale;
-            _dragGlow = 1.0;
-        }
         if (!IsMouseCaptured) CaptureMouse();
         UpdateLoopAttachment();
         InvalidateEverything();
@@ -1868,11 +1600,6 @@ public sealed class EffortSlider : Grid
 
         _dragging = false;
         if (IsMouseCaptured) ReleaseMouseCapture(); // LostMouseCapture sees _dragging == false and ignores
-        if (_reducedMotion)
-        {
-            _runnerScale = 1.0;
-            _dragGlow = 0.0;
-        }
         _committedIndex = target;
         SyncLabelToSelection();
         StartSnap(raw, target);
@@ -1890,11 +1617,6 @@ public sealed class EffortSlider : Grid
         _dragging = false;
         if (IsMouseCaptured) ReleaseMouseCapture();
         SyncLabelToSelection();
-        if (_reducedMotion)
-        {
-            _runnerScale = 1.0;
-            _dragGlow = 0.0;
-        }
     }
 
     // =====================================================================
@@ -1957,11 +1679,6 @@ public sealed class EffortSlider : Grid
             from = Math.Clamp(_display, 0.0, count - 1);
             _dragging = false;
             if (IsMouseCaptured) ReleaseMouseCapture();
-            if (_reducedMotion)
-            {
-                _runnerScale = 1.0;
-                _dragGlow = 0.0;
-            }
         }
         else if (_snap is { } existing)
         {
@@ -2000,7 +1717,7 @@ public sealed class EffortSlider : Grid
 
     private readonly record struct FxStop(double Offset, byte R, byte G, byte B, double Alpha);
 
-    /// <summary>Child visual that draws the software screen-blended hot-tip flare above the speed lines.</summary>
+    /// <summary>Child visual that draws the software screen-blended hot-tip flare above the track FX.</summary>
     private sealed class FlareLayer : FrameworkElement
     {
         private readonly EffortSlider _owner;
@@ -2020,12 +1737,12 @@ public sealed class EffortSlider : Grid
         }
     }
 
-    /// <summary>Child visual that draws the runner above the track's FX layer with smooth bitmap scaling.</summary>
-    private sealed class RunnerLayer : FrameworkElement
+    /// <summary>Child visual that draws the white circular knob above the flare and track FX.</summary>
+    private sealed class KnobLayer : FrameworkElement
     {
         private readonly EffortSlider _owner;
 
-        public RunnerLayer(EffortSlider owner)
+        public KnobLayer(EffortSlider owner)
         {
             _owner = owner;
             IsHitTestVisible = false;
@@ -2036,7 +1753,7 @@ public sealed class EffortSlider : Grid
         protected override void OnRender(DrawingContext drawingContext)
         {
             base.OnRender(drawingContext);
-            _owner.DrawRunner(drawingContext);
+            _owner.DrawKnob(drawingContext);
         }
     }
 }

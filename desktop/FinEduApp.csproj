@@ -13,6 +13,5 @@
   </PropertyGroup>
   <ItemGroup>
     <Content Include="..\app-meta.json" Link="app-meta.json" CopyToOutputDirectory="PreserveNewest" />
-    <Resource Include="Assets\Runners\*.png" />
   </ItemGroup>
 </Project>

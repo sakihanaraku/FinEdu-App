@@ -94,7 +94,7 @@ public partial class ModelMenu : UserControl
         ModelsNotice.Visibility = notice.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         RefreshModels.IsEnabled = canRefresh && !busy;
         BuildModelList();
-        EffortControl.SetState(selected?.Id, selected?.Name, BuildEffortOptions(selected), effectiveEffort, !busy);
+        EffortControl.SetState(BuildEffortOptions(selected), effectiveEffort, !busy);
         EffortHint.Text = selected != null && selected.Levels.Length == 0 ? "该模型没有可选的思考档位，将使用「关闭」。" : "";
         EffortHint.Visibility = EffortHint.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
     }

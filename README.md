@@ -31,9 +31,9 @@ dotnet build desktop\FinEduApp.csproj -c Release
 
 ![思考等级滑块浮层](FinEdu-effort.png)
 
-选择模型后，在「模型与思考」浮层点击「思考」进入思考等级滑块。可以点击轨道或拖动调整（拖动过程中档位标签与选中刻度实时跟随最近档位，松开后吸附到最近档位并提交）；也可以用键盘 `←`/`→`/`Home`/`End` 调整，`Esc` 先返回主菜单、再按 `Esc` 关闭浮层。轨道上的波纹、像素粒子、速度线、光晕与拖拽尾迹会随档位和拖动速度变化，角色精灵按模型家族（DeepSeek、OpenAI、Claude、Gemini、Grok、Kimi、GLM、Qwen、MiniMax）自动选择。无思考档位的模型「思考」行禁用；「关闭」档不发送 `reasoning_effort`。
+选择模型后，在「模型与思考」浮层点击「思考」进入思考等级滑块。可以点击轨道或拖动调整（拖动过程中档位标签与选中刻度实时跟随最近档位，松开后吸附到最近档位并提交）；也可以用键盘 `←`/`→`/`Home`/`End` 调整，`Esc` 先返回主菜单、再按 `Esc` 关闭浮层。轨道采用 Gemini 浅色渐变（白→暖黄→薄荷→蓝→紫→粉），波纹、像素粒子、光晕与拖拽尾迹随档位和拖动速度变化；滑块为白色圆形旋钮，最高档与拖动时带强调色光环。无思考档位的模型「思考」行禁用；「关闭」档不发送 `reasoning_effort`。
 
-滑块视觉与角色精灵参考开源项目 [dsh-reasoning-effort](https://github.com/HanaAyane/dsh-reasoning-effort)（MIT）的浅色主题实现，用 WPF 重写；许可与修改说明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+滑块视觉参考开源项目 [dsh-reasoning-effort](https://github.com/HanaAyane/dsh-reasoning-effort)（MIT）的浅色主题实现（Gemini 配色与白色圆钮样式），用 WPF 重写，未包含原项目的角色精灵/图片素材；许可与修改说明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
 ## 程序元数据
 
@@ -59,7 +59,7 @@ dotnet build desktop\FinEduApp.csproj -c Release
 - 默认仅后端进程内存持有密钥；勾选记住后，后端使用 DPAPI 加密并原子写入 `%LOCALAPPDATA%\FinEduApp\key.dpapi`。取消勾选并应用新密钥，或点击「移除密钥」，会删除已保存的密钥。密钥变更会取消本实例未完成的任务。建议同一 Windows 用户只打开一个实例。移除本地密钥并不等于在平台撤销密钥。
 - DPAPI 绑定 Windows 用户，并不能防止同一用户权限下的恶意程序或内存检查。实际调用时后端必须在内存中解密密钥。不要把密钥粘贴到问题框或提交含学生个人信息的内容。
 - WPF 自动启动 Python 子进程，后端只监听 `127.0.0.1` 随机端口。独立的随机会话令牌通过进程标准输出交给父进程，不放入命令行。关闭窗口时先通过标准输入 EOF 通知退出，超时则强制结束子进程，避免遗留后台进程。禁用文档端点、访问日志、自动重定向和系统 HTTP 代理，不回传上游错误正文。
-- 思考滑块使用的 9 套角色精灵图内嵌在程序集资源中（不联网加载），来源与 MIT 许可声明见 `THIRD_PARTY_NOTICES.md` 与 `desktop\Assets\Runners\LICENSE.txt`。
+- 思考滑块完全由 WPF 自绘（无外部图片或角色素材、不联网加载）；视觉来源与 MIT 许可声明见 `THIRD_PARTY_NOTICES.md`。
 - 后端先经 HTTPS 调用 `https://api.deepseek.com/models` 读取模型目录，再调用 `https://api.deepseek.com/chat/completions`。FinEdu 不设额外的单次输出 token 上限：如果目录提供模型的 `max_output_tokens`，直接用作 `max_tokens`；否则省略该参数，由服务端使用默认值。远端的输出和上下文限制仍然有效。达到上限时提示截断，不会自动续写。网络需能直连该域名。
 
 ## 调度
