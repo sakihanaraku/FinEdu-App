@@ -45,11 +45,12 @@ Get-Process FinEduApp -ErrorAction SilentlyContinue
 |---|---|---|
 | `app-meta.json` | 程序元数据（`name`/`version`/`codename`/`description`），前端启动时读取 | 仓库根目录副本优先；构建会把根副本拷到 exe 旁；改后**重启生效**，无需重编译 |
 | `desktop/AppMeta.cs` | 元数据加载与清洗（根优先→exe 旁回退；缺失/损坏回退默认；codename 白名单式清洗） | 与 `tests/test_metadata.py`、`README.md`「程序元数据」同步 |
-| `desktop/MainWindow.xaml` / `.xaml.cs` | 主界面、四种模式、任务列表、轮询、取消、后端断连恢复、窗口适配、`ApplyMeta` | **最热文件**；同一时间只允许一个 AI 改；不要改 `Title`/`AutomationId` 约定（见 §8） |
+| `desktop/MainWindow.xaml` / `.xaml.cs` | 主界面、四种模式（选中标记滑动与文案淡入动画）、任务列表、轮询、取消、后端断连恢复、窗口适配、`ApplyMeta` | **最热文件**；同一时间只允许一个 AI 改；不要改 `Title`/`AutomationId` 约定（见 §8） |
 | `desktop/Backend.cs` | 启动/握手/停子进程、HTTP 客户端、DPAPI 封装、`Exited` 事件、`Status`/`JobInfo` 记录 | 改接口字段必须同步 `backend/api.py` 与 `MainWindow.xaml.cs` |
 | `desktop/KeyWindow.xaml` / `.xaml.cs` | 密钥设置对话框（PasswordBox/SecureString、记住开关、移除确认） | 不要用 `PasswordBox.Password` 回读密钥；`Remember` 初值来自 `status.Remembered` |
 | `desktop/CaptionButtons.xaml` / `.xaml.cs` | 自绘标题栏按钮 + NativeWindow 命中测试（保证 Snap 布局、最大化可点） | 动窗口边缘/最大化前先读它和 `FitToWorkArea` |
 | `desktop/App.xaml` / `.xaml.cs` | 应用入口、共享画刷与按钮样式（`Primary` 等） | — |
+| `desktop/FinEduApp.slnx` | 解决方案文件（仅引用 `FinEduApp.csproj`），供 IDE / `dotnet build desktop\FinEduApp.slnx` 使用 | 项目文件增删时同步；发布构建入口仍是 csproj |
 | `backend/__main__.py` | 生成 session token、随机端口、stdout 握手、父进程 EOF 退出、uvicorn 配置 | 握手格式与 `Backend.StartAsync` 是契约；`log_level='critical'` 防污染 stdout |
 | `backend/api.py` | `create_app()`：鉴权中间件、`/status`、`/credential`、`/jobs` 契约与大小限制、固定中文错误文案 | 错误文案前端会直接展示；不要回传上游错误正文 |
 | `backend/agent.py` | `MODEL`、`ROLES` 角色提示词、`generate()`、`Job`、`Scheduler`（并发 3 + 等待 12、120s 超时、prune） | 不要引入等待点破坏准入原子性；只发固定安全错误 |
@@ -133,7 +134,7 @@ Get-Process FinEduApp -ErrorAction SilentlyContinue
 **加一种任务模式**（A + C + C 测试 + E 文档）
 1. `backend/agent.py`：`ROLES` 加 `'<mode>': '<中文角色提示词>'`。
 2. `backend/api.py`：`Submission.mode` 的 `Literal[...]` 加新值。
-3. `desktop/MainWindow.xaml`：`UniformGrid x:Name="Modes"` 加一个 `RadioButton`（`Tag` 用 Segoe MDL2 图标码，`Checked="ModeChanged"`）。
+3. `desktop/MainWindow.xaml`：`UniformGrid x:Name="Modes"` 加一个 `RadioButton`（`Tag` 用 Segoe MDL2 图标码，`Checked="ModeChanged"`）。选中标记（`ModeAccent`）与切换动画按 `Options` / `Modes.Children` 的索引自动对齐，无需手调坐标；保持两者顺序一致即可。
 4. `desktop/MainWindow.xaml.cs`：`Options` 加 `new Mode("<mode>", "<显示名称>", "<问题标题>", "<示例>")`（如 `new("tutor", "知识答疑", "你想弄懂什么？", "例如…")`），顺序须与 XAML 的 RadioButton 顺序一致（`ModeChanged` / `SelectJob` 用索引映射）。
 5. 在 `tests/test_service.py` 的契约测试里补 mode 往返；更新 `README.md`（功能列表）与 `CHANGELOG.md`。
 
@@ -181,6 +182,7 @@ Set-Location 'C:\Users\akanexxxx\Documents\Project\FinEdu-App-main'
 - 用 .NET `UIAutomationClient`：`AutomationElement.FromHandle((Get-Process FinEduApp).MainWindowHandle)`；窗口标题取 `Root.Current.Name`。
 - 关键点：`BrandName` 文本 = JSON `name`；`VersionPillText` = 大写 codename（隐藏时 UIA 仍可能返回元素但 `BoundingRectangle` 为 `Infinity`/`-Infinity`，判定"可见"必须要求正面积；隐藏时不要只按 Name 判断）；`KeyState` 显示配置态；`Settings`/`Run`/`Stop`/`Copy` 的 `IsEnabled`；`History` 条目数；切换模式后 `Question` 文案变化。
 - 截图：`PrintWindow(hwnd, hdc, 2)` 到 1160×790 位图（窗口本体）；不要用全屏截图做预览（桌面有其他窗口/覆盖层）。UIA 的 `BoundingRectangle` 是屏幕坐标，像素采样要减去窗口 origin（`GetWindowRect`）。
+- 模式切换动画：选中按钮下方应有 36×3 的 Teal（`#006C63`）圆角标记，切换后约 200ms 滑到目标按钮下方居中（位置 = 目标按钮中心 − 18），快速连点后停在最后选中项；最大化/还原后仍对齐（`ModesResized` 重新定位）；关闭系统动画效果时直接切换、不播放动画。
 - 关闭：优先 UIA `WindowPattern.Close()` 或 `CloseMainWindow()`；确认 `FinEduApp` 与 `python` 进程均退出。
 - 后端起停：应用运行期应有 2 个 `python.exe`（`-m backend` 的 launcher + uvicorn 子进程）；关闭窗口后应为 0。直接单独调试后端时，`python -m backend` 需要按 §3 的握手读取首行并保持 stdin 打开；更简单是复用 `tests/test_service.py` 里的 `create_app(..., transport=...)` 模式。
 
@@ -212,7 +214,8 @@ Set-Location 'C:\Users\akanexxxx\Documents\Project\FinEdu-App-main'
 ## 9. 当前快照与已知限制
 
 **快照（2026-12-15）**
-- HEAD：`56e8146 refactor: remove model-name badge from the header`；此前 `5818173`（FinEdu 品牌 + 元数据 + 胶囊）、`bfd17bd`（v0.1.1 修复）、`ceda13f`（v0.1.0 基线）。
+- 远端：`origin` = `https://github.com/sakihanaraku/FinEdu-App`，默认分支 `main`（推拉凭据不要写进仓库或文档）；本地 `main` 跟踪 `origin/main`。
+- HEAD：`git log --oneline -6` 查看。当前最新提交为 `feat: animate mode switch and fix caption button accessibility binding`（模式切换动画 + 标题栏无障碍绑定修复 + 提示文案 + slnx + 预览图）；此前依次为 `56e8146`（移除模型名胶囊）、`5818173`（FinEdu 品牌 + 元数据 + 胶囊）、`bfd17bd`（v0.1.1 修复）；远端原始历史为 `ba4769a` 等 4 个提交（本地旧基线 `ceda13f` 在变基时丢弃，内容差异仅 `.gitattributes`，已单独补回）。
 - `app-meta.json` 规范值（90 字节，UTF-8 无 BOM，compact + 末尾 LF；SHA-256 `49A4C7872AF49984ABC6A240A4312A09FB76D68064443B8F10361C447526893E`，版本号变更后 hash 会变，以文件内容为准）：
   ```json
   {"name":"FinEdu","version":"0.2.0","codename":"alpha","description":"AI 教育工作台"}

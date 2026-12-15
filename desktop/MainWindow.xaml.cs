@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -44,6 +45,7 @@ public partial class MainWindow : Window
     private readonly CancellationTokenSource lifetime = new();
     private readonly ObservableCollection<Entry> entries = [];
     private readonly AppMeta meta = AppMeta.Load();
+    private readonly TranslateTransform modeTextOffset = new();
     private Status? status;
     private Mode mode = Options[0];
     private Entry? Selected => History.SelectedItem as Entry;
@@ -55,6 +57,7 @@ public partial class MainWindow : Window
         FitToWorkArea();
         History.ItemsSource = entries;
         service.Exited += OnBackendExited;
+        Question.RenderTransform = Hint.RenderTransform = modeTextOffset;
         ((RadioButton)Modes.Children[0]).IsChecked = true;
         RefreshInput();
     }
@@ -191,10 +194,41 @@ public partial class MainWindow : Window
 
     private void ModeChanged(object sender, RoutedEventArgs e)
     {
-        mode = Options[Modes.Children.IndexOf((RadioButton)sender)];
+        var previous = Array.IndexOf(Options, mode);
+        var index = Modes.Children.IndexOf((RadioButton)sender);
+        mode = Options[index];
         Question.Text = mode.Question;
         Hint.Text = "例如：" + mode.Example;
+        if (!IsLoaded || previous == index) return;
+
+        var animate = SystemParameters.ClientAreaAnimation;
+        PositionModeAccent(animate);
+        modeTextOffset.BeginAnimation(TranslateTransform.XProperty,
+            animate ? Transition(12 * Math.Sign(index - previous), 0) : null);
+        var fade = animate ? Transition(0.25, 1) : null;
+        Question.BeginAnimation(OpacityProperty, fade);
+        Hint.BeginAnimation(OpacityProperty, fade);
     }
+
+    private void ModesResized(object sender, SizeChangedEventArgs e) => PositionModeAccent(false);
+
+    private void PositionModeAccent(bool animate)
+    {
+        var button = (RadioButton)Modes.Children[Array.IndexOf(Options, mode)];
+        var center = button.TranslatePoint(new Point(button.ActualWidth / 2, 0), Modes);
+        var target = center.X - ModeAccent.Width / 2;
+        // Start from the visible position even if the previous slide is still running.
+        var from = AccentOffset.X;
+        AccentOffset.X = target;
+        AccentOffset.BeginAnimation(TranslateTransform.XProperty, animate ? Transition(from, target) : null);
+    }
+
+    private static DoubleAnimation Transition(double from, double to) =>
+        new(from, to, TimeSpan.FromMilliseconds(200))
+        {
+            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
+            FillBehavior = FillBehavior.Stop
+        };
 
     private void NewTask(object sender, RoutedEventArgs e)
     {
@@ -207,7 +241,7 @@ public partial class MainWindow : Window
     private void RefreshInput()
     {
         Hint.Visibility = Prompt.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
-        LengthLabel.Text = $"{Prompt.Text.Length} / 8000     ·     Ctrl + Enter 提交";
+        LengthLabel.Text = $"{Prompt.Text.Length} / 8000        按下 Ctrl + Enter 进行提交";
         Run.IsEnabled = status != null && !string.IsNullOrWhiteSpace(Prompt.Text) && Prompt.Text.Length <= 8000;
     }
     private void Shortcut(object sender, KeyEventArgs e)
