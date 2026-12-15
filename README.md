@@ -6,6 +6,8 @@ Windows 桌面应用，WPF / .NET 8 + Python 3.11 以上版本的 FastAPI。本�
 
 > 品牌名已改为 **FinEdu**。为兼容已有启动脚本、快捷方式和本地保存的密钥，可执行文件与命名空间仍为 `FinEduApp`，数据目录仍为 `%LOCALAPPDATA%\FinEduApp`。
 
+> 多人/多 AI 协作、分工边界、接口契约与验证流程见 [HANDOVER.md](HANDOVER.md)。
+
 ## 运行
 
 1. 在本工作区双击 `Start.cmd`。首次从纯源码搭建时，需要 Windows 10/11、Python 3.11+（建议 3.12，带 venv 与 pip）、.NET 8 SDK 和联网安装 Python 依赖的权限。已有编译产物时只需匹配的 .NET 8 Desktop Runtime 和本机有效的 Python 虚拟环境；脚本会校验 Python 版本与依赖，并在 `.venv` 缺失或损坏时重建。未全局安装 .NET SDK 时，可把 SDK 解压到 `.tools\sdk\`（`Start.cmd` 会自动优先使用它）。不要单独移动 exe，也不要将虚拟环境直接复制到别的机器。

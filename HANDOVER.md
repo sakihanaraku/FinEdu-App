@@ -1,0 +1,251 @@
+# FinEdu 交接文档（多 AI 并行改动指南）
+
+> 面向接手本项目的 AI / 开发者。动手前先读完本文，按「工作区划分」领取互不重叠的文件范围；共享文件保持单一写者。
+> 最近更新：2026-12-15 · 对应版本 `0.2.0`（`app-meta.json`）· 当前 HEAD `56e8146`
+
+## 0. 30 秒速览
+
+- 产品：**FinEdu**（仓库文件夹仍叫 `FinEdu-App-main`，可执行文件/命名空间/数据目录仍是 `FinEduApp`，这是有意的兼容决定，不要改）。
+- 形态：Windows 桌面应用 = WPF（.NET 8，`desktop/`）+ 本机 FastAPI 子进程（Python 3.11+，`backend/`）。Python 子进程只监听 `127.0.0.1` 随机端口，由 WPF 启动并管理生命周期。
+- 功能：知识答疑 / 备课设计 / 练习生成 / 作业点评四种**独立单次任务**；可并行提交、排队、取消、复制结果；DeepSeek `deepseek-flash`，非流式，单次 4096 tokens。
+- 密钥：前端密码框 → DPAPI(CurrentUser) 封装 → 后端校验/内存持有；可选再经 DPAPI 写入 `%LOCALAPPDATA%\FinEduApp\key.dpapi`。前端从不读回密钥。
+- 当前验证：**18 项自动化测试通过**；构建 0 警告 0 错误；**没有真实 DeepSeek Key 时未实测真实生成链路**（只验证了 mock 与假 key 401 路径）。
+- 当前工作区：`git status` 干净，分支 `master`。写本文时有一个运行中的实例（`FinEduApp.exe` + 2 个 `python.exe`），改代码前先把它关掉。
+
+## 1. 路径与快速命令
+
+```powershell
+$repo = 'C:\Users\akanexxxx\Documents\Project\FinEdu-App-main'
+# 根目录还有一层入口：C:\Users\akanexxxx\Documents\Project\Start.cmd
+# （它只做 call "%~dp0FinEdu-App-main\Start.cmd" %*，改启动逻辑请改仓库内的 Start.cmd）
+```
+
+```powershell
+# 构建（改 desktop/ 或 csproj 后必须手动重建；Start.cmd 只在 exe 缺失时才构建）
+Set-Location $repo
+dotnet build desktop\FinEduApp.csproj -c Release      # 期望：0 个警告，0 个错误
+
+# 测试（全部离线，不调用付费 API）
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v   # 期望：Ran 18 tests ... OK
+
+# 启动（后台、不阻塞当前进程）
+$p = Start-Process -FilePath "$repo\desktop\bin\Release\net8.0-windows\FinEduApp.exe" -WorkingDirectory $repo -PassThru
+
+# 关窗口（优先走正常关闭，让后端优雅退出）
+Get-Process FinEduApp -ErrorAction SilentlyContinue | ForEach-Object { $_.CloseMainWindow() | Out-Null }
+Start-Sleep -Milliseconds 1500
+Get-Process FinEduApp -ErrorAction SilentlyContinue
+```
+
+环境事实（本机）：Windows 11；`.venv` 为 32 位 Python 3.14（要求 ≥3.11）；全局 .NET SDK 11.0.101 可构建 `net8.0-windows`，运行需要 .NET 8 Desktop Runtime；`Start.cmd` 会优先用 `.tools\sdk\dotnet.exe`（若存在）。详见 `README.md`。
+
+## 2. 代码地图
+
+| 路径 | 职责 | 修改注意 |
+|---|---|---|
+| `app-meta.json` | 程序元数据（`name`/`version`/`codename`/`description`），前端启动时读取 | 仓库根目录副本优先；构建会把根副本拷到 exe 旁；改后**重启生效**，无需重编译 |
+| `desktop/AppMeta.cs` | 元数据加载与清洗（根优先→exe 旁回退；缺失/损坏回退默认；codename 白名单式清洗） | 与 `tests/test_metadata.py`、`README.md`「程序元数据」同步 |
+| `desktop/MainWindow.xaml` / `.xaml.cs` | 主界面、四种模式、任务列表、轮询、取消、后端断连恢复、窗口适配、`ApplyMeta` | **最热文件**；同一时间只允许一个 AI 改；不要改 `Title`/`AutomationId` 约定（见 §8） |
+| `desktop/Backend.cs` | 启动/握手/停子进程、HTTP 客户端、DPAPI 封装、`Exited` 事件、`Status`/`JobInfo` 记录 | 改接口字段必须同步 `backend/api.py` 与 `MainWindow.xaml.cs` |
+| `desktop/KeyWindow.xaml` / `.xaml.cs` | 密钥设置对话框（PasswordBox/SecureString、记住开关、移除确认） | 不要用 `PasswordBox.Password` 回读密钥；`Remember` 初值来自 `status.Remembered` |
+| `desktop/CaptionButtons.xaml` / `.xaml.cs` | 自绘标题栏按钮 + NativeWindow 命中测试（保证 Snap 布局、最大化可点） | 动窗口边缘/最大化前先读它和 `FitToWorkArea` |
+| `desktop/App.xaml` / `.xaml.cs` | 应用入口、共享画刷与按钮样式（`Primary` 等） | — |
+| `backend/__main__.py` | 生成 session token、随机端口、stdout 握手、父进程 EOF 退出、uvicorn 配置 | 握手格式与 `Backend.StartAsync` 是契约；`log_level='critical'` 防污染 stdout |
+| `backend/api.py` | `create_app()`：鉴权中间件、`/status`、`/credential`、`/jobs` 契约与大小限制、固定中文错误文案 | 错误文案前端会直接展示；不要回传上游错误正文 |
+| `backend/agent.py` | `MODEL`、`ROLES` 角色提示词、`generate()`、`Job`、`Scheduler`（并发 3 + 等待 12、120s 超时、prune） | 不要引入等待点破坏准入原子性；只发固定安全错误 |
+| `backend/vault.py` | DPAPI 封装、`valid_key`、`Vault` 原子写、16 KB 文件上限 | 密钥不进日志/异常；写盘走临时文件 + `os.replace` |
+| `tests/test_service.py` | 服务契约、调度、轮换、超时、错误脱敏、DPAPI 往返（10 项） | 用 mock transport + 假 key；新增后端行为优先在这里补 |
+| `tests/test_framing.py` | 真实 HTTP 分帧/大小限制（chunked 拒绝等，3 项） | 改鉴权/大小限制必跑 |
+| `tests/test_metadata.py` | `app-meta.json` 契约（5 项） | 改元数据字段/格式时同步；**测试会读仓库根 JSON**，验证改值后要还原 |
+| `Start.cmd` | 找 Python → 建/校验 venv → 装依赖 → 缺 exe 时构建 → 校验 Runtime → 启动 | ASCII + CRLF；`cmd` 语法，不要用 PowerShell；改动必须做 fresh 副本验证 |
+| `README.md` / `CHANGELOG.md` / `HANDOVER.md` | 使用说明 / 变更日志 / 本文 | 每个改动都要追加 CHANGELOG；本文件在重大变更后更新 |
+| `FinEdu-preview.png` | README 界面预览（1160×790，干净无其他窗口遮挡） | UI 改动后重截替换同名文件；旧名 `FinEduApp-preview.png` 已废弃 |
+| `LICENSE` / `.gitignore` / `.gitattributes` | 许可 / 忽略（`.venv`、`.tools`、`bin/obj`、`*.dpapi` 等）/ 行尾（`*.cmd` 强制 CRLF） | 构建产物不提交 |
+
+## 3. 接口契约（改一侧必须同步另一侧 + 测试）
+
+**进程握手**：`python -E -s -m backend` 启动后，stdout 第一行输出 `{"port": <int>, "session": "<token>"}`；之后不再写 stdout。会话令牌只放请求头，不进命令行/URL。
+
+**请求约束**：仅 `127.0.0.1`；所有请求必须带 `X-FinEdu-Session`（常量时间比较）；带 `Origin` 头一律 403；`PUT`/`POST` 必须带十进制 `Content-Length`（`PUT` ≤4096、`POST` ≤100000），`Transfer-Encoding`/缺长度/超限 → 413；默认响应 `Cache-Control: no-store`。
+
+| 方法 | 路径 | 请求 | 成功响应 | 说明 |
+|---|---|---|---|---|
+| GET | `/status` | — | `{configured, remembered, loadError, model}` | 无密钥内容 |
+| PUT | `/credential?remember=true\|false` | Body = DPAPI 封装后的密钥字节（上限 4096） | 同 `/status` | 格式非法 → 400；解密失败 → 400；保存失败 → 503（保持旧密钥） |
+| DELETE | `/credential` | — | 同 `/status` | 移除内存与磁盘密钥 |
+| POST | `/jobs` | `{mode, prompt}`，`mode ∈ tutor/lesson/quiz/review`，`prompt` 1–8000 字符（trim 后非空） | 202 `{id, state, answer, error}` | 未配置密钥 → 409；槽位满（15）→ 429 |
+| GET | `/jobs/{id}` | — | `{id, state, answer, error}` | 不存在/已清理 → 404 |
+| DELETE | `/jobs/{id}` | — | `{id, state, answer, error}` | 取消；已结束任务返回当前视图 |
+
+- 任务状态机：`queued → running → completed | failed | cancelled`；`finished` 后保留约 30 分钟或最近 100 条（`Scheduler.prune`，提交与每 60 秒清理）。
+- 并发：同时最多 3 个上游请求、12 个等待，共 15 个未结束任务；`asyncio.timeout(120)` 只计运行期；httpx `connect=10`、总超时 90s；连接池 `max_connections=3`。
+- 错误文案（`detail`，前端原样显示）：`请先配置 DeepSeek 密钥。`、`任务队列已满，请等待或取消其他任务。`、`任务不存在或已过期。`、`请检查任务类型及输入长度。`、`请输入有效的 Secret Key，不含空格或换行。`、`密钥解密失败，请重新输入。`、`密钥存储不可用，未更改配置。`、`拒绝访问。`、`请求大小无效。`
+- 生成失败文案（写入 `job.error`，固定值）：`密钥无效，请重新配置。`(401)、`DeepSeek 账户余额不足。`(402)、`DeepSeek 请求频繁，请稍后再试。`(429)、`生成超时，请稍后重试。`、`连接服务失败或响应异常，请检查网络并重试。`、`DeepSeek 暂时无法处理该请求，请稍后重试。`、`模型未返回有效答案，请调整问题后重试。`；`finish_reason == "length"` 时在答案末尾追加 `（已达到输出上限，请缩小问题范围。）`。
+- 上游请求体固定在 `backend/agent.py`：`model=MODEL`（`deepseek-flash`）、`thinking={"type":"disabled"}`、`max_tokens=4096`、system=角色提示词+固定中文要求、user=用户输入；答案中若出现明文密钥会被替换为 `[已隐藏]`。
+
+## 4. 红线（任何 AI 都不要做）
+
+1. **密钥安全**：不得让前端读回密钥、不得把密钥写入配置/历史/日志/命令行/错误文案；不得移除 DPAPI 封装或内存清理；测试只用假 key（`sk-test...` 等）与 mock transport，**不要用真实 Key 跑自动化**或发起真实计费请求。
+2. **不弱化后端边界**：不开放 `docs/openapi`、不放宽 `X-FinEdu-Session`/`Origin`/大小限制、不开启代理/重定向（`trust_env=False`、`UseProxy=false`、`AllowAutoRedirect=false`）、不把上游错误正文透传给前端、后端仍只绑 `127.0.0.1`、仍单进程（多 worker 会破坏调度器状态）。
+3. **不要改**：exe 名 `FinEduApp.exe`、命名空间 `FinEduApp`、数据目录 `%LOCALAPPDATA%\FinEduApp`、`Start.cmd` 文件名；不要重新加回顶部 `deepseek-flash` 胶囊（用户明确要求去掉）；不要提交 `bin/`、`obj/`、`.venv/`、`.tools/`、`*.dpapi`、个人截图/临时调试文件；不要删除用户的 `%LOCALAPPDATA%\FinEduApp\key.dpapi`（除非清理自己测试产生的假密钥并确认）。
+4. **不要同时**：两个 AI 同时 `dotnet build` 到同一 `desktop\bin`；同时启动多个 app 实例；一边改 `app-meta.json` 一边跑 `tests/test_metadata.py`（测试读仓库根文件）；同时改同一个共享文件（见 §5）。
+5. **UI 文案与交互**：中文界面、固定错误提示、`AutomationId`（`BrandName`、`VersionPillText`、`KeyState`、`Settings`、`Run`、`Prompt`、`Answer`、`History`、`Stop`、`Copy`、`LengthLabel`、`Question`、`Hint`、`Example`）被冒烟脚本/UIA 使用，改名前先全仓搜索并同步说明；最小窗口 950×660、默认 1160×790。
+6. **不要把真实 API Key、学生个人信息写进任何文件/提交/截图**。
+
+## 5. 多 AI 并行分工（关键）
+
+**总原则**：按目录/文件写域分工，一个文件同一时间只有一个写者（owner）；共享文件由 owner 改或由整合者串行合并；每包独立分支（推荐 `git worktree` 或独立 clone），各自在分支上 commit，最后由整合者审查合并、统一构建/测试/冒烟。
+
+| 工作包 | 建议 owner 写域 | 不要碰 | 适用任务 |
+|---|---|---|---|
+| **A. 桌面界面/交互** | `desktop/MainWindow.xaml`、`MainWindow.xaml.cs`、`KeyWindow.*`、`CaptionButtons.*`、`App.xaml*` | `backend/*`、`Backend.cs`、`Start.cmd` | 布局/主题/模式/快捷键/任务列表/结果区/窗口行为 |
+| **B. 桌面服务层** | `desktop/Backend.cs`、`desktop/FinEduApp.csproj`、`app.manifest` | 后端文案/契约（需与 C 对齐）、`MainWindow.xaml.cs` | 启动握手/重启/HTTP 超时/DPAPI 封装/程序集版本 |
+| **C. 后端** | `backend/*.py`、`tests/test_service.py`、`tests/test_framing.py` | `desktop/*` | 调度/超时/错误映射/提示词/模型/鉴权/大小限制 |
+| **D. 启动脚本/环境** | `Start.cmd`（仓库根；根目录 wrapper 仅在必要时） | `.venv`/`.tools` 内容（不提交） | 首次安装、修复 venv、SDK/Runtime 探测、启动提示 |
+| **E. 元数据/文档** | `app-meta.json`、`desktop/AppMeta.cs`、`README.md`、`CHANGELOG.md`、`FinEdu-preview.png`、`HANDOVER.md` | 业务逻辑文件 | 品牌/版本/代号/元数据字段/文档/预览图 |
+| **F. 测试/QA** | 新增测试文件（如 `tests/test_ui_*.py`、`tests/ui_smoke.ps1`）、独立验证报告 | 不改他人测试与源码（发现问题交 owner 修） | 回归矩阵、边界、UIA 冒烟、发布前验收 |
+
+**共享文件清单（必须串行/单一写者）**：`CHANGELOG.md`（各包在顶部 `## [版本]` 下追加自己的条目；合并冲突按版本号排）、`README.md`、`app-meta.json`（E 包 owner）、`desktop/MainWindow.xaml.cs`（A 包）、`desktop/Backend.cs`（B 包）、`tests/test_service.py`（C 包）、`FinEdu-preview.png`（UI 变更后由 A/E 统一重截）。
+
+**并行操作纪律**
+- 构建：先关掉正在运行的 `FinEduApp.exe`；`dotnet build` 串行执行（输出目录文件锁）。构建完再启动 app。
+- 启动/关闭：用 `Start-Process` 启动 exe；关闭优先 `CloseMainWindow()`，确认 `FinEduApp` 与 `python` 进程清零；不要留下实例给下一位。
+- 运行 `tests/test_metadata.py`、改 `app-meta.json`、截预览图三者不要并发；改完 root JSON 后还原为规范值（见 §9）。
+- 每个 AI 的提交应只包含自己写域的改动；不要顺手格式化/重排别人的文件；发现别人文件的问题，写到交接说明里由 owner 处理。
+- 合并顺序建议：C（后端契约）→ B（服务层）→ A（界面）→ D（脚本）→ E（元数据/文档）→ F（验收）；契约变更必须先合 C/B 再合 A。
+
+**交接报告模板**（每个 AI 完成时必填）
+```
+## 完成内容
+- 文件：<列表>
+- 行为变化：<用户可见变化 / 内部变化>
+- 不改动声明：<确认未碰其他写域/共享文件>
+## 验证
+- dotnet build: <0 warnings / 输出>
+- unittest: <Ran N tests ... OK>
+- 手工/自动化冒烟：<命令 + 结果>
+## 风险与遗留
+- <未验证路径/已知限制/需要 lead 决策的点>
+```
+
+## 6. 常见改动配方
+
+**加一种任务模式**（A + C + C 测试 + E 文档）
+1. `backend/agent.py`：`ROLES` 加 `'<mode>': '<中文角色提示词>'`。
+2. `backend/api.py`：`Submission.mode` 的 `Literal[...]` 加新值。
+3. `desktop/MainWindow.xaml`：`UniformGrid x:Name="Modes"` 加一个 `RadioButton`（`Tag` 用 Segoe MDL2 图标码，`Checked="ModeChanged"`）。
+4. `desktop/MainWindow.xaml.cs`：`Options` 加 `new Mode("<mode>", "<显示名称>", "<问题标题>", "<示例>")`（如 `new("tutor", "知识答疑", "你想弄懂什么？", "例如…")`），顺序须与 XAML 的 RadioButton 顺序一致（`ModeChanged` / `SelectJob` 用索引映射）。
+5. 在 `tests/test_service.py` 的契约测试里补 mode 往返；更新 `README.md`（功能列表）与 `CHANGELOG.md`。
+
+**改模型名/参数**（C + 文档）
+- `MODEL` 在 `backend/agent.py`；请求体参数（`thinking`、`max_tokens`）也在 `generate()`；同步 `tests/test_service.py` 的 mock 断言（若断言了 body）与 `README.md`。改完需真实 Key 实测确认（当前未实测）。
+
+**改品牌/版本/代号**（E）
+- 只改 `app-meta.json`（`name`/`version`/`codename`/`description`）；重启应用即生效。
+- 发版时同步 `desktop/FinEduApp.csproj`（`<Version>`、`AssemblyTitle`/`Product`/`Description`）与 `desktop/app.manifest`（`assemblyIdentity`），以及 `README.md`、`CHANGELOG.md`、`tests/test_metadata.py` 约束（`version` 为 `x.y.z`、`codename ∈ {alpha, beta}`）。
+- UI 改动后重截 `FinEdu-preview.png`（见 §8）。
+
+**加元数据字段**（E + 测试）
+- `desktop/AppMeta.cs` 加属性 + `Clean` + 默认值（缺省/非法要有回退）；在 `ApplyMeta()` 或相应 UI 使用；`tests/test_metadata.py` 加断言；`README.md`「程序元数据」加说明；`app-meta.json` 加字段；注意根文件为 compact JSON + 末尾 LF、UTF-8 无 BOM。
+
+**改窗口/布局**（A）
+- 先读 `MainWindow.xaml` 的 `WindowChrome`、`CaptionButtons` 与 `FitToWorkArea`（初始尺寸按 `SystemParameters.WorkArea` 收缩，保证小屏 1366×768@125% 下标题栏可见）。
+- 标题区顶部为 `CaptionHeight=60` 的拖拽区，右上角 `CaptionButtons` 占约 138 DIP×40 DIP，内容区不要压到那里；最大化/还原、双击标题、边缘缩放、Win11 贴靠都要保留。
+- 切到最大化时注意 `WindowChrome` 边框内缩（内容按最大化后的客户区排布）；验证方法见 §7。
+
+**改启动/依赖**（D）
+- 只改 `Start.cmd`（ASCII/CRLF；`%~dp0` 定位；不要依赖当前目录）。保留 `python` 优先、`py -3` 回退、`.venv` 版本校验与重建、`.tools\sdk\dotnet.exe` 优先、Runtime 校验、错误时 `pause` 并 `exit /b 1`。
+- 必须用**干净副本**验证：把仓库复制到临时目录但排除 `.venv`、`.tools`、`desktop\bin`、`desktop\obj`、`__pycache__`，在该副本里跑 `cmd /c Start.cmd`（网络可用时装依赖；本机 pip 缓存通常足够）；再测 `.venv` 损坏/缺失、`py -3` 分支（如可模拟）等。
+- 注意：在捕获 stdout 的后台 job 里直接跑 `Start.cmd` 会因 app 继承管道句柄而让 job 一直不结束；要么 `Start-Process cmd -ArgumentList '/c','Start.cmd'`，要么重定向输出后另起 app 进程；测试后关闭 app 并清理临时目录。
+
+**改 `Backend.cs` / 断连恢复**（B）
+- `HttpClient.BaseAddress` 在首次请求后不可修改；后端重启会换端口，所以必须继续用 `origin` 字段 + `new Uri(origin, path)`，不要把 BaseAddress 改回去。
+- 启动失败/超时须 `StopChild(1500)` 清理半启动子进程；`Exited` 事件要只在非主动释放时触发；`Dispose` 先 `disposed=true` 再关子进程。
+- 状态/任务字段变动同步 `Status`/`JobInfo` record、`MainWindow.xaml.cs` 与 `backend/api.py` 的 JSON 字段名（camelCase：`configured`/`remembered`/`loadError`/`model`、`id`/`state`/`answer`/`error`）。
+
+**错误/状态展示**（A）
+- 轮询状态：`sending → 提交中`、`queued → 排队中`、`running → 生成中`、`completed → 已完成`、`failed → 失败`、`cancelled → 已取消`（`Entry.Label`）；轮询每 ~750 ms，失败重试 3 次，最终失败前尽力 `DELETE /jobs/{id}`；`sending` 期间不可取消。
+- 不要修改后端固定错误文案来"美化"错误（如需变化，改 `backend/agent.py`/`api.py` 并同步测试与 UI 预期）。
+
+## 7. 验证手册
+
+**自动化测试**
+```powershell
+Set-Location 'C:\Users\akanexxxx\Documents\Project\FinEdu-App-main'
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
+# 也可只跑某一组：.\.venv\Scripts\python.exe -m unittest tests.test_service -v
+```
+测试全部走 ASGI/mock transport 与临时 `%LOCALAPPDATA%` 替身；不要为测试写入真实密钥文件。`tests/test_metadata.py` 从仓库根读 `app-meta.json`，临时改动后务必还原。
+
+**UI 冒烟（UIA + 截图）**（F 包/任何 UI 改动）
+- 用 .NET `UIAutomationClient`：`AutomationElement.FromHandle((Get-Process FinEduApp).MainWindowHandle)`；窗口标题取 `Root.Current.Name`。
+- 关键点：`BrandName` 文本 = JSON `name`；`VersionPillText` = 大写 codename（隐藏时 UIA 仍可能返回元素但 `BoundingRectangle` 为 `Infinity`/`-Infinity`，判定"可见"必须要求正面积；隐藏时不要只按 Name 判断）；`KeyState` 显示配置态；`Settings`/`Run`/`Stop`/`Copy` 的 `IsEnabled`；`History` 条目数；切换模式后 `Question` 文案变化。
+- 截图：`PrintWindow(hwnd, hdc, 2)` 到 1160×790 位图（窗口本体）；不要用全屏截图做预览（桌面有其他窗口/覆盖层）。UIA 的 `BoundingRectangle` 是屏幕坐标，像素采样要减去窗口 origin（`GetWindowRect`）。
+- 关闭：优先 UIA `WindowPattern.Close()` 或 `CloseMainWindow()`；确认 `FinEduApp` 与 `python` 进程均退出。
+- 后端起停：应用运行期应有 2 个 `python.exe`（`-m backend` 的 launcher + uvicorn 子进程）；关闭窗口后应为 0。直接单独调试后端时，`python -m backend` 需要按 §3 的握手读取首行并保持 stdin 打开；更简单是复用 `tests/test_service.py` 里的 `create_app(..., transport=...)` 模式。
+
+**元数据/品牌回归**（E/F）
+- 临时改 root `app-meta.json`（alpha/beta、改 version、改 name）→ 重启 → 核对标题、品牌、胶囊文案/颜色（alpha 背景 `#453523`、beta 背景 `#1E4543`、其他合法代号中性 `#244247`、空/非法隐藏）；再测 malformed JSON（`{bad`）、root 缺失（回退 bin 副本）、双缺失（默认值：`FinEdu`、无胶囊、标题 `FinEdu · AI 教育工作台`）。
+- 收尾必须还原 root 与 bin 副本为当前规范值（§9），再跑 `unittest`。
+
+**构建与发布检查清单**
+- [ ] `dotnet build desktop\FinEduApp.csproj -c Release`：0 警告 0 错误
+- [ ] `unittest discover -s tests`：全部通过
+- [ ] 启动冒烟：标题/品牌/胶囊/密钥态正常；提交空输入不可点；关闭后无残留进程
+- [ ] 后端断连恢复：任务运行中杀掉 `python.exe` → 界面提示断开、任务失败；点「密钥设置」重启后重试可用
+- [ ] 改动涉及 UI：`FinEdu-preview.png` 已重截且无其他窗口/覆盖层
+- [ ] `CHANGELOG.md` 已更新；`README.md` 与实际行为一致；`HANDOVER.md` 如有流程变化已更新
+- [ ] `git status` 干净；无构建产物/临时文件/真实密钥被提交
+
+## 8. 自动化接口速查（UIA）
+
+| `AutomationId` / 标题 | 含义 | 备注 |
+|---|---|---|
+| 窗口 `Root.Current.Name` | `FinEdu v<version> · <description>`（无 version 时 `FinEdu · <description>`） | 来自 `ApplyMeta()` |
+| `BrandName` | 侧栏品牌文本 | 默认 `FinEdu` |
+| `VersionPillText` | 胶囊文本（`ALPHA`/`BETA`/其他大写） | 隐藏时 offscreen，需过滤 |
+| `KeyState` | `尚未配置密钥` / `已配置 · 仅本次使用` / `已配置 · 当前用户加密保存` / 断开/读取失败提示 | 文本随后端/密钥状态变化 |
+| `Settings` / `Run` / `Stop` / `Copy` | 密钥设置 / 提交 / 取消 / 复制按钮 | `Run` 需后端已连接且输入非空 |
+| `Prompt` / `Answer` / `History` / `Modes` 子项 | 输入 / 结果 / 任务列表 / 四个模式 RadioButton | RadioButton 用 `SelectionItemPattern`，`InvokePattern` 不支持 |
+| 密钥窗口 | `Window` 标题 `DeepSeek 密钥设置`；按钮 `应用密钥`、`取消`、`移除密钥`；复选框 `在当前 Windows 账户下加密记住密钥`；密码框 `DeepSeek Secret Key` | 用 UIA `ValuePattern` 填入**假 key**即可做自动化；不要用真实 key |
+
+## 9. 当前快照与已知限制
+
+**快照（2026-12-15）**
+- HEAD：`56e8146 refactor: remove model-name badge from the header`；此前 `5818173`（FinEdu 品牌 + 元数据 + 胶囊）、`bfd17bd`（v0.1.1 修复）、`ceda13f`（v0.1.0 基线）。
+- `app-meta.json` 规范值（90 字节，UTF-8 无 BOM，compact + 末尾 LF；SHA-256 `49A4C7872AF49984ABC6A240A4312A09FB76D68064443B8F10361C447526893E`，版本号变更后 hash 会变，以文件内容为准）：
+  ```json
+  {"name":"FinEdu","version":"0.2.0","codename":"alpha","description":"AI 教育工作台"}
+  ```
+  构建产物 `desktop\bin\Release\net8.0-windows\app-meta.json` 与根副本保持一致（`dotnet build` 自动从根拷贝；改 bin 副本无效）。
+- 测试：`Ran 18 tests`，其中 metadata 5、framing 3、service 10；`git status` 干净。
+
+**已知限制/未验证项（不要假设已覆盖）**
+1. **真实 DeepSeek API 未实测**：无真实 Key；`deepseek-flash`、`thinking={"type":"disabled"}`、`max_tokens=4096` 依据官方文档写法；真实 401/402/429/超时/断网表现只经 mock 验证。拿到真实 Key 后请手动提交一次并确认。
+2. 无会话持久化：关闭应用后历史清空（仅加密 Key 可持久）；无多轮上下文、无文件解析、无工具调用。
+3. 单实例未强制：同时打开多个实例会争用同一 `key.dpapi` 与本地服务/密钥轮换；文档建议只开一个。
+4. 元数据 codename：运行时其他合法 1–12 位字母/数字/连字符显示中性胶囊；但 `tests/test_metadata.py` 要求 `codename ∈ {alpha, beta}`（若要把其他代号作为正式发布阶段，需同时更新测试与 README）。
+5. 元数据 version：运行时只做 trim/非空/≤32 字符；semver 由测试约束；程序集/manifest 版本需与 `app-meta.json` 手动保持一致。
+6. 元数据缺失/损坏行为：root 与 bin 都缺失或 root 内容损坏 → 整包默认（不读取 bin 副本）；只有 root 文件**不存在**时才回退 bin 副本。
+7. `Start.cmd` 仅在 exe 缺失时构建；改 `desktop/` 后必须手动 `dotnet build` 再启动。
+8. `FinEduApp.exe` 走 `Start-Process` 时窗口由 exe 自己启动；若走 `Start.cmd` 且 stdout 被父进程捕获，app 会继承句柄导致启动器不退出（测试注意，不是产品 bug）。
+9. UI 自动化在无前台焦点时可能受桌面其他窗口影响；截图/点击前建议 `SetForegroundWindow`，用 PrintWindow 取窗口本体；不要依赖全屏截图。
+10. PowerShell 的 `Set-Location` 不改变 .NET 进程 CWD：`[System.IO.File]::ReadAllText('相对路径')` 可能读到别处，脚本里一律用绝对路径；`git -C <repo>` 同理。
+11. 关闭/重启后端会取消该实例所有运行中任务（`change_key`/`cancel_all` 设计如此）；UI 会轮询到 `cancelled`。这是预期行为，不要当作 bug 修掉。
+
+## 10. 给接手 AI 的开场模板（可直接粘贴）
+
+```
+你在 FinEdu 项目里工作，仓库：C:\Users\akanexxxx\Documents\Project\FinEdu-App-main
+先读：HANDOVER.md → README.md → CHANGELOG.md 顶部；再读你要改的文件和相关测试。
+本次任务：<一句话需求>
+你的写域（只允许改这些）：<文件/目录列表>
+不要动：<backend/desktop 其他文件、共享文件、app-meta.json、.venv、desktop/bin 等，按 §5 指定>
+约束：遵守 HANDOVER.md §4 红线；不要用真实 API Key；不要提交构建产物；不要改共享文件（若必须改，先在回复里说明并等确认）。
+验收：dotnet build 0 警告；unittest 全部通过；按 §7 做对应冒烟；CHANGELOG 追加条目（若允许改）；结束时按 §5 交接报告模板汇报（文件、行为、验证命令与结果、风险/遗留）。
+```
+
+## 11. 维护本文
+
+- 每次改接口/启动方式/元数据契约/写域划分/共享文件规则时，同步更新对应章节，并在 `CHANGELOG.md` 记录。
+- 本文以仓库根 `FinEdu-App-main/HANDOVER.md` 为唯一权威；项目上级目录的 `HANDOVER.md` 只是入口指针。
