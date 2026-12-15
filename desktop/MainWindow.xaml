@@ -129,11 +129,13 @@
                         <TextBlock x:Name="Hint" Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="2,2,12,0" IsHitTestVisible="False"/>
                     </Grid>
                     <DockPanel Grid.Row="2">
-                        <TextBlock x:Name="LengthLabel" Foreground="{StaticResource Muted}" VerticalAlignment="Center" FontSize="12"/>
-                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                            <local:ModelMenu x:Name="ModelSelector" Margin="0,0,10,0" VerticalAlignment="Center"/>
                             <Button Content="清空" Click="ClearInput" BorderThickness="0" Foreground="{StaticResource Muted}" Margin="0,0,8,0"/>
                             <Button x:Name="Run" Style="{StaticResource Primary}" Click="Submit" Content="提交任务   ↗" Padding="22,10" IsEnabled="False"/>
                         </StackPanel>
+                        <TextBlock x:Name="LengthLabel" Foreground="{StaticResource Muted}" VerticalAlignment="Center" FontSize="12"
+                                   TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
                     </DockPanel>
                 </Grid>
             </Border>

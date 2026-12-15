@@ -7,10 +7,10 @@
 
 - 产品：**FinEdu**（仓库文件夹仍叫 `FinEdu-App-main`，可执行文件/命名空间/数据目录仍是 `FinEduApp`，这是有意的兼容决定，不要改）。
 - 形态：Windows 桌面应用 = WPF（.NET 8，`desktop/`）+ 本机 FastAPI 子进程（Python 3.11+，`backend/`）。Python 子进程只监听 `127.0.0.1` 随机端口，由 WPF 启动并管理生命周期。
-- 功能：知识答疑 / 备课设计 / 练习生成 / 作业点评四种**独立单次任务**；可并行提交、排队、取消、复制结果；DeepSeek `deepseek-flash`，非流式，单次 4096 tokens。
+- 功能：知识答疑 / 备课设计 / 练习生成 / 作业点评四种**独立单次任务**；可并行提交、排队、取消、复制结果；模型列表与思考档位从 DeepSeek `/models` 读取，生成请求不再写死 4096 tokens。
 - 密钥：前端密码框 → DPAPI(CurrentUser) 封装 → 后端校验/内存持有；可选再经 DPAPI 写入 `%LOCALAPPDATA%\FinEduApp\key.dpapi`。前端从不读回密钥。
-- 当前验证：**18 项自动化测试通过**；构建 0 警告 0 错误；**没有真实 DeepSeek Key 时未实测真实生成链路**（只验证了 mock 与假 key 401 路径）。
-- 当前工作区：`git status` 干净，分支 `master`。写本文时有一个运行中的实例（`FinEduApp.exe` + 2 个 `python.exe`），改代码前先把它关掉。
+- 当前验证：**20 项离线自动化测试通过**；构建 0 警告 0 错误。真实 DeepSeek 联机验收独立进行，自动化使用模拟服务与假密钥。
+- 构建前查看 `git status` 并关闭正在运行的 `FinEduApp.exe` 实例。
 
 ## 1. 路径与快速命令
 
@@ -26,7 +26,7 @@ Set-Location $repo
 dotnet build desktop\FinEduApp.csproj -c Release      # 期望：0 个警告，0 个错误
 
 # 测试（全部离线，不调用付费 API）
-.\.venv\Scripts\python.exe -m unittest discover -s tests -v   # 期望：Ran 18 tests ... OK
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
 
 # 启动（后台、不阻塞当前进程）
 $p = Start-Process -FilePath "$repo\desktop\bin\Release\net8.0-windows\FinEduApp.exe" -WorkingDirectory $repo -PassThru
@@ -46,16 +46,17 @@ Get-Process FinEduApp -ErrorAction SilentlyContinue
 | `app-meta.json` | 程序元数据（`name`/`version`/`codename`/`description`），前端启动时读取 | 仓库根目录副本优先；构建会把根副本拷到 exe 旁；改后**重启生效**，无需重编译 |
 | `desktop/AppMeta.cs` | 元数据加载与清洗（根优先→exe 旁回退；缺失/损坏回退默认；codename 白名单式清洗） | 与 `tests/test_metadata.py`、`README.md`「程序元数据」同步 |
 | `desktop/MainWindow.xaml` / `.xaml.cs` | 主界面、四种模式（选中标记滑动与文案淡入动画）、任务列表、轮询、取消、后端断连恢复、窗口适配、`ApplyMeta` | **最热文件**；同一时间只允许一个 AI 改；不要改 `Title`/`AutomationId` 约定（见 §8） |
-| `desktop/Backend.cs` | 启动/握手/停子进程、HTTP 客户端、DPAPI 封装、`Exited` 事件、`Status`/`JobInfo` 记录 | 改接口字段必须同步 `backend/api.py` 与 `MainWindow.xaml.cs` |
+| `desktop/ModelMenu.xaml` / `.xaml.cs` | 输入区右下的「模型与思考」胶囊与浮层菜单（模型/思考两行入口、模型列表与刷新、思考档位、恢复默认、主菜单/子视图与 Esc 层级） | 只做展示与事件回调（`ModelPicked`/`EffortPicked`/`ResetRequested`/`RefreshRequested`）；状态与 `/models` 请求在 `MainWindow.xaml.cs`；显式 `none`（关闭）不能被归一成默认档；改 UIA id 同步 §8 |
+| `desktop/Backend.cs` | 启动/握手/停子进程、HTTP 客户端、模型列表、DPAPI 封装、`Exited` 事件、`Status`/`JobInfo` 记录 | 改接口字段必须同步 `backend/api.py` 与 `MainWindow.xaml.cs` |
 | `desktop/KeyWindow.xaml` / `.xaml.cs` | 密钥设置对话框（PasswordBox/SecureString、记住开关、移除确认） | 不要用 `PasswordBox.Password` 回读密钥；`Remember` 初值来自 `status.Remembered` |
 | `desktop/CaptionButtons.xaml` / `.xaml.cs` | 自绘标题栏按钮 + NativeWindow 命中测试（保证 Snap 布局、最大化可点） | 动窗口边缘/最大化前先读它和 `FitToWorkArea` |
 | `desktop/App.xaml` / `.xaml.cs` | 应用入口、共享画刷与按钮样式（`Primary` 等） | — |
 | `desktop/FinEduApp.slnx` | 解决方案文件（仅引用 `FinEduApp.csproj`），供 IDE / `dotnet build desktop\FinEduApp.slnx` 使用 | 项目文件增删时同步；发布构建入口仍是 csproj |
 | `backend/__main__.py` | 生成 session token、随机端口、stdout 握手、父进程 EOF 退出、uvicorn 配置 | 握手格式与 `Backend.StartAsync` 是契约；`log_level='critical'` 防污染 stdout |
 | `backend/api.py` | `create_app()`：鉴权中间件、`/status`、`/credential`、`/jobs` 契约与大小限制、固定中文错误文案 | 错误文案前端会直接展示；不要回传上游错误正文 |
-| `backend/agent.py` | `MODEL`、`ROLES` 角色提示词、`generate()`、`Job`、`Scheduler`（并发 3 + 等待 12、120s 超时、prune） | 不要引入等待点破坏准入原子性；只发固定安全错误 |
+| `backend/agent.py` | `list_models()`、`ROLES` 角色提示词、`generate()`、`Job`、`Scheduler`（并发 3 + 等待 12、30 分钟超时、prune） | 不要引入等待点破坏准入原子性；只发固定安全错误 |
 | `backend/vault.py` | DPAPI 封装、`valid_key`、`Vault` 原子写、16 KB 文件上限 | 密钥不进日志/异常；写盘走临时文件 + `os.replace` |
-| `tests/test_service.py` | 服务契约、调度、轮换、超时、错误脱敏、DPAPI 往返（10 项） | 用 mock transport + 假 key；新增后端行为优先在这里补 |
+| `tests/test_service.py` | 服务契约、模型目录、思考档位、调度、轮换、超时、错误脱敏、DPAPI 往返（12 项） | 用 mock transport + 假 key；新增后端行为优先在这里补 |
 | `tests/test_framing.py` | 真实 HTTP 分帧/大小限制（chunked 拒绝等，3 项） | 改鉴权/大小限制必跑 |
 | `tests/test_metadata.py` | `app-meta.json` 契约（5 项） | 改元数据字段/格式时同步；**测试会读仓库根 JSON**，验证改值后要还原 |
 | `Start.cmd` | 找 Python → 建/校验 venv → 装依赖 → 缺 exe 时构建 → 校验 Runtime → 启动 | ASCII + CRLF；`cmd` 语法，不要用 PowerShell；改动必须做 fresh 副本验证 |
@@ -71,18 +72,19 @@ Get-Process FinEduApp -ErrorAction SilentlyContinue
 
 | 方法 | 路径 | 请求 | 成功响应 | 说明 |
 |---|---|---|---|---|
-| GET | `/status` | — | `{configured, remembered, loadError, model}` | 无密钥内容 |
+| GET | `/status` | — | `{configured, remembered, loadError}` | 无密钥内容 |
+| GET | `/models` | — | `{models:[{id,name,levels,defaultLevel,limit,contextWindow}]}` | 读取当前密钥可用的文本模型；换密钥清除目录，需要重新获取 |
 | PUT | `/credential?remember=true\|false` | Body = DPAPI 封装后的密钥字节（上限 4096） | 同 `/status` | 格式非法 → 400；解密失败 → 400；保存失败 → 503（保持旧密钥） |
 | DELETE | `/credential` | — | 同 `/status` | 移除内存与磁盘密钥 |
-| POST | `/jobs` | `{mode, prompt}`，`mode ∈ tutor/lesson/quiz/review`，`prompt` 1–8000 字符（trim 后非空） | 202 `{id, state, answer, error}` | 未配置密钥 → 409；槽位满（15）→ 429 |
+| POST | `/jobs` | `{mode, prompt, model, effort}`，`mode ∈ tutor/lesson/quiz/review`，`prompt` 1–8000 字符（trim 后非空） | 202 `{id, state, answer, error}` | 未配置密钥或模型不在目录 → 409；思考档位不支持 → 422；槽位满（15）→ 429 |
 | GET | `/jobs/{id}` | — | `{id, state, answer, error}` | 不存在/已清理 → 404 |
 | DELETE | `/jobs/{id}` | — | `{id, state, answer, error}` | 取消；已结束任务返回当前视图 |
 
 - 任务状态机：`queued → running → completed | failed | cancelled`；`finished` 后保留约 30 分钟或最近 100 条（`Scheduler.prune`，提交与每 60 秒清理）。
-- 并发：同时最多 3 个上游请求、12 个等待，共 15 个未结束任务；`asyncio.timeout(120)` 只计运行期；httpx `connect=10`、总超时 90s；连接池 `max_connections=3`。
-- 错误文案（`detail`，前端原样显示）：`请先配置 DeepSeek 密钥。`、`任务队列已满，请等待或取消其他任务。`、`任务不存在或已过期。`、`请检查任务类型及输入长度。`、`请输入有效的 Secret Key，不含空格或换行。`、`密钥解密失败，请重新输入。`、`密钥存储不可用，未更改配置。`、`拒绝访问。`、`请求大小无效。`
-- 生成失败文案（写入 `job.error`，固定值）：`密钥无效，请重新配置。`(401)、`DeepSeek 账户余额不足。`(402)、`DeepSeek 请求频繁，请稍后再试。`(429)、`生成超时，请稍后重试。`、`连接服务失败或响应异常，请检查网络并重试。`、`DeepSeek 暂时无法处理该请求，请稍后重试。`、`模型未返回有效答案，请调整问题后重试。`；`finish_reason == "length"` 时在答案末尾追加 `（已达到输出上限，请缩小问题范围。）`。
-- 上游请求体固定在 `backend/agent.py`：`model=MODEL`（`deepseek-flash`）、`thinking={"type":"disabled"}`、`max_tokens=4096`、system=角色提示词+固定中文要求、user=用户输入；答案中若出现明文密钥会被替换为 `[已隐藏]`。
+- 并发：最多 3 个生成请求和 12 个等待任务；每个生成任务最长 30 分钟（不含排队）。另预留一个上游连接用于模型目录，目录刷新串行，每次远端请求最长 9 秒。
+- 错误文案（`detail`，前端原样显示）：`请先配置 DeepSeek 密钥。`、`任务队列已满，请等待或取消其他任务。`、`任务不存在或已过期。`、`请检查任务类型、输入长度及所选模型参数。`、`请输入有效的 Secret Key，不含空格或换行。`、`密钥解密失败，请重新输入。`、`密钥存储不可用，未更改配置。`、`拒绝访问。`、`请求大小无效。`
+- 生成失败文案（写入 `job.error`）为固定中文提示，不透传远端错误正文。`finish_reason == "length"` 时保留部分答案并提示截断；如果没有正文，则提示降低思考等级或缩小范围。
+- 上游请求体按界面选择生成：`model` 来自 `/models`，`reasoning_effort` 来自思考档位（胶囊浮层中的「思考」）。思考关闭时只发送 `thinking={"type":"disabled"}`。存在远端 `max_output_tokens` 时原样作为 `max_tokens`，否则不发送该字段。不自动续写或增加计费请求；答案中若出现明文密钥会被替换为 `[已隐藏]`。
 
 ## 4. 红线（任何 AI 都不要做）
 
@@ -90,7 +92,7 @@ Get-Process FinEduApp -ErrorAction SilentlyContinue
 2. **不弱化后端边界**：不开放 `docs/openapi`、不放宽 `X-FinEdu-Session`/`Origin`/大小限制、不开启代理/重定向（`trust_env=False`、`UseProxy=false`、`AllowAutoRedirect=false`）、不把上游错误正文透传给前端、后端仍只绑 `127.0.0.1`、仍单进程（多 worker 会破坏调度器状态）。
 3. **不要改**：exe 名 `FinEduApp.exe`、命名空间 `FinEduApp`、数据目录 `%LOCALAPPDATA%\FinEduApp`、`Start.cmd` 文件名；不要重新加回顶部 `deepseek-flash` 胶囊（用户明确要求去掉）；不要提交 `bin/`、`obj/`、`.venv/`、`.tools/`、`*.dpapi`、个人截图/临时调试文件；不要删除用户的 `%LOCALAPPDATA%\FinEduApp\key.dpapi`（除非清理自己测试产生的假密钥并确认）。
 4. **不要同时**：两个 AI 同时 `dotnet build` 到同一 `desktop\bin`；同时启动多个 app 实例；一边改 `app-meta.json` 一边跑 `tests/test_metadata.py`（测试读仓库根文件）；同时改同一个共享文件（见 §5）。
-5. **UI 文案与交互**：中文界面、固定错误提示、`AutomationId`（`BrandName`、`VersionPillText`、`KeyState`、`Settings`、`Run`、`Prompt`、`Answer`、`History`、`Stop`、`Copy`、`LengthLabel`、`Question`、`Hint`、`Example`）被冒烟脚本/UIA 使用，改名前先全仓搜索并同步说明；最小窗口 950×660、默认 1160×790。
+5. **UI 文案与交互**：中文界面、固定错误提示、`AutomationId`（`BrandName`、`VersionPillText`、`KeyState`、`Settings`、`Run`、`Prompt`、`Answer`、`History`、`Stop`、`Copy`、`LengthLabel`、`Question`、`Hint`、`Example`、`ModelPill`、`PillModel`、`PillEffort`、`ModelRow`、`EffortRow`、`ResetDefault`、`ModelsBack`、`RefreshModels`、`ModelOption_<id>`、`EffortOption_<key>`、`NoticeText`、`RetryModels`、`ModelsNotice`）被冒烟脚本/UIA 使用，改名前先全仓搜索并同步说明；最小窗口 950×660、默认 1160×790。
 6. **不要把真实 API Key、学生个人信息写进任何文件/提交/截图**。
 
 ## 5. 多 AI 并行分工（关键）
@@ -99,14 +101,14 @@ Get-Process FinEduApp -ErrorAction SilentlyContinue
 
 | 工作包 | 建议 owner 写域 | 不要碰 | 适用任务 |
 |---|---|---|---|
-| **A. 桌面界面/交互** | `desktop/MainWindow.xaml`、`MainWindow.xaml.cs`、`KeyWindow.*`、`CaptionButtons.*`、`App.xaml*` | `backend/*`、`Backend.cs`、`Start.cmd` | 布局/主题/模式/快捷键/任务列表/结果区/窗口行为 |
+| **A. 桌面界面/交互** | `desktop/MainWindow.xaml`、`MainWindow.xaml.cs`、`ModelMenu.*`、`KeyWindow.*`、`CaptionButtons.*`、`App.xaml*` | `backend/*`、`Backend.cs`、`Start.cmd` | 布局/主题/模式/快捷键/任务列表/结果区/窗口行为/模型与思考浮层 |
 | **B. 桌面服务层** | `desktop/Backend.cs`、`desktop/FinEduApp.csproj`、`app.manifest` | 后端文案/契约（需与 C 对齐）、`MainWindow.xaml.cs` | 启动握手/重启/HTTP 超时/DPAPI 封装/程序集版本 |
 | **C. 后端** | `backend/*.py`、`tests/test_service.py`、`tests/test_framing.py` | `desktop/*` | 调度/超时/错误映射/提示词/模型/鉴权/大小限制 |
 | **D. 启动脚本/环境** | `Start.cmd`（仓库根；根目录 wrapper 仅在必要时） | `.venv`/`.tools` 内容（不提交） | 首次安装、修复 venv、SDK/Runtime 探测、启动提示 |
 | **E. 元数据/文档** | `app-meta.json`、`desktop/AppMeta.cs`、`README.md`、`CHANGELOG.md`、`FinEdu-preview.png`、`HANDOVER.md` | 业务逻辑文件 | 品牌/版本/代号/元数据字段/文档/预览图 |
 | **F. 测试/QA** | 新增测试文件（如 `tests/test_ui_*.py`、`tests/ui_smoke.ps1`）、独立验证报告 | 不改他人测试与源码（发现问题交 owner 修） | 回归矩阵、边界、UIA 冒烟、发布前验收 |
 
-**共享文件清单（必须串行/单一写者）**：`CHANGELOG.md`（各包在顶部 `## [版本]` 下追加自己的条目；合并冲突按版本号排）、`README.md`、`app-meta.json`（E 包 owner）、`desktop/MainWindow.xaml.cs`（A 包）、`desktop/Backend.cs`（B 包）、`tests/test_service.py`（C 包）、`FinEdu-preview.png`（UI 变更后由 A/E 统一重截）。
+**共享文件清单（必须串行/单一写者）**：`CHANGELOG.md`（各包在顶部 `## [版本]` 下追加自己的条目；合并冲突按版本号排）、`README.md`、`app-meta.json`（E 包 owner）、`desktop/MainWindow.xaml.cs` 与 `desktop/ModelMenu.*`（A 包）、`desktop/Backend.cs`（B 包）、`tests/test_service.py`（C 包）、`FinEdu-preview.png`（UI 变更后由 A/E 统一重截）。
 
 **并行操作纪律**
 - 构建：先关掉正在运行的 `FinEduApp.exe`；`dotnet build` 串行执行（输出目录文件锁）。构建完再启动 app。
@@ -139,7 +141,13 @@ Get-Process FinEduApp -ErrorAction SilentlyContinue
 5. 在 `tests/test_service.py` 的契约测试里补 mode 往返；更新 `README.md`（功能列表）与 `CHANGELOG.md`。
 
 **改模型名/参数**（C + 文档）
-- `MODEL` 在 `backend/agent.py`；请求体参数（`thinking`、`max_tokens`）也在 `generate()`；同步 `tests/test_service.py` 的 mock 断言（若断言了 body）与 `README.md`。改完需真实 Key 实测确认（当前未实测）。
+- 模型元数据读取与请求体参数（`thinking`、`reasoning_effort`、可选 `max_tokens`）在 `backend/agent.py`；同步 `tests/test_service.py` 的 mock 断言（若断言了 body）与 `README.md`。改完需真实 Key 实测确认（当前未实测）。
+
+**改模型/思考选择 UI**（A；勿动后端模型目录契约）
+- 展示在 `desktop/ModelMenu.xaml` / `.xaml.cs`：胶囊 + 浮层主菜单（模型/思考/恢复默认）与模型、思考两个子视图；状态与 `/models` 请求在 `MainWindow.xaml.cs`（`RefreshModelsAsync`/`PickModel`/`PickEffort`/`ResetModelSelection`），由 `ModelMenu.SetState(models, selected, effort, notice, noticeIsError, busy, canRefresh)` 传入，事件 `ModelPicked`/`EffortPicked`/`ResetRequested`/`RefreshRequested` 回传。
+- 显式「关闭」=`effort == "none"`：模型无档位或关闭时都要原样保留，不能被 `DefaultEffort` 覆盖；只有 `DefaultLevel` 属于 `Levels` 时才作为默认档。
+- 浮层用 `StaysOpen="True"` + 位置计算（放胶囊上方、右对齐；`VerticalOffset="-14"` 含阴影边距，必须让浮层底边高于胶囊顶边，否则透明阴影会挡住胶囊点击）；点外部/移动/缩放/失活/主视图 Esc 关闭，子视图 Esc 先返回主菜单。WPF 会把浮层内鼠标按下同样隧道到主窗 `PreviewMouseDown`，所以关浮层前必须用 `IsWithinMenu(OriginalSource)` 排除浮层内部点击。
+- 改 `AutomationId`/文案时同步 §8 与冒烟脚本；UI 改动后重截预览图。
 
 **改品牌/版本/代号**（E）
 - 只改 `app-meta.json`（`name`/`version`/`codename`/`description`）；重启应用即生效。
@@ -162,7 +170,7 @@ Get-Process FinEduApp -ErrorAction SilentlyContinue
 **改 `Backend.cs` / 断连恢复**（B）
 - `HttpClient.BaseAddress` 在首次请求后不可修改；后端重启会换端口，所以必须继续用 `origin` 字段 + `new Uri(origin, path)`，不要把 BaseAddress 改回去。
 - 启动失败/超时须 `StopChild(1500)` 清理半启动子进程；`Exited` 事件要只在非主动释放时触发；`Dispose` 先 `disposed=true` 再关子进程。
-- 状态/任务字段变动同步 `Status`/`JobInfo` record、`MainWindow.xaml.cs` 与 `backend/api.py` 的 JSON 字段名（camelCase：`configured`/`remembered`/`loadError`/`model`、`id`/`state`/`answer`/`error`）。
+- 状态/模型/任务字段变动同步 `Status`/`ModelInfo`/`JobInfo` record、`MainWindow.xaml.cs` 与 `backend/api.py` 的 JSON 字段名。
 
 **错误/状态展示**（A）
 - 轮询状态：`sending → 提交中`、`queued → 排队中`、`running → 生成中`、`completed → 已完成`、`failed → 失败`、`cancelled → 已取消`（`Entry.Label`）；轮询每 ~750 ms，失败重试 3 次，最终失败前尽力 `DELETE /jobs/{id}`；`sending` 期间不可取消。
@@ -183,6 +191,7 @@ Set-Location 'C:\Users\akanexxxx\Documents\Project\FinEdu-App-main'
 - 关键点：`BrandName` 文本 = JSON `name`；`VersionPillText` = 大写 codename（隐藏时 UIA 仍可能返回元素但 `BoundingRectangle` 为 `Infinity`/`-Infinity`，判定"可见"必须要求正面积；隐藏时不要只按 Name 判断）；`KeyState` 显示配置态；`Settings`/`Run`/`Stop`/`Copy` 的 `IsEnabled`；`History` 条目数；切换模式后 `Question` 文案变化。
 - 截图：`PrintWindow(hwnd, hdc, 2)` 到 1160×790 位图（窗口本体）；不要用全屏截图做预览（桌面有其他窗口/覆盖层）。UIA 的 `BoundingRectangle` 是屏幕坐标，像素采样要减去窗口 origin（`GetWindowRect`）。
 - 模式切换动画：选中按钮下方应有 36×3 的 Teal（`#006C63`）圆角标记，切换后约 200ms 滑到目标按钮下方居中（位置 = 目标按钮中心 − 18），快速连点后停在最后选中项；最大化/还原后仍对齐（`ModesResized` 重新定位）；关闭系统动画效果时直接切换、不播放动画。
+- 模型与思考浮层：`ModelPill` 的 UIA Name 为 `模型与思考设置：<当前摘要>`；点/Invoke 胶囊后主菜单含 `ModelRow`/`EffortRow`/`ResetDefault`。`ModelRow`→模型子视图（`ModelsBack`/`RefreshModels`/`ModelOption_<id>`/`ModelsNotice`），选中模型后浮层关闭并应用默认或保留档位；`EffortRow`→思考子视图（`EffortBack`/`EffortOption_<key>`/`EffortHint`），无档位模型禁行、选中后关闭；`ResetDefault` 回到首个模型 + 默认档并关闭；刷新后停留在模型子视图。鼠标点击浮层行/按钮必须用真实鼠标或 UIA `InvokePattern`（Invoke 不触发主窗 `PreviewMouseDown`），两者都应保持浮层打开或按预期切换。Esc：主视图关闭、子视图返回主菜单；点外部、移动/缩放窗口自动关闭。无密钥时 `ModelRow` 可用但子视图仅提示 `配置密钥后加载模型`；模型加载失败时 `ModelPill` 名称为 `模型与思考设置：模型列表不可用`，浮层出现 `NoticeText` 与 `RetryModels`；`Run` 在未配置密钥/未选模型/空输入时禁用。
 - 关闭：优先 UIA `WindowPattern.Close()` 或 `CloseMainWindow()`；确认 `FinEduApp` 与 `python` 进程均退出。
 - 后端起停：应用运行期应有 2 个 `python.exe`（`-m backend` 的 launcher + uvicorn 子进程）；关闭窗口后应为 0。直接单独调试后端时，`python -m backend` 需要按 §3 的握手读取首行并保持 stdin 打开；更简单是复用 `tests/test_service.py` 里的 `create_app(..., transport=...)` 模式。
 
@@ -207,7 +216,13 @@ Set-Location 'C:\Users\akanexxxx\Documents\Project\FinEdu-App-main'
 | `BrandName` | 侧栏品牌文本 | 默认 `FinEdu` |
 | `VersionPillText` | 胶囊文本（`ALPHA`/`BETA`/其他大写） | 隐藏时 offscreen，需过滤 |
 | `KeyState` | `尚未配置密钥` / `已配置 · 仅本次使用` / `已配置 · 当前用户加密保存` / 断开/读取失败提示 | 文本随后端/密钥状态变化 |
-| `Settings` / `Run` / `Stop` / `Copy` | 密钥设置 / 提交 / 取消 / 复制按钮 | `Run` 需后端已连接且输入非空 |
+| `Settings` / `Run` / `Stop` / `Copy` | 密钥设置 / 提交 / 取消 / 复制按钮 | `Run` 需配置密钥、选好模型且输入非空 |
+| `ModelPill` / `PillModel` / `PillEffort` | 输入区右下的模型与思考胶囊；`ModelPill` 为无障碍名称（`模型与思考设置：…`）与悬停提示，`PillModel`/`PillEffort` 为显示文本 | 无密钥时显示 `选择模型`；加载失败时显示 `模型列表不可用`；模型无档位时 `PillEffort` 隐藏 |
+| `ModelRow` / `ModelValue` / `EffortRow` / `EffortValue` | 浮层主菜单两行入口；`ModelRow` 打开模型子视图，`EffortRow` 打开思考子视图（无档位时禁用） | 主视图 Esc 关闭浮层，子视图 Esc 返回主菜单 |
+| `ModelsBack` / `RefreshModels` / `ModelOption_<id>` / `ModelsNotice` | 模型子视图：返回、刷新目录、`模型：<Name>` 行（Help 区分 `已选中`/`选择模型`）、提示或错误文案 | 刷新后停留在模型子视图；选中后浮层关闭；`RefreshModels` 在加载中/未配置时禁用 |
+| `EffortBack` / `EffortOption_<key>` / `EffortHint` | 思考子视图：返回、`关闭/低/中/高/最高` 行（key 为 `none`/`low`/…）、说明文本 | 选中后浮层关闭；无档位模型只有 `关闭`；模型无档位时 `EffortRow` 禁用 |
+| `ResetDefault` / `RetryModels` / `NoticeText` | 恢复默认（默认模型 + 默认档位并关闭）、重试读取模型目录、错误/提示文本 | 无密钥或加载中时禁用；加载失败时 `RetryModels` 可见可用 |
+| 浮层关闭行为 | 点胶囊切换；点浮层外、移动/缩放窗口、应用失去前台、主视图 Esc 关闭；Popup 位于胶囊上方右对齐并随窗口宽度调整 | 真实鼠标点在浮层行上会被主窗 `PreviewMouseDown` 隧道，代码用 `IsWithinMenu` 放行；owned 窗口不出现在顶层窗口枚举，需从主窗口 UIA 后代查 |
 | `Prompt` / `Answer` / `History` / `Modes` 子项 | 输入 / 结果 / 任务列表 / 四个模式 RadioButton | RadioButton 用 `SelectionItemPattern`，`InvokePattern` 不支持 |
 | 密钥窗口 | `Window` 标题 `DeepSeek 密钥设置`；按钮 `应用密钥`、`取消`、`移除密钥`；复选框 `在当前 Windows 账户下加密记住密钥`；密码框 `DeepSeek Secret Key` | 用 UIA `ValuePattern` 填入**假 key**即可做自动化；不要用真实 key |
 
@@ -215,17 +230,18 @@ Set-Location 'C:\Users\akanexxxx\Documents\Project\FinEdu-App-main'
 
 **快照（2026-12-15）**
 - 远端：`origin` = `https://github.com/sakihanaraku/FinEdu-App`，默认分支 `main`（推拉凭据不要写进仓库或文档）；本地 `main` 跟踪 `origin/main`。
-- 历史：`git log --oneline -8` 查看。本次交接相关提交：`feat: animate mode switch and fix caption button accessibility binding`（模式切换动画 + 标题栏无障碍绑定修复 + 提示文案 + slnx + 预览图）、`docs: add multi-AI handover guide and collaboration boundaries`、`refactor: remove model-name badge from the header`、`feat: rebrand to FinEdu with app-meta.json metadata and version codename pill (v0.2.0)`、`fix: harden startup, backend recovery, and UI edge cases for v0.1.1`；更早为远端原始历史 4 个提交（`Build FinEduApp...`、`Use custom title bars...`、`Add project changelog`、`Initial commit`；前三个的 hash 已随身份重写变化，以 `git log` 为准）。本地旧基线（`ceda13f`）在变基时丢弃，内容差异仅 `.gitattributes`，已单独补回。
+- 历史：`git log --oneline -8` 查看。本次交接相关提交：`feat: load models via DeepSeek API and add pill-style model/effort menu`（模型目录/思考档位契约 + 胶囊浮层选择 UI + 预览图/文档）、`feat: animate mode switch and fix caption button accessibility binding`（模式切换动画 + 标题栏无障碍绑定修复 + 提示文案 + slnx + 预览图）、`docs: add multi-AI handover guide and collaboration boundaries`、`refactor: remove model-name badge from the header`、`feat: rebrand to FinEdu with app-meta.json metadata and version codename pill (v0.2.0)`、`fix: harden startup, backend recovery, and UI edge cases for v0.1.1`；更早为远端原始历史 4 个提交（`Build FinEduApp...`、`Use custom title bars...`、`Add project changelog`、`Initial commit`；前三个的 hash 已随身份重写变化，以 `git log` 为准）。本地旧基线（`ceda13f`）在变基时丢弃，内容差异仅 `.gitattributes`，已单独补回。
 - 提交身份：除 `Initial commit`（`7de89e1`，保留 GitHub 网页签名/committer）外，其他提交的作者与提交者均已统一为 `✿あかね✿ ~ <karaku77@outlook.jp>`；本地 `git config user.name/email` 同此身份。重写历史后已 force-push 到 `origin/main`；本地备份分支 `backup/pre-initial-identity` 指向重写前的旧 main（不推送）。
 - `app-meta.json` 规范值（90 字节，UTF-8 无 BOM，compact + 末尾 LF；SHA-256 `49A4C7872AF49984ABC6A240A4312A09FB76D68064443B8F10361C447526893E`，版本号变更后 hash 会变，以文件内容为准）：
   ```json
   {"name":"FinEdu","version":"0.2.0","codename":"alpha","description":"AI 教育工作台"}
   ```
   构建产物 `desktop\bin\Release\net8.0-windows\app-meta.json` 与根副本保持一致（`dotnet build` 自动从根拷贝；改 bin 副本无效）。
-- 测试：`Ran 18 tests`，其中 metadata 5、framing 3、service 10；`git status` 干净。
+- 测试：`Ran 20 tests`，其中 metadata 5、framing 3、service 12。
+- 模型/思考选择：模型目录来自 `GET /models`（换密钥或后端重连后需重新加载）；当前模型与思考档位只保存在 `MainWindow.xaml.cs` 的 `selectedModel`/`selectedEffort`，不持久化；显式「关闭」（`none`）与无档位模型都原样保留在胶囊上。
 
 **已知限制/未验证项（不要假设已覆盖）**
-1. **真实 DeepSeek API 未实测**：无真实 Key；`deepseek-flash`、`thinking={"type":"disabled"}`、`max_tokens=4096` 依据官方文档写法；真实 401/402/429/超时/断网表现只经 mock 验证。拿到真实 Key 后请手动提交一次并确认。
+1. **真实 DeepSeek 联机验收独立进行**：离线测试以 mock 验证模型发现、思考档位、输出上限和错误处理。真实验收可在应用中配置密钥，刷新目录，选模型和思考等级后，用不含个人信息的示例提交一次。不要把密钥交给验收工具或写入脚本。
 2. 无会话持久化：关闭应用后历史清空（仅加密 Key 可持久）；无多轮上下文、无文件解析、无工具调用。
 3. 单实例未强制：同时打开多个实例会争用同一 `key.dpapi` 与本地服务/密钥轮换；文档建议只开一个。
 4. 元数据 codename：运行时其他合法 1–12 位字母/数字/连字符显示中性胶囊；但 `tests/test_metadata.py` 要求 `codename ∈ {alpha, beta}`（若要把其他代号作为正式发布阶段，需同时更新测试与 README）。
@@ -236,6 +252,8 @@ Set-Location 'C:\Users\akanexxxx\Documents\Project\FinEdu-App-main'
 9. UI 自动化在无前台焦点时可能受桌面其他窗口影响；截图/点击前建议 `SetForegroundWindow`，用 PrintWindow 取窗口本体；不要依赖全屏截图。
 10. PowerShell 的 `Set-Location` 不改变 .NET 进程 CWD：`[System.IO.File]::ReadAllText('相对路径')` 可能读到别处，脚本里一律用绝对路径；`git -C <repo>` 同理。
 11. 关闭/重启后端会取消该实例所有运行中任务（`change_key`/`cancel_all` 设计如此）；UI 会轮询到 `cancelled`。这是预期行为，不要当作 bug 修掉。
+12. 模型与思考选择不持久化：每次启动、换密钥或恢复连接后重新读取模型目录，模型/档位回到默认；`/models` 获取失败时无法提交任务（`Run` 禁用），需重试或检查密钥/网络。
+13. UIA 自动化注意：Popup/KeyWindow 是 owned 窗口，不出现在顶层窗口枚举里，需从主窗口 UIA 后代查找；`InvokePattern` 点浮层不会触发主窗 `PreviewMouseDown`，真实鼠标则会，两种输入都要按 §7 验证。
 
 ## 10. 给接手 AI 的开场模板（可直接粘贴）
 

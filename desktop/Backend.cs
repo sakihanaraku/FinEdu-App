@@ -9,7 +9,8 @@ using System.Text.Json;
 
 namespace FinEduApp;
 
-internal record Status(bool Configured, bool Remembered, bool LoadError, string Model);
+internal record Status(bool Configured, bool Remembered, bool LoadError);
+internal record ModelInfo(string Id, string Name, string[] Levels, string? DefaultLevel, int? Limit, int? ContextWindow);
 internal record JobInfo(string Id, string State, string Answer, string Error);
 internal class ServiceError(string message) : Exception(message) { }
 
@@ -71,9 +72,12 @@ internal sealed class Backend : IDisposable
         }
     }
 
-    public Task<JobInfo> Submit(string mode, string prompt, CancellationToken ct) =>
-        Send<JobInfo>(HttpMethod.Post, "jobs", new ByteArrayContent(JsonSerializer.SerializeToUtf8Bytes(new { mode, prompt }))
+    public Task<JobInfo> Submit(string mode, string prompt, string model, string effort, CancellationToken ct) =>
+        Send<JobInfo>(HttpMethod.Post, "jobs", new ByteArrayContent(JsonSerializer.SerializeToUtf8Bytes(
+            new { mode, prompt, model, effort }))
         { Headers = { ContentType = new("application/json") } }, ct);
+    public async Task<ModelInfo[]> Models(CancellationToken ct) =>
+        (await Send<ModelList>(HttpMethod.Get, "models", null, ct)).Models;
     public Task<JobInfo> Poll(string id, CancellationToken ct) => Send<JobInfo>(HttpMethod.Get, $"jobs/{id}", null, ct);
     public Task<JobInfo> Cancel(string id, CancellationToken ct) => Send<JobInfo>(HttpMethod.Delete, $"jobs/{id}", null, ct);
     public Task<Status> Forget(CancellationToken ct) => Send<Status>(HttpMethod.Delete, "credential", null, ct);
@@ -122,6 +126,8 @@ internal sealed class Backend : IDisposable
         }
         return await response.Content.ReadFromJsonAsync<T>(ct).ConfigureAwait(false) ?? throw new ServiceError("本地服务响应为空。");
     }
+
+    private sealed record ModelList(ModelInfo[] Models);
 
     private void StopChild(int graceMs)
     {

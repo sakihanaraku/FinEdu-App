@@ -10,13 +10,15 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, field_validator
 
-from .agent import MODEL, Scheduler
+from .agent import AgentError, Generation, Model, Scheduler, list_models
 from .vault import Vault, dpapi, valid_key
 
 
 class Submission(BaseModel):
     mode: Literal['tutor', 'lesson', 'quiz', 'review']
     prompt: str = Field(min_length=1, max_length=8000)
+    model: str = Field(min_length=1, max_length=128)
+    effort: str = Field(min_length=1, max_length=128)
 
     @field_validator('prompt')
     @classmethod
@@ -30,7 +32,10 @@ def create_app(token: str, vault: Vault, transport=None) -> FastAPI:
     if not token:
         raise ValueError('Session token required')
     credential_lock = asyncio.Lock()
+    catalog_lock = asyncio.Lock()
     key: bytes | None = None
+    credential_revision = 0
+    catalog: dict[str, Model] = {}
     remembered = False
     load_error = False
 
@@ -49,8 +54,8 @@ def create_app(token: str, vault: Vault, transport=None) -> FastAPI:
             except (OSError, ValueError):
                 load_error = True
             async with httpx.AsyncClient(transport=transport, trust_env=False,
-                                         timeout=httpx.Timeout(90, connect=10),
-                                         limits=httpx.Limits(max_connections=3)) as client:
+                                         timeout=httpx.Timeout(10, read=1800),
+                                         limits=httpx.Limits(max_connections=4)) as client:
                 scheduler = Scheduler(client)
                 reaper = asyncio.create_task(collect())
                 try:
@@ -86,15 +91,37 @@ def create_app(token: str, vault: Vault, transport=None) -> FastAPI:
 
     @api.exception_handler(RequestValidationError)
     async def invalid(request: Request, exc: RequestValidationError):
-        return JSONResponse({'detail': '请检查任务类型及输入长度。'}, status_code=422)
+        return JSONResponse({'detail': '请检查任务类型、输入长度及所选模型参数。'}, status_code=422)
 
     @api.get('/status')
     async def status():
-        return dict(configured=key is not None, remembered=remembered,
-                    loadError=load_error, model=MODEL)
+        return dict(configured=key is not None, remembered=remembered, loadError=load_error)
+
+    @api.get('/models')
+    async def models():
+        nonlocal catalog
+        async with catalog_lock:
+            if not key:
+                raise HTTPException(409, '请先配置 DeepSeek 密钥。')
+            revision = credential_revision
+            try:
+                async with asyncio.timeout(9):
+                    fetched = await list_models(scheduler.client, key)
+            except AgentError as exc:
+                raise HTTPException(502, str(exc)) from None
+            except (TimeoutError, httpx.HTTPError, ValueError):
+                raise HTTPException(502, '无法读取 DeepSeek 模型列表，请刷新重试。') from None
+            if revision != credential_revision:
+                raise HTTPException(409, '密钥已变更，请刷新模型列表。')
+            catalog = fetched
+        return {'models': [
+            {'id': m.id, 'name': m.name, 'levels': list(m.levels),
+             'defaultLevel': m.default_level, 'limit': m.limit, 'contextWindow': m.context_window}
+            for m in fetched.values()
+        ]}
 
     async def change_key(value: bytes | None, persist: bool):
-        nonlocal key, remembered, load_error
+        nonlocal key, remembered, load_error, credential_revision, catalog
         async with credential_lock:
             try:
                 await asyncio.get_running_loop().run_in_executor(pool, vault.replace, value, persist)
@@ -102,6 +129,8 @@ def create_app(token: str, vault: Vault, transport=None) -> FastAPI:
                 raise HTTPException(503, '密钥存储不可用，未更改配置。') from None
             await scheduler.cancel_all()
             key, remembered, load_error = value, persist, False
+            credential_revision += 1
+            catalog = {}
             return await status()
 
     @api.put('/credential')
@@ -125,8 +154,15 @@ def create_app(token: str, vault: Vault, transport=None) -> FastAPI:
         async with credential_lock:
             if not key:
                 raise HTTPException(409, '请先配置 DeepSeek 密钥。')
+            model = catalog.get(data.model)
+            if model is None:
+                raise HTTPException(409, '所选模型不可用，请刷新模型列表。')
+            if data.effort != 'none' and data.effort not in model.levels:
+                raise HTTPException(422, '所选模型不支持该思考等级。')
             try:
-                return scheduler.submit(key, data.mode, data.prompt).view()
+                return scheduler.submit(
+                    key, data.mode, data.prompt,
+                    Generation(model.id, data.effort, model.limit)).view()
             except asyncio.QueueFull:
                 raise HTTPException(429, '任务队列已满，请等待或取消其他任务。') from None
 

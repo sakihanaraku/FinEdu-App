@@ -8,13 +8,13 @@ from uuid import uuid4
 
 import httpx
 
-from backend.agent import MODEL, Scheduler
+from backend.agent import Generation, Scheduler
 from backend.api import create_app
 from backend.vault import Vault, dpapi
 
 KEY = b'fake-unit-test-key'
 SESSION = {'X-FinEdu-Session': 'test-session'}
-PROMPT = {'mode': 'quiz', 'prompt': '生成一道小学算术题'}
+PROMPT = {'mode': 'quiz', 'prompt': '生成一道小学算术题', 'model': 'test-text-model', 'effort': 'none'}
 
 
 class MemoryVault:
@@ -33,8 +33,20 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
         self.requests = []
         self.release = asyncio.Event()
         self.code = 200
+        self.catalog_code = 200
 
         async def provider(request):
+            if request.url.path == '/models':
+                self.assertEqual(str(request.url), 'https://api.deepseek.com/models')
+                self.assertEqual(request.headers['Authorization'], 'Bearer ' + KEY.decode())
+                return httpx.Response(self.catalog_code, json={'object': 'list', 'data': [
+                    {'id': 'test-reasoning-model', 'name': 'Test Reasoning', 'context_window': 1048576,
+                     'max_output_tokens': 393216, 'input_modalities': ['text'],
+                     'output_modalities': ['text'],
+                     'effort': {'supported_levels': ['low', 'high', 'max'], 'default_level': 'high'}},
+                    {'id': 'test-text-model', 'name': 'Test Text'},
+                    {'id': 'not-text', 'output_modalities': ['audio']},
+                ]})
             self.requests.append(request)
             await self.release.wait()
             return httpx.Response(self.code, json={'choices': [{'message': {'content': '答案 ' + KEY.decode()}}]})
@@ -49,6 +61,7 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(r.status_code, 200)
         self.assertNotIn(KEY, r.content)
         self.assertTrue(r.json()['remembered'])
+        self.assertEqual((await self.client.get('/models')).status_code, 200)
 
     async def submit(self):
         r = await self.client.post('/jobs', json=PROMPT)
@@ -58,6 +71,8 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
     async def test_gate_and_validation(self):
         self.assertEqual((await self.client.get('/status', headers={'X-FinEdu-Session': ''})).status_code, 403)
         self.assertEqual((await self.client.get('/status', headers={'Origin': 'http://test'})).status_code, 403)
+        self.assertEqual((await self.client.get('/models', headers={'Origin': 'http://test'})).status_code, 403)
+        self.assertEqual((await self.client.get('/models')).status_code, 409)
         self.assertEqual((await self.client.post('/jobs', json=PROMPT)).status_code, 409)
         for body in [KEY, dpapi(KEY + b'\n', decrypt=False), KEY * 500]:
             r = await self.client.put('/credential', content=body)
@@ -78,11 +93,47 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
         req = self.requests[0]
         self.assertEqual(req.headers['Authorization'], 'Bearer ' + KEY.decode())
         self.assertEqual(str(req.url), 'https://api.deepseek.com/chat/completions')
-        self.assertEqual(json.loads(req.content)['model'], MODEL)
+        self.assertEqual(json.loads(req.content)['model'], PROMPT['model'])
+        self.assertNotIn('max_tokens', json.loads(req.content))
+        self.assertNotIn('reasoning_effort', json.loads(req.content))
+        self.assertEqual(json.loads(req.content)['thinking'], {'type': 'disabled'})
         self.assertEqual(json.loads(req.content)['messages'][-1]['content'], PROMPT['prompt'])
         self.assertNotIn(KEY, (await self.client.get('/status')).content)
         self.assertEqual((await self.client.delete('/credential')).json()['configured'], False)
         self.assertIsNone(self.vault.saved)
+
+    async def test_model_catalog_and_generation_options(self):
+        await self.configure()
+        catalog = await self.client.get('/models')
+        self.assertEqual(catalog.status_code, 200)
+        first, second = catalog.json()['models']
+        self.assertEqual(first['levels'], ['low', 'high', 'max'])
+        self.assertEqual(first['defaultLevel'], 'high')
+        self.assertEqual(first['limit'], 393216)
+        self.assertEqual(second['levels'], [])
+        self.assertIsNone(second['limit'])
+        self.assertEqual((await self.client.post('/jobs', json={**PROMPT, 'model': 'unlisted'})).status_code, 409)
+        self.assertEqual((await self.client.post('/jobs', json={**PROMPT, 'effort': 'max'})).status_code, 422)
+        self.assertEqual(self.requests, [])
+        self.release.set()
+        r = await self.client.post('/jobs', json={
+            **PROMPT, 'model': first['id'], 'effort': 'max'})
+        self.assertEqual(r.status_code, 202)
+        self.assertEqual((await self.client.get('/jobs/' + r.json()['id'])).json()['state'], 'completed')
+        body = json.loads(self.requests[-1].content)
+        self.assertEqual((body['model'], body['reasoning_effort'], body['max_tokens']),
+                         (first['id'], 'max', 393216))
+        self.assertEqual(body['thinking'], {'type': 'enabled'})
+
+    async def test_catalog_error_and_key_rotation(self):
+        await self.configure()
+        self.catalog_code = 401
+        r = await self.client.get('/models')
+        self.assertEqual((r.status_code, r.json()['detail']), (502, '密钥无效，请重新配置。'))
+        self.assertNotIn(KEY, r.content)
+        self.assertEqual((await self.client.put('/credential', content=dpapi(b'new-testing-key', decrypt=False))).status_code, 200)
+        self.assertEqual((await self.client.post('/jobs', json=PROMPT)).status_code, 409)
+        self.assertEqual(self.requests, [])
 
     async def test_queue_and_rotation(self):
         await self.configure()
@@ -114,10 +165,11 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
 
         async with httpx.AsyncClient(transport=httpx.MockTransport(blocked)) as client:
             pool = Scheduler(client, parallel=1, waiting=0, timeout=0.02)
-            first = pool.submit(KEY, 'quiz', 'test')
+            options = Generation(PROMPT['model'], 'none', None)
+            first = pool.submit(KEY, 'quiz', 'test', options)
             await pool.cancel(first)
             self.assertEqual(first.state, 'cancelled')
-            job = pool.submit(KEY, 'quiz', 'test')
+            job = pool.submit(KEY, 'quiz', 'test', options)
             await asyncio.wait_for(job.task, 1)
             self.assertEqual(job.state, 'failed')
             self.assertIn('超时', job.error)

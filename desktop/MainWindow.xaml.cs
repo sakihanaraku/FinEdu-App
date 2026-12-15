@@ -46,6 +46,14 @@ public partial class MainWindow : Window
     private readonly ObservableCollection<Entry> entries = [];
     private readonly AppMeta meta = AppMeta.Load();
     private readonly TranslateTransform modeTextOffset = new();
+    private ModelInfo[] models = [];
+    private ModelInfo? selectedModel;
+    private string selectedEffort = "none";
+    private string modelNotice = "";
+    private bool modelNoticeIsError;
+    private bool modelBusy;
+    private bool modelCanRefresh;
+    private int modelLoad;
     private Status? status;
     private Mode mode = Options[0];
     private Entry? Selected => History.SelectedItem as Entry;
@@ -57,8 +65,13 @@ public partial class MainWindow : Window
         FitToWorkArea();
         History.ItemsSource = entries;
         service.Exited += OnBackendExited;
+        ModelSelector.ModelPicked += PickModel;
+        ModelSelector.EffortPicked += PickEffort;
+        ModelSelector.ResetRequested += ResetModelSelection;
+        ModelSelector.RefreshRequested += ReloadModelsAsync;
         Question.RenderTransform = Hint.RenderTransform = modeTextOffset;
         ((RadioButton)Modes.Children[0]).IsChecked = true;
+        RenderModelMenu();
         RefreshInput();
     }
 
@@ -133,8 +146,8 @@ public partial class MainWindow : Window
     {
         if (await EnsureStartedAsync())
         {
-            ShowStatus();
             Prompt.Focus();
+            await ShowStatusAsync();
         }
     }
 
@@ -164,6 +177,7 @@ public partial class MainWindow : Window
         {
             if (lifetime.IsCancellationRequested || status == null) return;
             status = null;
+            ClearModels("本地服务已断开，点击「密钥设置」重试或重启应用。");
             Settings.IsEnabled = true;
             KeyState.Text = "本地服务已断开，点击「密钥设置」重试或重启应用。";
             foreach (var entry in entries.Where(x => x.Active).ToList())
@@ -172,24 +186,129 @@ public partial class MainWindow : Window
         });
     }
 
-    private void ShowStatus()
+    private Task ShowStatusAsync()
     {
-        if (status == null) return;
+        if (status == null) return Task.CompletedTask;
         Settings.IsEnabled = true;
         KeyState.Text = status.LoadError ? "读取失败，请重新设置" : !status.Configured ? "尚未配置密钥" :
             status.Remembered ? "已配置 · 当前用户加密保存" : "已配置 · 仅本次使用";
+        return RefreshModelsAsync();
+    }
+
+    private void ClearModels(string notice)
+    {
+        modelLoad++;
+        models = [];
+        selectedModel = null;
+        selectedEffort = "none";
+        SetModelState(notice, false, false, false);
+    }
+
+    private async void ReloadModelsAsync() => await RefreshModelsAsync();
+
+    private async Task RefreshModelsAsync()
+    {
+        var previousModelId = selectedModel?.Id;
+        var previousEffort = selectedEffort;
+        modelLoad++;
+        var request = modelLoad;
+        var ct = lifetime.Token;
+        models = [];
+        selectedModel = null;
+        selectedEffort = "none";
+        if (status == null)
+        {
+            SetModelState("本地服务已断开，点击「密钥设置」重试或重启应用。", false, false, false);
+            return;
+        }
+        if (!status.Configured)
+        {
+            SetModelState("配置密钥后加载模型", false, false, false);
+            return;
+        }
+        SetModelState("正在读取 DeepSeek 模型列表…", false, true, false);
+        try
+        {
+            var loaded = await service.Models(ct);
+            if (request != modelLoad || ct.IsCancellationRequested) return;
+            models = loaded;
+            var previous = loaded.FirstOrDefault(x => x.Id == previousModelId);
+            var next = previous ?? loaded.FirstOrDefault();
+            selectedModel = next;
+            selectedEffort = next == null ? "none"
+                : previous != null && (previousEffort == "none" || next.Levels.Contains(previousEffort)) ? previousEffort
+                : DefaultEffort(next);
+            var failure = next == null ? "未找到可用的文本模型，请刷新重试。" : "";
+            SetModelState(failure, failure.Length > 0, false, true);
+        }
+        catch (Exception ex)
+        {
+            if (request != modelLoad || ct.IsCancellationRequested) return;
+            models = [];
+            selectedModel = null;
+            selectedEffort = "none";
+            SetModelState(ex is ServiceError ? ex.Message : "无法读取模型列表，请刷新重试。", true, false,
+                status?.Configured == true);
+        }
+        finally
+        {
+            if (request == modelLoad && !ct.IsCancellationRequested) RefreshInput();
+        }
+    }
+
+    private void SetModelState(string notice, bool isError, bool busy, bool canRefresh)
+    {
+        modelNotice = notice;
+        modelNoticeIsError = isError;
+        modelBusy = busy;
+        modelCanRefresh = canRefresh;
+        RenderModelMenu();
+    }
+
+    private void RenderModelMenu() =>
+        ModelSelector.SetState(models, selectedModel, selectedEffort, modelNotice, modelNoticeIsError, modelBusy, modelCanRefresh);
+
+    private void PickModel(ModelInfo model)
+    {
+        if (selectedModel == null || selectedModel.Id != model.Id)
+            selectedEffort = DefaultEffort(model);
+        else if (selectedEffort != "none" && !model.Levels.Contains(selectedEffort))
+            selectedEffort = DefaultEffort(model);
+        selectedModel = model;
+        RenderModelMenu();
         RefreshInput();
     }
+
+    private void PickEffort(string effort)
+    {
+        if (selectedModel == null) return;
+        selectedEffort = effort == "none" || selectedModel.Levels.Contains(effort) ? effort : DefaultEffort(selectedModel);
+        RenderModelMenu();
+        RefreshInput();
+    }
+
+    private void ResetModelSelection()
+    {
+        var first = models.FirstOrDefault();
+        if (first == null) return;
+        selectedModel = first;
+        selectedEffort = DefaultEffort(first);
+        RenderModelMenu();
+        RefreshInput();
+    }
+
+    private static string DefaultEffort(ModelInfo model) =>
+        model.DefaultLevel is { Length: > 0 } level && model.Levels.Contains(level) ? level : "none";
 
     private async void OpenSettings(object sender, RoutedEventArgs e)
     {
         if (status == null)
         {
             if (!await EnsureStartedAsync() || status == null) return;
-            ShowStatus();
+            _ = ShowStatusAsync();
         }
         var dialog = new KeyWindow(service, status, lifetime.Token) { Owner = this };
-        if (dialog.ShowDialog() == true) { status = dialog.Current; ShowStatus(); }
+        if (dialog.ShowDialog() == true) { status = dialog.Current; await ShowStatusAsync(); }
     }
 
     private void ModeChanged(object sender, RoutedEventArgs e)
@@ -242,7 +361,8 @@ public partial class MainWindow : Window
     {
         Hint.Visibility = Prompt.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
         LengthLabel.Text = $"{Prompt.Text.Length} / 8000        按下 Ctrl + Enter 进行提交";
-        Run.IsEnabled = status != null && !string.IsNullOrWhiteSpace(Prompt.Text) && Prompt.Text.Length <= 8000;
+        Run.IsEnabled = status?.Configured == true && selectedModel != null &&
+            !string.IsNullOrWhiteSpace(Prompt.Text) && Prompt.Text.Length <= 8000;
     }
     private void Shortcut(object sender, KeyEventArgs e)
     {
@@ -253,8 +373,8 @@ public partial class MainWindow : Window
 
     private async void Submit(object sender, RoutedEventArgs e)
     {
-        if (status?.Configured != true) OpenSettings(sender, e);
-        if (status?.Configured != true || !Run.IsEnabled) return;
+        if (status?.Configured != true || !Run.IsEnabled || selectedModel is not { } model) return;
+        var effort = selectedEffort;
         if (entries.Count(x => x.Active) >= 15) { MessageBox.Show(this, "队列已满，请稍后再提交。"); return; }
         var entry = new Entry(mode, Prompt.Text.Trim());
         entries.Insert(0, entry);
@@ -265,7 +385,7 @@ public partial class MainWindow : Window
         var ct = lifetime.Token;
         try
         {
-            Update(entry, await service.Submit(mode.Code, entry.Prompt, ct));
+            Update(entry, await service.Submit(entry.Mode.Code, entry.Prompt, model.Id, effort, ct));
             var failures = 0;
             while (entry.Active)
             {
