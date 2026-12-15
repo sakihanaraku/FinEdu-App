@@ -215,7 +215,7 @@ Set-Location 'C:\Users\akanexxxx\Documents\Project\FinEdu-App-main'
 
 **快照（2026-12-15）**
 - 远端：`origin` = `https://github.com/sakihanaraku/FinEdu-App`，默认分支 `main`（推拉凭据不要写进仓库或文档）；本地 `main` 跟踪 `origin/main`。
-- HEAD：`git log --oneline -6` 查看。当前最新提交为 `feat: animate mode switch and fix caption button accessibility binding`（模式切换动画 + 标题栏无障碍绑定修复 + 提示文案 + slnx + 预览图）；此前依次为 `56e8146`（移除模型名胶囊）、`5818173`（FinEdu 品牌 + 元数据 + 胶囊）、`bfd17bd`（v0.1.1 修复）；远端原始历史为 `ba4769a` 等 4 个提交（本地旧基线 `ceda13f` 在变基时丢弃，内容差异仅 `.gitattributes`，已单独补回）。
+- 历史：`git log --oneline -8` 查看。本次交接相关提交：`feat: animate mode switch and fix caption button accessibility binding`（模式切换动画 + 标题栏无障碍绑定修复 + 提示文案 + slnx + 预览图）、`docs: add multi-AI handover guide and collaboration boundaries`、`refactor: remove model-name badge from the header`、`feat: rebrand to FinEdu with app-meta.json metadata and version codename pill (v0.2.0)`、`fix: harden startup, backend recovery, and UI edge cases for v0.1.1`；更早为远端原始历史 `ba4769a` 等 4 个提交（本地旧基线 `ceda13f` 在变基时丢弃，内容差异仅 `.gitattributes`，已单独补回）。
 - `app-meta.json` 规范值（90 字节，UTF-8 无 BOM，compact + 末尾 LF；SHA-256 `49A4C7872AF49984ABC6A240A4312A09FB76D68064443B8F10361C447526893E`，版本号变更后 hash 会变，以文件内容为准）：
   ```json
   {"name":"FinEdu","version":"0.2.0","codename":"alpha","description":"AI 教育工作台"}
