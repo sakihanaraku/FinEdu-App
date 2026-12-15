@@ -112,7 +112,7 @@ echo         target net8.0-windows, or place dotnet.exe under .tools\sdk\, then 
 goto fail
 
 :fail
-echo FinEduApp setup failed. Read the messages above and README.md.
+echo FinEdu setup failed. Read the messages above and README.md.
 popd
 pause
 exit /b 1

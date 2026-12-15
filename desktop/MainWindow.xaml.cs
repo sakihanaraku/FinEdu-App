@@ -43,6 +43,7 @@ public partial class MainWindow : Window
     private readonly Backend service = new();
     private readonly CancellationTokenSource lifetime = new();
     private readonly ObservableCollection<Entry> entries = [];
+    private readonly AppMeta meta = AppMeta.Load();
     private Status? status;
     private Mode mode = Options[0];
     private Entry? Selected => History.SelectedItem as Entry;
@@ -50,11 +51,37 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        ApplyMeta();
         FitToWorkArea();
         History.ItemsSource = entries;
         service.Exited += OnBackendExited;
         ((RadioButton)Modes.Children[0]).IsChecked = true;
         RefreshInput();
+    }
+
+    private void ApplyMeta()
+    {
+        if (meta.Name.Length > 0) BrandName.Text = meta.Name;
+        var title = BrandName.Text;
+        if (meta.Version.Length > 0) title += $" v{meta.Version}";
+        if (meta.Description.Length > 0) title += $" · {meta.Description}";
+        Title = title;
+        if (meta.Codename.Length == 0) return;
+        // alpha (amber) and beta (mint) are the recognized release stages; anything else is neutral.
+        var (background, border, foreground) = meta.Codename switch
+        {
+            "alpha" => ("#453523", "#8A6430", "#F5C87A"),
+            "beta" => ("#1E4543", "#3F7E75", "#96E6CC"),
+            _ => ("#244247", "#3F6066", "#C7DBDC")
+        };
+        VersionPill.Background = new SolidColorBrush((Color)ColorConverter.ConvertFromString(background));
+        VersionPill.BorderBrush = new SolidColorBrush((Color)ColorConverter.ConvertFromString(border));
+        VersionPillText.Foreground = new SolidColorBrush((Color)ColorConverter.ConvertFromString(foreground));
+        VersionPillText.Text = meta.Codename.ToUpperInvariant();
+        VersionPill.ToolTip = meta.Version.Length > 0
+            ? $"{BrandName.Text} v{meta.Version} · {meta.Codename} 版本"
+            : $"{BrandName.Text} · {meta.Codename} 版本";
+        VersionPill.Visibility = Visibility.Visible;
     }
 
     private void FitToWorkArea()

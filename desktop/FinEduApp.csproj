@@ -6,5 +6,12 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <Version>0.2.0</Version>
+    <AssemblyTitle>FinEdu</AssemblyTitle>
+    <Product>FinEdu</Product>
+    <Description>FinEdu · AI 教育工作台</Description>
   </PropertyGroup>
+  <ItemGroup>
+    <Content Include="..\app-meta.json" Link="app-meta.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
 </Project>

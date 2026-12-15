@@ -1,8 +1,10 @@
-# FinEduApp · AI 教育工作台
+# FinEdu · AI 教育工作台
 
 Windows 桌面应用，WPF / .NET 8 + Python 3.11 以上版本的 FastAPI。本版提供知识答疑、备课设计、练习生成、作业点评四种**独立的单次任务**，不会把上一个任务的内容自动发给下一个任务。
 
-![FinEduApp 界面预览](FinEduApp-preview.png)
+![FinEdu 界面预览](FinEdu-preview.png)
+
+> 品牌名已改为 **FinEdu**。为兼容已有启动脚本、快捷方式和本地保存的密钥，可执行文件与命名空间仍为 `FinEduApp`，数据目录仍为 `%LOCALAPPDATA%\FinEduApp`。
 
 ## 运行
 
@@ -22,6 +24,24 @@ dotnet build desktop\FinEduApp.csproj -c Release
 ```
 
 `Start.cmd` 会自动优先使用 `.tools\sdk\dotnet.exe`；手工构建时也可将 `dotnet` 换为 `.\.tools\sdk\dotnet.exe`。测试使用虚构密钥和模拟 HTTP 接口，不调用付费 API。请不要以多个 Uvicorn worker 启动后端，调度器与会话状态属于单个子进程。
+
+## 程序元数据
+
+根目录的 `app-meta.json` 是程序元数据的唯一来源，前端在启动时读取，修改后重启应用即可生效（无需重新编译）：
+
+```json
+{
+  "name": "FinEdu",
+  "version": "0.2.0",
+  "codename": "alpha",
+  "description": "AI 教育工作台"
+}
+```
+
+- `name`、`description` 显示在侧栏品牌区与窗口标题；`version` 显示在窗口标题与版本胶囊的悬停提示中；`codename` 显示为侧栏品牌名右侧的胶囊形标签。
+- 版本代号推荐 `alpha`（琥珀色）或 `beta`（薄荷绿）；其他 1–12 位字母、数字或连字符的代号会以中性色显示；留空、过长或含非法字符时不显示胶囊。`version` 建议使用 `主版本.次版本.修订号`（如 `0.2.0`）。`tests/test_metadata.py` 会校验当前元数据文件：名称与描述非空、版本号格式、代号属于受支持的 `alpha` / `beta`。
+- 从仓库内运行（包括 `desktop\bin\Release\net8.0-windows\FinEduApp.exe`）时优先读取仓库根目录的 `app-meta.json`；独立分发时使用可执行文件旁的构建副本。缺失或内容损坏时回退到默认值（FinEdu、无版本胶囊），应用仍可正常启动。
+- 程序集版本、标题与产品名在 `desktop\FinEduApp.csproj` 与 `desktop\app.manifest` 中单独维护（当前为 0.2.0），升级发行版本时请与 `app-meta.json` 保持一致。
 
 ## 密钥与数据边界
 
