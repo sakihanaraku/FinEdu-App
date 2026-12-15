@@ -1,0 +1,9 @@
+.tools/
+.venv/
+**/bin/
+**/obj/
+__pycache__/
+.vs/
+.env*
+*.dpapi
+*.user

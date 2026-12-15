@@ -1,0 +1,195 @@
+using System.Collections.ObjectModel;
+using System.ComponentModel;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+
+namespace FinEduApp;
+
+internal record Mode(string Code, string Name, string Question, string Example);
+
+internal sealed class Entry(Mode mode, string prompt) : INotifyPropertyChanged
+{
+    public Mode Mode { get; } = mode;
+    public string Prompt { get; } = prompt;
+    public string Title => Prompt.ReplaceLineEndings(" ");
+    public string Caption { get; } = $"{mode.Name} · {DateTime.Now:HH:mm}";
+    public JobInfo Info { get; private set; } = new("", "sending", "", "");
+    public bool Active => Info.State is "sending" or "queued" or "running";
+    public string Label => Info.State switch
+    {
+        "sending" => "提交中", "queued" => "排队中", "running" => "生成中",
+        "completed" => "已完成", "cancelled" => "已取消", _ => "失败"
+    };
+    public event PropertyChangedEventHandler? PropertyChanged;
+    public void Update(JobInfo info)
+    {
+        if (!Active) return; // An older poll must not undo a cancellation.
+        Info = info;
+        PropertyChanged?.Invoke(this, new(nameof(Label)));
+    }
+}
+
+public partial class MainWindow : Window
+{
+    private static readonly Mode[] Options = [
+        new("tutor", "知识答疑", "你想弄懂什么？", "请用初中生能理解的例子，解释单利与复利的区别，并用 1000 元、年利率 3% 演示三年后的结果。"),
+        new("lesson", "备课设计", "这节课要教什么？", "为高一学生设计一节 45 分钟的概率入门课，以抽签游戏导入，包含分组活动和随堂评价。"),
+        new("quiz", "练习生成", "想练习哪些知识点？", "为初二学生设计 5 道一次函数练习题，难度递增，包含一道生活应用题，答案与题目分开。"),
+        new("review", "作业点评", "贴入原题和学生的作答", "原题：解方程 2(x - 3) = 8。学生作答：2x - 3 = 8，所以 x = 5.5。请指出出错步骤，并提供一道巩固练习。")
+    ];
+    private readonly Backend service = new();
+    private readonly CancellationTokenSource lifetime = new();
+    private readonly ObservableCollection<Entry> entries = [];
+    private Status? status;
+    private Mode mode = Options[0];
+    private Entry? Selected => History.SelectedItem as Entry;
+
+    public MainWindow()
+    {
+        InitializeComponent();
+        History.ItemsSource = entries;
+        ((RadioButton)Modes.Children[0]).IsChecked = true;
+        RefreshInput();
+    }
+
+    private async void OnLoaded(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            status = await service.StartAsync(lifetime.Token);
+            ShowStatus();
+            Prompt.Focus();
+        }
+        catch (Exception ex) when (!lifetime.IsCancellationRequested)
+        {
+            KeyState.Text = ex is ServiceError ? ex.Message : "本地服务启动失败，请检查依赖后重启。";
+            EmptyText.Text = "本地服务不可用";
+        }
+        catch (Exception) when (lifetime.IsCancellationRequested) { }
+    }
+
+    private void ShowStatus()
+    {
+        if (status == null) return;
+        Settings.IsEnabled = true;
+        Model.Text = status.Model;
+        KeyState.Text = status.LoadError ? "读取失败，请重新设置" : !status.Configured ? "尚未配置密钥" :
+            status.Remembered ? "已配置 · 当前用户加密保存" : "已配置 · 仅本次使用";
+        RefreshInput();
+    }
+
+    private void OpenSettings(object sender, RoutedEventArgs e)
+    {
+        if (status == null) return;
+        var dialog = new KeyWindow(service, status, lifetime.Token) { Owner = this };
+        if (dialog.ShowDialog() == true) { status = dialog.Current; ShowStatus(); }
+    }
+
+    private void ModeChanged(object sender, RoutedEventArgs e)
+    {
+        mode = Options[Modes.Children.IndexOf((RadioButton)sender)];
+        Question.Text = mode.Question;
+        Hint.Text = "例如：" + mode.Example;
+    }
+
+    private void NewTask(object sender, RoutedEventArgs e)
+    {
+        History.SelectedItem = null;
+        ClearInput(sender, e);
+    }
+    private void ClearInput(object sender, RoutedEventArgs e) { Prompt.Clear(); Prompt.Focus(); }
+    private void UseExample(object sender, RoutedEventArgs e) { Prompt.Text = mode.Example; Prompt.Focus(); Prompt.CaretIndex = Prompt.Text.Length; }
+    private void PromptChanged(object sender, TextChangedEventArgs e) => RefreshInput();
+    private void RefreshInput()
+    {
+        Hint.Visibility = Prompt.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+        LengthLabel.Text = $"{Prompt.Text.Length} / 8000     ·     Ctrl + Enter 提交";
+        Run.IsEnabled = status != null && !string.IsNullOrWhiteSpace(Prompt.Text) && Prompt.Text.Length <= 8000;
+    }
+    private void Shortcut(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Enter || Keyboard.Modifiers != ModifierKeys.Control) return;
+        e.Handled = true;
+        if (Run.IsEnabled) Submit(sender, e);
+    }
+
+    private async void Submit(object sender, RoutedEventArgs e)
+    {
+        if (status?.Configured != true) OpenSettings(sender, e);
+        if (status?.Configured != true || !Run.IsEnabled) return;
+        if (entries.Count(x => x.Active) >= 15) { MessageBox.Show(this, "队列已满，请稍后再提交。"); return; }
+        var entry = new Entry(mode, Prompt.Text.Trim());
+        entries.Insert(0, entry);
+        if (entries.Count > 100) entries.Remove(entries.Last(x => !x.Active));
+        NoHistory.Visibility = Visibility.Collapsed;
+        History.SelectedItem = entry;
+        History.ScrollIntoView(entry);
+        var ct = lifetime.Token;
+        try
+        {
+            Update(entry, await service.Submit(mode.Code, entry.Prompt, ct));
+            while (entry.Active)
+            {
+                await Task.Delay(750, ct);
+                if (entry.Active) Update(entry, await service.Poll(entry.Info.Id, ct));
+            }
+        }
+        catch (Exception ex)
+        {
+            if (!ct.IsCancellationRequested)
+                Update(entry, new("", "failed", "", ex is ServiceError ? ex.Message : "无法获取本地任务状态，请检查服务。"));
+        }
+    }
+
+    private void Update(Entry entry, JobInfo info)
+    {
+        entry.Update(info);
+        Render();
+    }
+
+    private void SelectJob(object sender, SelectionChangedEventArgs e)
+    {
+        if (Selected is { } item)
+        {
+            ((RadioButton)Modes.Children[Array.IndexOf(Options, item.Mode)]).IsChecked = true;
+            Prompt.Text = item.Prompt;
+        }
+        Answer.ScrollToHome();
+        Render();
+    }
+
+    private void Render()
+    {
+        var item = Selected;
+        var count = entries.Count(x => x.Active);
+        Counter.Text = count == 0 ? "" : $"{count} 个进行中";
+        ResultStatus.Text = item?.Label ?? "";
+        Stop.Visibility = item?.Info.State is "queued" or "running" ? Visibility.Visible : Visibility.Collapsed;
+        Copy.IsEnabled = item?.Info.State == "completed";
+        var text = item == null ? "" : item.Info.State == "failed" ? item.Info.Error : item.Info.Answer;
+        if (Answer.Text != text) Answer.Text = text;
+        Empty.Visibility = text.Length > 0 ? Visibility.Collapsed : Visibility.Visible;
+        EmptyText.Text = item == null ? "输入问题，或从示例开始" : item.Active ? $"{item.Label}，可以继续新建任务" : "已取消，可编辑后重新提交";
+    }
+
+    private async void StopJob(object sender, RoutedEventArgs e)
+    {
+        if (Selected is not { Active: true } item) return;
+        try { Update(item, await service.Cancel(item.Info.Id, lifetime.Token)); }
+        catch (Exception) { if (!lifetime.IsCancellationRequested) MessageBox.Show(this, "未能确认取消，请重试。"); }
+    }
+
+    private void CopyAnswer(object sender, RoutedEventArgs e)
+    {
+        try { Clipboard.SetText(Answer.Text); ResultStatus.Text = "已复制"; }
+        catch (System.Runtime.InteropServices.COMException) { ResultStatus.Text = "剪贴板忙，请重试"; }
+    }
+
+    private void OnClosed(object? sender, EventArgs e)
+    {
+        lifetime.Cancel();
+        service.Dispose();
+        lifetime.Dispose();
+    }
+}
