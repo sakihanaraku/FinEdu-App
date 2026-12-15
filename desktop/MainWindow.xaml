@@ -54,17 +54,29 @@
                 </StackPanel>
                 <Button Content="＋   新建任务" Click="NewTask" Margin="0,28,0,26" Background="#96E6CC" BorderThickness="0" Padding="0,11" FontWeight="SemiBold"/>
                 <DockPanel Margin="3,0,3,12">
-                    <TextBlock Text="本次任务" Foreground="#BCD1D2" FontSize="13"/>
+                    <TextBlock Text="会话记录" Foreground="#BCD1D2" FontSize="13" ToolTip="右键会话可重命名、复制或删除"/>
                     <TextBlock x:Name="Counter" Foreground="#96E6CC" HorizontalAlignment="Right" FontSize="12"/>
                 </DockPanel>
             </StackPanel>
             <Grid Grid.Row="1" Margin="12,0">
-                <TextBlock x:Name="NoHistory" Text="还没有任务" Margin="12,9" Foreground="#9EB8BB" FontSize="13"/>
+                <TextBlock x:Name="NoHistory" Text="还没有会话" Margin="12,9" Foreground="#9EB8BB" FontSize="13"/>
                 <ListBox x:Name="History" Background="Transparent" BorderThickness="0" SelectionChanged="SelectJob"
-                         ScrollViewer.HorizontalScrollBarVisibility="Disabled" HorizontalContentAlignment="Stretch">
+                         ScrollViewer.HorizontalScrollBarVisibility="Disabled" HorizontalContentAlignment="Stretch"
+                         ContextMenuOpening="HistoryContextOpening"
+                         ToolTip="右键会话可重命名、复制或删除">
+                    <ListBox.ContextMenu>
+                        <ContextMenu>
+                            <MenuItem Header="重命名…" Click="MenuRename"/>
+                            <MenuItem Header="复制内容" Click="MenuCopy"/>
+                            <MenuItem Header="删除…" Click="MenuDelete"/>
+                            <Separator/>
+                            <MenuItem Header="清空全部历史…" Click="MenuClearAll"/>
+                        </ContextMenu>
+                    </ListBox.ContextMenu>
                     <ListBox.ItemContainerStyle>
                         <Style TargetType="ListBoxItem">
                             <Setter Property="Cursor" Value="Hand"/>
+                            <EventSetter Event="PreviewMouseRightButtonDown" Handler="HistoryItemRightClick"/>
                             <Setter Property="Template"><Setter.Value>
                                 <ControlTemplate TargetType="ListBoxItem">
                                     <Border x:Name="Row" Padding="12,10" CornerRadius="9" Background="Transparent" Margin="0,2">
@@ -143,7 +155,7 @@
                 <Grid>
                     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/></Grid.RowDefinitions>
                     <DockPanel Margin="0,0,0,12">
-                        <TextBlock Text="生成结果" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                        <TextBlock x:Name="ResultTitle" Text="生成结果" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center"/>
                         <TextBlock x:Name="ResultStatus" Margin="12,0" Foreground="{StaticResource Teal}" FontSize="13" VerticalAlignment="Center"/>
                         <StackPanel HorizontalAlignment="Right" Orientation="Horizontal">
                             <Button x:Name="Stop" Visibility="Collapsed" Click="StopJob" Content="取消任务" FontSize="13" Padding="12,5"/>
@@ -151,6 +163,39 @@
                         </StackPanel>
                     </DockPanel>
                     <TextBox Grid.Row="1" x:Name="Answer" IsReadOnly="True" BorderThickness="0" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" FontSize="15" Foreground="{StaticResource Ink}" TextBlock.LineHeight="26"/>
+                    <ScrollViewer Grid.Row="1" x:Name="ConversationScroll" Visibility="Collapsed" VerticalScrollBarVisibility="Auto"
+                                  HorizontalScrollBarVisibility="Disabled" Focusable="False">
+                        <ItemsControl x:Name="ConversationList" Focusable="False">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Border x:Name="Bubble" CornerRadius="12" Padding="12,8" Margin="0,0,0,8" MaxWidth="620"
+                                            HorizontalAlignment="Left" Background="White" BorderBrush="{StaticResource Line}" BorderThickness="1">
+                                        <TextBlock x:Name="Body" Text="{Binding Text}" TextWrapping="Wrap" Foreground="{StaticResource Ink}"
+                                                   FontSize="15" TextBlock.LineHeight="24"/>
+                                    </Border>
+                                    <DataTemplate.Triggers>
+                                        <DataTrigger Binding="{Binding Role}" Value="user">
+                                            <Setter TargetName="Bubble" Property="HorizontalAlignment" Value="Right"/>
+                                            <Setter TargetName="Bubble" Property="Background" Value="{StaticResource Teal}"/>
+                                            <Setter TargetName="Bubble" Property="BorderBrush" Value="{StaticResource Teal}"/>
+                                            <Setter TargetName="Body" Property="Foreground" Value="White"/>
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{Binding State}" Value="pending">
+                                            <Setter TargetName="Body" Property="Foreground" Value="{StaticResource Muted}"/>
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{Binding State}" Value="error">
+                                            <Setter TargetName="Bubble" Property="Background" Value="#FFF6F4"/>
+                                            <Setter TargetName="Bubble" Property="BorderBrush" Value="#E7B3AA"/>
+                                            <Setter TargetName="Body" Property="Foreground" Value="#A23B2A"/>
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{Binding Failed}" Value="True">
+                                            <Setter TargetName="Bubble" Property="Opacity" Value="0.55"/>
+                                        </DataTrigger>
+                                    </DataTemplate.Triggers>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </ScrollViewer>
                     <StackPanel Grid.Row="1" x:Name="Empty" VerticalAlignment="Center" HorizontalAlignment="Center">
                         <TextBlock Text="&#xE8F1;" Foreground="#468A82" FontFamily="Segoe MDL2 Assets" FontSize="32" HorizontalAlignment="Center"/>
                         <TextBlock x:Name="EmptyText" Text="输入问题，或从示例开始" Foreground="{StaticResource Muted}" Margin="0,12,0,0"/>

@@ -6,7 +6,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <Version>0.2.0</Version>
+    <Version>0.3.0</Version>
     <AssemblyTitle>FinEdu</AssemblyTitle>
     <Product>FinEdu</Product>
     <Description>FinEdu · AI 教育工作台</Description>

@@ -1,0 +1,24 @@
+<Window x:Class="FinEduApp.RenameWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="重命名会话" Width="420"
+        SizeToContent="Height" ResizeMode="NoResize" WindowStartupLocation="CenterOwner" ShowInTaskbar="False"
+        xmlns:local="clr-namespace:FinEduApp" FontFamily="Microsoft YaHei UI" FontSize="14" Foreground="{StaticResource Ink}" Background="White">
+    <WindowChrome.WindowChrome>
+        <WindowChrome CaptionHeight="40" ResizeBorderThickness="0" GlassFrameThickness="1" UseAeroCaptionButtons="False"/>
+    </WindowChrome.WindowChrome>
+    <DockPanel>
+        <DockPanel DockPanel.Dock="Top" Background="#F3F6F6" Height="40">
+            <local:CaptionButtons DockPanel.Dock="Right"/>
+            <TextBlock Text="{Binding Title, RelativeSource={RelativeSource AncestorType=Window}}" Margin="18,0" VerticalAlignment="Center" FontSize="13"/>
+        </DockPanel>
+        <StackPanel Margin="26,18,26,24">
+            <TextBlock Text="会话名称" FontSize="17" FontWeight="Bold"/>
+            <TextBlock Text="自定义名称会显示在左侧会话列表里，最多 80 个字符。" Foreground="{StaticResource Muted}" FontSize="13" Margin="0,6,0,12"/>
+            <TextBox x:Name="NameBox" MaxLength="80" Padding="10,9" AutomationProperties.Name="会话名称"/>
+            <TextBlock x:Name="Error" Foreground="#AB391F" Margin="0,10,0,0" TextWrapping="Wrap"/>
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,14,0,0">
+                <Button Content="取消" IsCancel="True" Margin="0,0,10,0"/>
+                <Button Style="{StaticResource Primary}" Click="Save" Content="保存" IsDefault="True"/>
+            </StackPanel>
+        </StackPanel>
+    </DockPanel>
+</Window>

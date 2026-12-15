@@ -14,11 +14,17 @@ from .agent import AgentError, Generation, Model, Scheduler, list_models
 from .vault import Vault, dpapi, valid_key
 
 
+class HistoryMessage(BaseModel):
+    role: Literal['user', 'assistant']
+    content: str = Field(min_length=1, max_length=8000)
+
+
 class Submission(BaseModel):
     mode: Literal['tutor', 'lesson', 'quiz', 'review']
     prompt: str = Field(min_length=1, max_length=8000)
     model: str = Field(min_length=1, max_length=128)
     effort: str = Field(min_length=1, max_length=128)
+    history: list[HistoryMessage] = Field(default_factory=list, max_length=24)
 
     @field_validator('prompt')
     @classmethod
@@ -78,7 +84,7 @@ def create_app(token: str, vault: Vault, transport=None) -> FastAPI:
         if 'origin' in request.headers or not secrets.compare_digest(supplied, token.encode()):
             return JSONResponse({'detail': '拒绝访问。'}, status_code=403, headers=no_store)
         if request.method in ('PUT', 'POST'):
-            limit = 4096 if request.method == 'PUT' else 100_000
+            limit = 4096 if request.method == 'PUT' else 200_000
             size = request.headers.get('Content-Length', '')
             # h11 prefers Transfer-Encoding over Content-Length; reject chunked bodies so the
             # declared size cap cannot be bypassed while the body is buffered.
@@ -91,7 +97,7 @@ def create_app(token: str, vault: Vault, transport=None) -> FastAPI:
 
     @api.exception_handler(RequestValidationError)
     async def invalid(request: Request, exc: RequestValidationError):
-        return JSONResponse({'detail': '请检查任务类型、输入长度及所选模型参数。'}, status_code=422)
+        return JSONResponse({'detail': '请检查任务类型、输入长度、对话历史及所选模型参数。'}, status_code=422)
 
     @api.get('/status')
     async def status():
@@ -159,10 +165,14 @@ def create_app(token: str, vault: Vault, transport=None) -> FastAPI:
                 raise HTTPException(409, '所选模型不可用，请刷新模型列表。')
             if data.effort != 'none' and data.effort not in model.levels:
                 raise HTTPException(422, '所选模型不支持该思考等级。')
+            total_chars = len(data.prompt) + sum(len(m.content) for m in data.history)
+            if total_chars > 28_000:
+                raise HTTPException(422, '对话上下文过长，请新建对话。')
             try:
                 return scheduler.submit(
                     key, data.mode, data.prompt,
-                    Generation(model.id, data.effort, model.limit)).view()
+                    Generation(model.id, data.effort, model.limit),
+                    history=[{'role': m.role, 'content': m.content} for m in data.history]).view()
             except asyncio.QueueFull:
                 raise HTTPException(429, '任务队列已满，请等待或取消其他任务。') from None
 

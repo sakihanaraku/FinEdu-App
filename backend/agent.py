@@ -1,5 +1,6 @@
 import asyncio
 import re
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from time import monotonic
 from uuid import uuid4
@@ -12,6 +13,8 @@ ROLES = {
     'quiz': '你是命题老师。按指定学段和难度出题，先给全部题目，随后单独列出参考答案、解析和对应知识点。',
     'review': '你是学习反馈教练。根据所给原题和作答逐步检查，指出正确之处和首个错误，给出改进提示；缺少信息时先询问。',
 }
+SYSTEM_SUFFIX = '优先用中文纯文本和有序小标题作答，不用 Markdown 表格。对不确定的信息明确说明。'
+MULTI_TURN_NOTE = '这是多轮对话：请结合上文回答当前问题，不要重复已经讲过的内容。'
 
 
 class AgentError(Exception):
@@ -88,12 +91,17 @@ async def list_models(client: httpx.AsyncClient, key: bytes) -> dict[str, Model]
     return models
 
 
-async def generate(client: httpx.AsyncClient, key: bytes, mode: str, prompt: str, options: Generation) -> str:
+async def generate(client: httpx.AsyncClient, key: bytes, mode: str, prompt: str, options: Generation,
+                   history: Sequence[Mapping[str, str]] = ()) -> str:
     thinking = options.effort != 'none'
+    system = ROLES[mode] + SYSTEM_SUFFIX
+    if mode == 'tutor':
+        system += MULTI_TURN_NOTE
+    messages = [{'role': 'system', 'content': system}]
+    messages.extend({'role': item['role'], 'content': item['content']} for item in history)
+    messages.append({'role': 'user', 'content': prompt})
     body = {'model': options.model, 'thinking': {'type': 'enabled' if thinking else 'disabled'},
-            'messages': [{'role': 'system', 'content': ROLES[mode] +
-                          '优先用中文纯文本和有序小标题作答，不用 Markdown 表格。对不确定的信息明确说明。'},
-                         {'role': 'user', 'content': prompt}]}
+            'messages': messages}
     if options.max_tokens is not None:
         body['max_tokens'] = options.max_tokens
     if thinking:
@@ -142,21 +150,23 @@ class Scheduler:
             if i < len(done) - 100 or monotonic() - j.finished > 1800:
                 self.jobs.pop(j.id)
 
-    def submit(self, key: bytes, mode: str, prompt: str, options: Generation) -> Job:
+    def submit(self, key: bytes, mode: str, prompt: str, options: Generation,
+               history: Sequence[Mapping[str, str]] = ()) -> Job:
         self.prune()
         if sum(j.finished is None for j in self.jobs.values()) >= self.capacity:
             raise asyncio.QueueFull
         job = Job()
         self.jobs[job.id] = job
-        job.task = asyncio.create_task(self._run(job, key, mode, prompt, options))
+        job.task = asyncio.create_task(self._run(job, key, mode, prompt, options, history))
         return job
 
-    async def _run(self, job: Job, key: bytes, mode: str, prompt: str, options: Generation):
+    async def _run(self, job: Job, key: bytes, mode: str, prompt: str, options: Generation,
+                   history: Sequence[Mapping[str, str]] = ()):
         try:
             async with self.slots:
                 job.state = 'running'
                 async with asyncio.timeout(self.timeout):
-                    answer = await generate(self.client, key, mode, prompt, options)
+                    answer = await generate(self.client, key, mode, prompt, options, history)
                 job.answer, job.state = answer, 'completed'
         except asyncio.CancelledError:
             job.state = 'cancelled'

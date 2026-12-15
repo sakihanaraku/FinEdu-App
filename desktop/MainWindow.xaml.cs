@@ -1,40 +1,84 @@
 using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Threading;
 
 namespace FinEduApp;
 
 internal record Mode(string Code, string Name, string Question, string Example);
 
+internal sealed class ChatMessage(string role, string text, string state = "normal") : INotifyPropertyChanged
+{
+    private string content = text;
+    private string status = state;
+    private bool failed;
+
+    public string Role { get; } = role;
+    public string Text { get => content; set { if (content == value) return; content = value; Changed(nameof(Text)); } }
+    public string State { get => status; set { if (status == value) return; status = value; Changed(nameof(State)); } }
+    /// <summary>A question whose turn failed or was cancelled; excluded from later history.</summary>
+    public bool Failed { get => failed; set { if (failed == value) return; failed = value; Changed(nameof(Failed)); } }
+    public event PropertyChangedEventHandler? PropertyChanged;
+    private void Changed(string name) => PropertyChanged?.Invoke(this, new(name));
+}
+
 internal sealed class Entry(Mode mode, string prompt) : INotifyPropertyChanged
 {
+    private JobInfo info = new("", "sending", "", "");
+    private string? customTitle;
+
     public Mode Mode { get; } = mode;
+    public bool IsConversation => Mode.Code == "tutor";
     public string Prompt { get; } = prompt;
-    public string Title => Prompt.ReplaceLineEndings(" ");
+    public ObservableCollection<ChatMessage> Messages { get; } = [];
+    public ChatMessage? Pending { get; set; }
+    public ChatMessage? PendingUser { get; set; }
+    public bool Dropped { get; set; }
+    public string Title => !string.IsNullOrWhiteSpace(customTitle) ? customTitle! : Prompt.ReplaceLineEndings(" ");
     public string Caption { get; } = $"{mode.Name} · {DateTime.Now:HH:mm}";
-    public JobInfo Info { get; private set; } = new("", "sending", "", "");
-    public bool Active => Info.State is "sending" or "queued" or "running";
-    public string Label => Info.State switch
+    public JobInfo Info => info;
+    public bool Active => info.State is "sending" or "queued" or "running";
+    public string Label => info.State switch
     {
         "sending" => "提交中", "queued" => "排队中", "running" => "生成中",
         "completed" => "已完成", "cancelled" => "已取消", _ => "失败"
     };
     public event PropertyChangedEventHandler? PropertyChanged;
-    public void Update(JobInfo info)
+    public void Update(JobInfo value)
     {
         if (!Active) return; // An older poll must not undo a cancellation.
-        Info = info;
+        info = value;
         PropertyChanged?.Invoke(this, new(nameof(Label)));
+    }
+    /// <summary>Starts a new turn in an existing tutor conversation (the entry was completed).</summary>
+    public void BeginTurn()
+    {
+        info = new("", "sending", "", "");
+        PropertyChanged?.Invoke(this, new(nameof(Label)));
+    }
+    public void Rename(string title)
+    {
+        customTitle = string.IsNullOrWhiteSpace(title) ? null : title.Trim();
+        PropertyChanged?.Invoke(this, new(nameof(Title)));
     }
 }
 
 public partial class MainWindow : Window
 {
+    private const int MaxEntries = 100;
+    private const int MaxActiveTasks = 15;
+    // Must stay within backend/api.py: history <= 24 items, each <= 8000 chars,
+    // prompt + history <= 28000 chars (POST /jobs body cap 200000 bytes).
+    private const int MaxHistoryMessages = 24;
+    private const int MaxHistoryMessageChars = 8000;
+    private const int MaxHistoryChars = 20000;
+
     private static readonly Mode[] Options = [
         new("tutor", "知识答疑", "你想弄懂什么？", "请用初中生能理解的例子，解释单利与复利的区别，并用 1000 元、年利率 3% 演示三年后的结果。"),
         new("lesson", "备课设计", "这节课要教什么？", "为高一学生设计一节 45 分钟的概率入门课，以抽签游戏导入，包含分组活动和随堂评价。"),
@@ -58,6 +102,10 @@ public partial class MainWindow : Window
     private Mode mode = Options[0];
     private Entry? Selected => History.SelectedItem as Entry;
 
+    /// <summary>True when the composer is asking a follow-up inside the selected tutor conversation.</summary>
+    private bool Following => mode.Code == "tutor" && Selected is { IsConversation: true };
+    private bool FollowingActive => mode.Code == "tutor" && Selected is { IsConversation: true, Active: true };
+
     public MainWindow()
     {
         InitializeComponent();
@@ -71,6 +119,8 @@ public partial class MainWindow : Window
         ModelSelector.RefreshRequested += ReloadModelsAsync;
         Question.RenderTransform = Hint.RenderTransform = modeTextOffset;
         ((RadioButton)Modes.Children[0]).IsChecked = true;
+        UpdateComposer();
+        Render();
         RenderModelMenu();
         RefreshInput();
     }
@@ -181,7 +231,7 @@ public partial class MainWindow : Window
             Settings.IsEnabled = true;
             KeyState.Text = "本地服务已断开，点击「密钥设置」重试或重启应用。";
             foreach (var entry in entries.Where(x => x.Active).ToList())
-                Update(entry, new("", "failed", "", "本地服务已断开，请重启应用。"));
+                ApplyUpdate(entry, new("", "failed", "", "本地服务已断开，请重启应用。"));
             RefreshInput();
         });
     }
@@ -316,8 +366,13 @@ public partial class MainWindow : Window
         var previous = Array.IndexOf(Options, mode);
         var index = Modes.Children.IndexOf((RadioButton)sender);
         mode = Options[index];
-        Question.Text = mode.Question;
-        Hint.Text = "例如：" + mode.Example;
+        // Picking another mode starts a task of that mode: do not keep an entry of the old mode
+        // selected (its result would otherwise stay on screen while the composer targets the new mode).
+        if (previous != index && Selected is { } selected && Array.IndexOf(Options, selected.Mode) != index)
+            History.SelectedItem = null;
+        UpdateComposer();
+        Render();
+        RefreshInput();
         if (!IsLoaded || previous == index) return;
 
         var animate = SystemParameters.ClientAreaAnimation;
@@ -352,18 +407,30 @@ public partial class MainWindow : Window
     private void NewTask(object sender, RoutedEventArgs e)
     {
         History.SelectedItem = null;
+        UpdateComposer();
+        Render();
         ClearInput(sender, e);
     }
     private void ClearInput(object sender, RoutedEventArgs e) { Prompt.Clear(); Prompt.Focus(); }
     private void UseExample(object sender, RoutedEventArgs e) { Prompt.Text = mode.Example; Prompt.Focus(); Prompt.CaretIndex = Prompt.Text.Length; }
     private void PromptChanged(object sender, TextChangedEventArgs e) => RefreshInput();
+
+    private void UpdateComposer()
+    {
+        Question.Text = Following ? "你想继续追问什么？" : mode.Question;
+        Hint.Text = Following ? "输入追问内容，按 Ctrl + Enter 发送；或点「新建任务」开始新对话" : "例如：" + mode.Example;
+        Example.Visibility = Following ? Visibility.Collapsed : Visibility.Visible;
+        Run.Content = Following ? "发送追问   ↗" : "提交任务   ↗";
+    }
+
     private void RefreshInput()
     {
         Hint.Visibility = Prompt.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
-        LengthLabel.Text = $"{Prompt.Text.Length} / 8000        按下 Ctrl + Enter 进行提交";
+        LengthLabel.Text = $"{Prompt.Text.Length} / 8000        按下 Ctrl + Enter 进行{(Following ? "发送" : "提交")}";
         Run.IsEnabled = status?.Configured == true && selectedModel != null &&
-            !string.IsNullOrWhiteSpace(Prompt.Text) && Prompt.Text.Length <= 8000;
+            !string.IsNullOrWhiteSpace(Prompt.Text) && Prompt.Text.Length <= 8000 && !FollowingActive;
     }
+
     private void Shortcut(object sender, KeyEventArgs e)
     {
         if (e.Key != Key.Enter || Keyboard.Modifiers != ModifierKeys.Control) return;
@@ -374,26 +441,56 @@ public partial class MainWindow : Window
     private async void Submit(object sender, RoutedEventArgs e)
     {
         if (status?.Configured != true || !Run.IsEnabled || selectedModel is not { } model) return;
+        if (mode.Code == "tutor" && Selected is { IsConversation: true, Active: true }) return;
         var effort = selectedEffort;
-        if (entries.Count(x => x.Active) >= 15) { MessageBox.Show(this, "队列已满，请稍后再提交。"); return; }
-        var entry = new Entry(mode, Prompt.Text.Trim());
-        entries.Insert(0, entry);
-        if (entries.Count > 100) entries.Remove(entries.Last(x => !x.Active));
-        NoHistory.Visibility = Visibility.Collapsed;
-        History.SelectedItem = entry;
-        History.ScrollIntoView(entry);
+        var promptText = Prompt.Text.Trim();
+        var followUp = mode.Code == "tutor" && Selected is { IsConversation: true, Active: false };
+        if (entries.Count(x => x.Active) >= MaxActiveTasks) { MessageBox.Show(this, "队列已满，请稍后再提交。"); return; }
+
+        ChatTurn[] history = followUp ? BuildHistory(Selected!) : [];
+        Entry entry;
+        if (followUp)
+        {
+            entry = Selected!;
+        }
+        else
+        {
+            entry = new Entry(mode, promptText);
+            entries.Insert(0, entry);
+            if (entries.Count > MaxEntries) entries.Remove(entries.Last(x => !x.Active));
+            NoHistory.Visibility = Visibility.Collapsed;
+            History.SelectedItem = entry;
+            History.ScrollIntoView(entry);
+        }
+
+        if (entry.IsConversation)
+        {
+            if (followUp) entry.BeginTurn();
+            var userMessage = followUp || entry.Messages.Count == 0
+                ? new ChatMessage("user", promptText)
+                : entry.Messages[0];
+            if (!entry.Messages.Contains(userMessage)) entry.Messages.Add(userMessage);
+            var pending = new ChatMessage("assistant", "正在思考…", "pending");
+            entry.Messages.Add(pending);
+            entry.Pending = pending;
+            entry.PendingUser = userMessage;
+            Prompt.Clear();
+            Render();
+            ScrollConversationToEnd();
+        }
+
         var ct = lifetime.Token;
         try
         {
-            Update(entry, await service.Submit(entry.Mode.Code, entry.Prompt, model.Id, effort, ct));
+            ApplyUpdate(entry, await service.Submit(entry.Mode.Code, promptText, model.Id, effort, ct, history));
             var failures = 0;
-            while (entry.Active)
+            while (entry.Active && !entry.Dropped)
             {
                 await Task.Delay(750, ct);
-                if (!entry.Active) break;
+                if (!entry.Active || entry.Dropped) break;
                 try
                 {
-                    Update(entry, await service.Poll(entry.Info.Id, ct));
+                    ApplyUpdate(entry, await service.Poll(entry.Info.Id, ct));
                     failures = 0;
                 }
                 catch (Exception ex) when (!ct.IsCancellationRequested && entry.Active)
@@ -401,21 +498,54 @@ public partial class MainWindow : Window
                     if (++failures < 3) continue;
                     // Stop polling a job we can no longer observe; tell the backend to free its slot.
                     try { await service.Cancel(entry.Info.Id, ct); } catch { }
-                    Update(entry, new("", "failed", "", ex is ServiceError ? ex.Message : "无法获取本地任务状态，请检查服务。"));
+                    ApplyUpdate(entry, new("", "failed", "", ex is ServiceError ? ex.Message : "无法获取本地任务状态，请检查服务。"));
                     break;
                 }
+            }
+            if (entry.Dropped && entry.Active)
+            {
+                try { await service.Cancel(entry.Info.Id, ct); } catch { }
             }
         }
         catch (Exception ex)
         {
             if (!ct.IsCancellationRequested && entry.Active)
-                Update(entry, new("", "failed", "", ex is ServiceError ? ex.Message : "无法提交任务，请检查本地服务。"));
+                ApplyUpdate(entry, new("", "failed", "", ex is ServiceError ? ex.Message : "无法提交任务，请检查本地服务。"));
         }
     }
 
-    private void Update(Entry entry, JobInfo info)
+    /// <summary>
+    /// Applies a job snapshot to an entry. Tutor conversations finalize their pending bubble on a
+    /// terminal state (answer, error or cancellation); one-shot tasks keep the old single result.
+    /// </summary>
+    private void ApplyUpdate(Entry entry, JobInfo info)
     {
         entry.Update(info);
+        if (entry.Dropped) return;
+        if (entry.IsConversation && entry.Pending is { } pending && !entry.Active)
+        {
+            var state = entry.Info.State;
+            if (state == "completed")
+            {
+                pending.Text = entry.Info.Answer;
+                pending.State = "normal";
+            }
+            else if (state == "cancelled")
+            {
+                pending.Text = "已取消生成。";
+                pending.State = "error";
+                if (entry.PendingUser is { } cancelledUser) cancelledUser.Failed = true;
+            }
+            else
+            {
+                pending.Text = entry.Info.Error.Length > 0 ? entry.Info.Error : "生成失败，请重试。";
+                pending.State = "error";
+                if (entry.PendingUser is { } failedUser) failedUser.Failed = true;
+            }
+            entry.Pending = null;
+            entry.PendingUser = null;
+            if (ReferenceEquals(Selected, entry)) ScrollConversationToEnd();
+        }
         Render();
     }
 
@@ -424,10 +554,27 @@ public partial class MainWindow : Window
         if (Selected is { } item)
         {
             ((RadioButton)Modes.Children[Array.IndexOf(Options, item.Mode)]).IsChecked = true;
-            Prompt.Text = item.Prompt;
+            // Single-task entries load their prompt for editing; a conversation's composer is
+            // always a fresh follow-up, so clear any stale draft carried over from another entry.
+            if (!item.IsConversation) Prompt.Text = item.Prompt;
+            else if (Prompt.Text.Length > 0) Prompt.Clear();
         }
-        Answer.ScrollToHome();
+        if (Selected is { IsConversation: true })
+            ScrollConversationToEnd();
+        else
+            Answer.ScrollToHome();
+        UpdateComposer();
         Render();
+        RefreshInput();
+    }
+
+    private void ScrollConversationToEnd()
+    {
+        Dispatcher.BeginInvoke(new Action(() =>
+        {
+            ConversationScroll.UpdateLayout();
+            ConversationScroll.ScrollToEnd();
+        }), DispatcherPriority.Background);
     }
 
     private void Render()
@@ -435,26 +582,204 @@ public partial class MainWindow : Window
         var item = Selected;
         var count = entries.Count(x => x.Active);
         Counter.Text = count == 0 ? "" : $"{count} 个进行中";
+        var conversation = item is { IsConversation: true };
+        var tutorIdle = item == null && mode.Code == "tutor";
+        ResultTitle.Text = conversation || tutorIdle ? "对话" : "生成结果";
         ResultStatus.Text = item?.Label ?? "";
         Stop.Visibility = item?.Info.State is "queued" or "running" ? Visibility.Visible : Visibility.Collapsed;
+        Copy.Content = conversation ? "复制对话" : "复制结果";
+        ConversationScroll.Visibility = conversation ? Visibility.Visible : Visibility.Collapsed;
+        var source = conversation ? item!.Messages : null;
+        if (!ReferenceEquals(ConversationList.ItemsSource, source)) ConversationList.ItemsSource = source;
+        Answer.Visibility = conversation ? Visibility.Collapsed : Visibility.Visible;
+        if (conversation)
+        {
+            Copy.IsEnabled = item!.Messages.Any(x => x.Role == "assistant" && x.State == "normal" && x.Text.Length > 0);
+            Empty.Visibility = Visibility.Collapsed;
+            return;
+        }
         Copy.IsEnabled = item?.Info.State == "completed";
         var text = item == null ? "" : item.Info.State == "failed" ? item.Info.Error : item.Info.Answer;
         if (Answer.Text != text) Answer.Text = text;
         Empty.Visibility = text.Length > 0 ? Visibility.Collapsed : Visibility.Visible;
-        EmptyText.Text = item == null ? "输入问题，或从示例开始" : item.Active ? $"{item.Label}，可以继续新建任务" : "已取消，可编辑后重新提交";
+        EmptyText.Text = item == null
+            ? (mode.Code == "tutor" ? "输入问题，开始一段对话" : "输入问题，或从示例开始")
+            : item.Active ? $"{item.Label}，可以继续新建任务" : "已取消，可编辑后重新提交";
     }
 
     private async void StopJob(object sender, RoutedEventArgs e)
     {
         if (Selected is not { Active: true } item) return;
-        try { Update(item, await service.Cancel(item.Info.Id, lifetime.Token)); }
+        try { ApplyUpdate(item, await service.Cancel(item.Info.Id, lifetime.Token)); }
         catch (Exception) { if (!lifetime.IsCancellationRequested) MessageBox.Show(this, "未能确认取消，请重试。"); }
     }
 
     private void CopyAnswer(object sender, RoutedEventArgs e)
     {
-        try { Clipboard.SetText(Answer.Text); ResultStatus.Text = "已复制"; }
-        catch (System.Runtime.InteropServices.COMException) { ResultStatus.Text = "剪贴板忙，请重试"; }
+        var text = Selected is { IsConversation: true } entry ? BuildTranscript(entry) : Answer.Text;
+        if (text.Length == 0) return;
+        try { Clipboard.SetText(text); ResultStatus.Text = "已复制"; }
+        catch (COMException) { ResultStatus.Text = "剪贴板忙，请重试"; }
+    }
+
+    // =====================================================================
+    // Session management: right-click menu on history rows.
+    // =====================================================================
+
+    private Entry? menuEntry;
+
+    private void HistoryItemRightClick(object sender, MouseButtonEventArgs e)
+    {
+        if (sender is ListBoxItem { DataContext: Entry entry }) menuEntry = entry;
+    }
+
+    private void HistoryContextOpening(object sender, ContextMenuEventArgs e)
+    {
+        // Show the menu only when the right-click actually lands on a history row; a right-click
+        // on the empty list area must not act on whichever entry happens to be selected.
+        var container = ItemsControl.ContainerFromElement(History, e.OriginalSource as DependencyObject) as ListBoxItem;
+        if (container?.DataContext is Entry entry)
+        {
+            menuEntry = entry;
+            return;
+        }
+        if (e.CursorLeft < 0 && Selected is { } selected)
+        {
+            // Keyboard-invoked menu (Shift+F10 / Apps key) has no cursor position; target the selection.
+            menuEntry = selected;
+            return;
+        }
+        menuEntry = null;
+        e.Handled = true;
+    }
+
+    private static string Shorten(string text, int max) => text.Length <= max ? text : text[..max] + "…";
+
+    private void MenuRename(object sender, RoutedEventArgs e)
+    {
+        if ((menuEntry ?? Selected) is not { } entry) return;
+        menuEntry = null;
+        var dialog = new RenameWindow(Shorten(entry.Title, 80)) { Owner = this };
+        if (dialog.ShowDialog() != true) return;
+        entry.Rename(dialog.NewTitle);
+        Render();
+    }
+
+    private void MenuCopy(object sender, RoutedEventArgs e)
+    {
+        if ((menuEntry ?? Selected) is not { } entry) return;
+        menuEntry = null;
+        var text = entry.IsConversation ? BuildTranscript(entry) : BuildSingleTranscript(entry);
+        if (text.Length == 0) return;
+        try { Clipboard.SetText(text); ResultStatus.Text = "已复制"; }
+        catch (COMException) { ResultStatus.Text = "剪贴板忙，请重试"; }
+    }
+
+    private async void MenuDelete(object sender, RoutedEventArgs e)
+    {
+        if ((menuEntry ?? Selected) is not { } entry) return;
+        menuEntry = null;
+        var question = entry.Active
+            ? $"「{Shorten(entry.Title, 24)}」仍在进行中，删除将取消它。\n\n确定删除吗？"
+            : $"确定删除「{Shorten(entry.Title, 24)}」吗？";
+        if (MessageBox.Show(this, question, "确认删除", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
+        await DropEntryAsync(entry);
+    }
+
+    private async void MenuClearAll(object sender, RoutedEventArgs e)
+    {
+        menuEntry = null;
+        if (entries.Count == 0) return;
+        var question = entries.Any(x => x.Active)
+            ? "清空全部会话与任务记录？进行中的任务将被取消。"
+            : "清空全部会话与任务记录？";
+        if (MessageBox.Show(this, question, "确认清空", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
+        foreach (var entry in entries.ToList())
+        {
+            entry.Dropped = true;
+            if (entry.Active)
+            {
+                try { entry.Update(await service.Cancel(entry.Info.Id, lifetime.Token)); } catch { }
+            }
+        }
+        entries.Clear();
+        History.SelectedItem = null;
+        NoHistory.Visibility = Visibility.Visible;
+        UpdateComposer();
+        Render();
+    }
+
+    private async Task DropEntryAsync(Entry entry)
+    {
+        entry.Dropped = true;
+        if (entry.Active)
+        {
+            try { entry.Update(await service.Cancel(entry.Info.Id, lifetime.Token)); } catch { }
+        }
+        var index = entries.IndexOf(entry);
+        if (index < 0) return;
+        entries.RemoveAt(index);
+        NoHistory.Visibility = entries.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (ReferenceEquals(History.SelectedItem, entry) || History.SelectedItem == null)
+            History.SelectedItem = entries.Count == 0 ? null : entries[Math.Min(index, entries.Count - 1)];
+        UpdateComposer();
+        Render();
+    }
+
+    // =====================================================================
+    // Conversation helpers.
+    // =====================================================================
+
+    /// <summary>
+    /// Completed turns of a tutor conversation, oldest first, trimmed to the backend budget:
+    /// at most 24 messages, 8000 chars each and 20000 chars in total. Failed/cancelled questions,
+    /// error bubbles and the in-flight pending bubble are never sent back as history.
+    /// </summary>
+    private static ChatTurn[] BuildHistory(Entry entry)
+    {
+        var picked = new List<ChatTurn>();
+        var total = 0;
+        for (int i = entry.Messages.Count - 1; i >= 0; i--)
+        {
+            var message = entry.Messages[i];
+            if (message.State != "normal" || message.Failed || message.Text.Length == 0) continue;
+            if (message.Role is not ("user" or "assistant")) continue;
+            var text = message.Text;
+            if (text.Length > MaxHistoryMessageChars)
+            {
+                var cut = MaxHistoryMessageChars - 6;
+                if (char.IsHighSurrogate(text[cut - 1])) cut--; // never split a surrogate pair
+                text = text[..cut] + "…（已截断）";
+            }
+            if (picked.Count >= MaxHistoryMessages || total + text.Length > MaxHistoryChars) break;
+            picked.Add(new ChatTurn(message.Role, text));
+            total += text.Length;
+        }
+        picked.Reverse();
+        return picked.ToArray();
+    }
+
+    private static string BuildTranscript(Entry entry)
+    {
+        var builder = new StringBuilder();
+        foreach (var message in entry.Messages)
+        {
+            if (message.State != "normal" || message.Failed || message.Text.Length == 0) continue;
+            if (builder.Length > 0) builder.Append("\n\n");
+            builder.Append(message.Role == "user" ? "你：" : "AI：").Append(message.Text);
+        }
+        return builder.ToString();
+    }
+
+    private static string BuildSingleTranscript(Entry entry)
+    {
+        var answer = entry.Info.State switch
+        {
+            "completed" => entry.Info.Answer,
+            "failed" => entry.Info.Error,
+            _ => ""
+        };
+        return answer.Length == 0 ? "" : $"问题：{entry.Prompt}\n\n回答：{answer}";
     }
 
     private void OnClosed(object? sender, EventArgs e)

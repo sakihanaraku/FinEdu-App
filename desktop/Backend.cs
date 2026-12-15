@@ -6,12 +6,16 @@ using System.Runtime.InteropServices;
 using System.Security;
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace FinEduApp;
 
 internal record Status(bool Configured, bool Remembered, bool LoadError);
 internal record ModelInfo(string Id, string Name, string[] Levels, string? DefaultLevel, int? Limit, int? ContextWindow);
 internal record JobInfo(string Id, string State, string Answer, string Error);
+internal sealed record ChatTurn(
+    [property: JsonPropertyName("role")] string Role,
+    [property: JsonPropertyName("content")] string Content);
 internal class ServiceError(string message) : Exception(message) { }
 
 internal sealed class Backend : IDisposable
@@ -72,10 +76,17 @@ internal sealed class Backend : IDisposable
         }
     }
 
-    public Task<JobInfo> Submit(string mode, string prompt, string model, string effort, CancellationToken ct) =>
-        Send<JobInfo>(HttpMethod.Post, "jobs", new ByteArrayContent(JsonSerializer.SerializeToUtf8Bytes(
-            new { mode, prompt, model, effort }))
+    public Task<JobInfo> Submit(string mode, string prompt, string model, string effort, CancellationToken ct,
+        IReadOnlyList<ChatTurn>? history = null)
+    {
+        // `history` is the already-completed turns of a tutor conversation, oldest first; it is
+        // omitted entirely for one-shot tasks so their request body stays unchanged.
+        object payload = history is { Count: > 0 }
+            ? new { mode, prompt, model, effort, history }
+            : new { mode, prompt, model, effort };
+        return Send<JobInfo>(HttpMethod.Post, "jobs", new ByteArrayContent(JsonSerializer.SerializeToUtf8Bytes(payload))
         { Headers = { ContentType = new("application/json") } }, ct);
+    }
     public async Task<ModelInfo[]> Models(CancellationToken ct) =>
         (await Send<ModelList>(HttpMethod.Get, "models", null, ct)).Models;
     public Task<JobInfo> Poll(string id, CancellationToken ct) => Send<JobInfo>(HttpMethod.Get, $"jobs/{id}", null, ct);
