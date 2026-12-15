@@ -50,9 +50,21 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        FitToWorkArea();
         History.ItemsSource = entries;
+        service.Exited += OnBackendExited;
         ((RadioButton)Modes.Children[0]).IsChecked = true;
         RefreshInput();
+    }
+
+    private void FitToWorkArea()
+    {
+        // A 1160x790 default window must stay fully visible on small screens with high scaling.
+        var area = SystemParameters.WorkArea;
+        MinWidth = Math.Min(MinWidth, area.Width);
+        MinHeight = Math.Min(MinHeight, area.Height);
+        Width = Math.Min(Width, area.Width);
+        Height = Math.Min(Height, area.Height);
     }
 
     [DllImport("user32.dll")]
@@ -89,18 +101,45 @@ public partial class MainWindow : Window
 
     private async void OnLoaded(object sender, RoutedEventArgs e)
     {
+        if (await EnsureStartedAsync())
+        {
+            ShowStatus();
+            Prompt.Focus();
+        }
+    }
+
+    private async Task<bool> EnsureStartedAsync()
+    {
+        if (status != null) return true;
         try
         {
             status = await service.StartAsync(lifetime.Token);
-            ShowStatus();
-            Prompt.Focus();
+            return true;
         }
         catch (Exception ex) when (!lifetime.IsCancellationRequested)
         {
             KeyState.Text = ex is ServiceError ? ex.Message : "本地服务启动失败，请检查依赖后重启。";
-            EmptyText.Text = "本地服务不可用";
+            EmptyText.Text = "本地服务不可用，点击左下角「密钥设置」重试";
+            Settings.IsEnabled = true;
+            RefreshInput();
+            return false;
         }
-        catch (Exception) when (lifetime.IsCancellationRequested) { }
+        catch (Exception) when (lifetime.IsCancellationRequested) { return false; }
+    }
+
+    private void OnBackendExited()
+    {
+        if (lifetime.IsCancellationRequested || status == null) return;
+        Dispatcher.InvokeAsync(() =>
+        {
+            if (lifetime.IsCancellationRequested || status == null) return;
+            status = null;
+            Settings.IsEnabled = true;
+            KeyState.Text = "本地服务已断开，点击「密钥设置」重试或重启应用。";
+            foreach (var entry in entries.Where(x => x.Active).ToList())
+                Update(entry, new("", "failed", "", "本地服务已断开，请重启应用。"));
+            RefreshInput();
+        });
     }
 
     private void ShowStatus()
@@ -113,9 +152,13 @@ public partial class MainWindow : Window
         RefreshInput();
     }
 
-    private void OpenSettings(object sender, RoutedEventArgs e)
+    private async void OpenSettings(object sender, RoutedEventArgs e)
     {
-        if (status == null) return;
+        if (status == null)
+        {
+            if (!await EnsureStartedAsync() || status == null) return;
+            ShowStatus();
+        }
         var dialog = new KeyWindow(service, status, lifetime.Token) { Owner = this };
         if (dialog.ShowDialog() == true) { status = dialog.Current; ShowStatus(); }
     }
@@ -163,16 +206,30 @@ public partial class MainWindow : Window
         try
         {
             Update(entry, await service.Submit(mode.Code, entry.Prompt, ct));
+            var failures = 0;
             while (entry.Active)
             {
                 await Task.Delay(750, ct);
-                if (entry.Active) Update(entry, await service.Poll(entry.Info.Id, ct));
+                if (!entry.Active) break;
+                try
+                {
+                    Update(entry, await service.Poll(entry.Info.Id, ct));
+                    failures = 0;
+                }
+                catch (Exception ex) when (!ct.IsCancellationRequested && entry.Active)
+                {
+                    if (++failures < 3) continue;
+                    // Stop polling a job we can no longer observe; tell the backend to free its slot.
+                    try { await service.Cancel(entry.Info.Id, ct); } catch { }
+                    Update(entry, new("", "failed", "", ex is ServiceError ? ex.Message : "无法获取本地任务状态，请检查服务。"));
+                    break;
+                }
             }
         }
         catch (Exception ex)
         {
-            if (!ct.IsCancellationRequested)
-                Update(entry, new("", "failed", "", ex is ServiceError ? ex.Message : "无法获取本地任务状态，请检查服务。"));
+            if (!ct.IsCancellationRequested && entry.Active)
+                Update(entry, new("", "failed", "", ex is ServiceError ? ex.Message : "无法提交任务，请检查本地服务。"));
         }
     }
 

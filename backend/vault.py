@@ -5,6 +5,8 @@ import tempfile
 from ctypes import wintypes as win
 from pathlib import Path
 
+MAX_CREDENTIAL_BYTES = 16_384
+
 
 class Blob(ct.Structure):
     _fields_ = [('size', win.DWORD), ('data', ct.c_void_p)]
@@ -43,6 +45,8 @@ class Vault:
 
     def load(self) -> bytes | None:
         try:
+            if self.path.stat().st_size > MAX_CREDENTIAL_BYTES:
+                raise ValueError('Credential file too large')
             encrypted = self.path.read_bytes()
         except FileNotFoundError:
             return None

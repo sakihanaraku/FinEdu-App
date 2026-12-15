@@ -15,6 +15,7 @@ public partial class KeyWindow : Window
         this.service = service;
         this.lifetime = lifetime;
         Current = status;
+        Remember.IsChecked = status.Remembered;
         Delete.IsEnabled = status.Configured || status.LoadError;
         State.Text = status.LoadError ? "本地密钥无法解密，请重新输入或移除。" : status.Configured
             ? "已设置密钥，输入新密钥即可替换。" : "尚未设置。密钥仅交由本地后端管理。";

@@ -68,14 +68,18 @@ def create_app(token: str, vault: Vault, transport=None) -> FastAPI:
 
     @api.middleware('http')
     async def authorize(request: Request, call_next):
+        no_store = {'Cache-Control': 'no-store'}
         supplied = request.headers.get('X-FinEdu-Session', '').encode('latin1')
         if 'origin' in request.headers or not secrets.compare_digest(supplied, token.encode()):
-            return JSONResponse({'detail': '拒绝访问。'}, status_code=403)
+            return JSONResponse({'detail': '拒绝访问。'}, status_code=403, headers=no_store)
         if request.method in ('PUT', 'POST'):
             limit = 4096 if request.method == 'PUT' else 100_000
             size = request.headers.get('Content-Length', '')
-            if not size.isdecimal() or len(size) > 6 or int(size) > limit:
-                return JSONResponse({'detail': '请求大小无效。'}, status_code=413)
+            # h11 prefers Transfer-Encoding over Content-Length; reject chunked bodies so the
+            # declared size cap cannot be bypassed while the body is buffered.
+            if ('transfer-encoding' in request.headers or not size.isdecimal()
+                    or len(size) > 6 or int(size) > limit):
+                return JSONResponse({'detail': '请求大小无效。'}, status_code=413, headers=no_store)
         response = await call_next(request)
         response.headers['Cache-Control'] = 'no-store'
         return response

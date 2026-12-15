@@ -2,11 +2,14 @@
 
 Windows 桌面应用，WPF / .NET 8 + Python 3.11 以上版本的 FastAPI。本版提供知识答疑、备课设计、练习生成、作业点评四种**独立的单次任务**，不会把上一个任务的内容自动发给下一个任务。
 
+![FinEduApp 界面预览](FinEduApp-preview.png)
+
 ## 运行
 
-1. 在本工作区双击 `Start.cmd`。首次从纯源码搭建时，需要 Windows 10/11、Python 3.11+（建议 3.12，带 venv 与 pip）、.NET 8 SDK 和联网安装 Python 依赖的权限。已有编译产物时只需匹配的 .NET 8 Desktop Runtime 和本机有效的 Python 虚拟环境。不要单独移动 exe，也不要将虚拟环境直接复制到别的机器。
+1. 在本工作区双击 `Start.cmd`。首次从纯源码搭建时，需要 Windows 10/11、Python 3.11+（建议 3.12，带 venv 与 pip）、.NET 8 SDK 和联网安装 Python 依赖的权限。已有编译产物时只需匹配的 .NET 8 Desktop Runtime 和本机有效的 Python 虚拟环境；脚本会校验 Python 版本与依赖，并在 `.venv` 缺失或损坏时重建。未全局安装 .NET SDK 时，可把 SDK 解压到 `.tools\sdk\`（`Start.cmd` 会自动优先使用它）。不要单独移动 exe，也不要将虚拟环境直接复制到别的机器。
 2. 在左下角打开「密钥设置」，从 [DeepSeek 开放平台](https://platform.deepseek.com/) 获取自己的 Secret Key 后在密码框中输入，点击「应用密钥」。本地只检查格式；首次提交任务才会向 DeepSeek 发请求并验证账户。API 费用由该账户承担。
-3. 选择任务类型，点击「填入示例」或自行输入，按 Ctrl+Enter 提交。可同时创建多个任务；左侧切换、查看或取消，结果可复制。切换任务会载入对应的原始问题，请先保留未提交的修改。关闭应用会清空本次记录。
+3. 选择任务类型，点击「填入示例」或自行输入，按 Ctrl+Enter 提交。可同时创建多个任务；左侧切换、查看，结果区可取消当前任务或复制结果。切换任务会载入对应的原始问题，请先保留未提交的修改。关闭应用会清空本次记录。
+4. 若本地服务意外断开，进行中的任务会标记为失败并保留问题文本；点击左下角「密钥设置」即可重启本地服务并恢复界面后重试。仅本次使用的密钥需要重新输入；已勾选加密保存的密钥会自动恢复。
 
 源码修改后请手动重建（启动脚本仅在缺失程序时构建）：
 
@@ -18,14 +21,14 @@ dotnet build desktop\FinEduApp.csproj -c Release
 .\Start.cmd
 ```
 
-若本工作区未全局安装 SDK，可将构建命令中的 `dotnet` 换为 `.\.tools\sdk\dotnet.exe`。测试使用虚构密钥和模拟 HTTP 接口，不调用付费 API。请不要以多个 Uvicorn worker 启动后端，调度器与会话状态属于单个子进程。
+`Start.cmd` 会自动优先使用 `.tools\sdk\dotnet.exe`；手工构建时也可将 `dotnet` 换为 `.\.tools\sdk\dotnet.exe`。测试使用虚构密钥和模拟 HTTP 接口，不调用付费 API。请不要以多个 Uvicorn worker 启动后端，调度器与会话状态属于单个子进程。
 
 ## 密钥与数据边界
 
 - 前端使用 PasswordBox / SecurePassword，不读回现有密钥，不写入配置、历史或日志。设置时只在本机短暂转换输入字节，使用 Windows DPAPI（CurrentUser）封装后传给后台，并在 `finally` 清理临时缓冲区。后端只返回配置状态，不提供密钥读取接口。
 - 默认仅后端进程内存持有密钥；勾选记住后，后端使用 DPAPI 加密并原子写入 `%LOCALAPPDATA%\FinEduApp\key.dpapi`。取消勾选并应用新密钥，或点击「移除密钥」，会删除已保存的密钥。密钥变更会取消本实例未完成的任务。建议同一 Windows 用户只打开一个实例。移除本地密钥并不等于在平台撤销密钥。
 - DPAPI 绑定 Windows 用户，并不能防止同一用户权限下的恶意程序或内存检查。实际调用时后端必须在内存中解密密钥。不要把密钥粘贴到问题框或提交含学生个人信息的内容。
-- WPF 自动启动 Python 子进程，后端只监听 `127.0.0.1` 随机端口。独立的随机会话令牌通过进程标准输出交给父进程，不放入命令行。关闭窗口后通过标准输入 EOF 通知退出。禁用文档端点、访问日志、自动重定向和系统 HTTP 代理，不回传上游错误正文。
+- WPF 自动启动 Python 子进程，后端只监听 `127.0.0.1` 随机端口。独立的随机会话令牌通过进程标准输出交给父进程，不放入命令行。关闭窗口时先通过标准输入 EOF 通知退出，超时则强制结束子进程，避免遗留后台进程。禁用文档端点、访问日志、自动重定向和系统 HTTP 代理，不回传上游错误正文。
 - 后端经 HTTPS 调用 `https://api.deepseek.com/chat/completions`，仅发送所选角色指令和本次输入，使用 [DeepSeek 官方模型](https://api-docs.deepseek.com/quick_start/pricing/) `deepseek-flash`。输出上限 4096 tokens。网络需能直连该域名。模型名与教育提示词在 `backend/agent.py`。
 
 ## 调度

@@ -125,6 +125,54 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
             pool.prune()
             self.assertNotIn(job.id, pool.jobs)
 
+    async def test_framing_and_size_guards(self):
+        r = await self.client.get('/status', headers={'Origin': 'http://test'})
+        self.assertEqual((r.status_code, r.headers.get('Cache-Control')), (403, 'no-store'))
+        r = await self.client.put('/credential', headers={'Transfer-Encoding': 'chunked'}, content=b'{}')
+        self.assertEqual((r.status_code, r.headers.get('Cache-Control')), (413, 'no-store'))
+        # Transfer-Encoding overrides Content-Length at the HTTP layer; a small declared length
+        # must not let a chunked body reach the handlers.
+        r = await self.client.post('/jobs', headers={'Transfer-Encoding': 'chunked', 'Content-Length': '10'},
+                                   content=b'{}')
+        self.assertEqual(r.status_code, 413)
+        r = await self.client.post('/jobs', content=b'x' * 100_001)
+        self.assertEqual(r.status_code, 413)
+
+    async def test_rotation_storage_failure_keeps_key(self):
+        await self.configure()
+        self.release.set()
+        path = await self.submit()
+        self.assertEqual((await self.client.get(path)).json()['state'], 'completed')
+
+        def broken_replace(key, remember):
+            raise OSError('disk full')
+
+        self.vault.replace = broken_replace
+        r = await self.client.put('/credential', content=dpapi(b'new-testing-key', decrypt=False))
+        self.assertEqual(r.status_code, 503)
+        self.assertNotIn(KEY, r.content)
+        self.assertEqual(self.vault.saved, KEY)
+        self.assertEqual((await self.client.get('/status')).json()['configured'], True)
+        second = await self.submit()
+        self.assertEqual((await self.client.get(second)).json()['state'], 'completed')
+        self.assertEqual(self.requests[-1].headers['Authorization'], 'Bearer ' + KEY.decode())
+
+    async def test_unreadable_vault_reports_load_error(self):
+        class BrokenVault:
+            def load(self):
+                raise ValueError('vault too large')
+
+            def replace(self, key, remember):
+                raise AssertionError('replace must not run')
+
+        api = create_app('test-session', BrokenVault(), httpx.MockTransport(None))
+        async with api.router.lifespan_context(api):
+            async with httpx.AsyncClient(base_url='http://test', transport=httpx.ASGITransport(app=api),
+                                         headers=SESSION) as client:
+                status = (await client.get('/status')).json()
+                self.assertEqual((status['configured'], status['remembered'], status['loadError']),
+                                 (False, False, True))
+
 
 @unittest.skipUnless(sys.platform == 'win32', 'Windows DPAPI only')
 class VaultTests(unittest.TestCase):
@@ -137,3 +185,14 @@ class VaultTests(unittest.TestCase):
         self.assertEqual(Vault(path).load(), KEY)
         store.replace(None, False)
         self.assertFalse(path.exists())
+        self.assertIsNone(Vault(path).load())
+
+    def test_unreadable_files_raise(self):
+        path = Path(__file__).parent / (uuid4().hex + '.dpapi')
+        self.addCleanup(path.unlink, missing_ok=True)
+        path.write_bytes(b'x' * 20_000)
+        with self.assertRaises(ValueError):
+            Vault(path).load()
+        path.write_bytes(b'not-a-dpapi-blob')
+        with self.assertRaises(OSError):
+            Vault(path).load()

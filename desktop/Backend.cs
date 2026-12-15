@@ -18,6 +18,11 @@ internal sealed class Backend : IDisposable
     private readonly HttpClient http = new(new HttpClientHandler { UseProxy = false, AllowAutoRedirect = false })
     { Timeout = TimeSpan.FromSeconds(12) };
     private Process? child;
+    private Uri? origin;
+    private volatile bool disposed;
+
+    /// <summary>Raised on a worker thread when the backend process exits unexpectedly.</summary>
+    public event Action? Exited;
 
     public async Task<Status> StartAsync(CancellationToken ct)
     {
@@ -27,20 +32,43 @@ internal sealed class Backend : IDisposable
         if (dir == null) throw new ServiceError("未找到项目中的 Python 后端。");
         var python = Path.Combine(dir.FullName, ".venv", "Scripts", "python.exe");
         if (!File.Exists(python)) throw new ServiceError("请先运行项目根目录的启动脚本，安装 Python 依赖。");
-        child = Process.Start(new ProcessStartInfo(python, "-E -s -m backend")
+        var process = Process.Start(new ProcessStartInfo(python, "-E -s -m backend")
         {
             WorkingDirectory = dir.FullName, UseShellExecute = false, CreateNoWindow = true,
             RedirectStandardInput = true, RedirectStandardOutput = true
         }) ?? throw new ServiceError("无法启动本地服务。");
-        using var startup = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        startup.CancelAfter(TimeSpan.FromSeconds(25));
-        var line = await child.StandardOutput.ReadLineAsync(startup.Token);
-        if (line == null) throw new ServiceError("后端启动失败，请检查 Python 依赖。");
-        using var hello = JsonDocument.Parse(line);
-        var port = hello.RootElement.GetProperty("port").GetInt32();
-        http.BaseAddress = new Uri($"http://127.0.0.1:{port}/");
-        http.DefaultRequestHeaders.Add("X-FinEdu-Session", hello.RootElement.GetProperty("session").GetString());
-        return await Send<Status>(HttpMethod.Get, "status", null, startup.Token);
+        child = process;
+        process.EnableRaisingEvents = true;
+        process.Exited += (_, _) => { if (!disposed) Exited?.Invoke(); };
+        try
+        {
+            using var startup = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            startup.CancelAfter(TimeSpan.FromSeconds(25));
+            try
+            {
+                var line = await process.StandardOutput.ReadLineAsync(startup.Token);
+                if (line == null) throw new ServiceError("后端启动失败，请检查 Python 依赖。");
+                using var hello = JsonDocument.Parse(line);
+                var port = hello.RootElement.GetProperty("port").GetInt32();
+                // HttpClient.BaseAddress is immutable once a request has been sent, and the
+                // backend gets a new port whenever it is restarted, so keep the origin here.
+                origin = new Uri($"http://127.0.0.1:{port}/");
+                http.DefaultRequestHeaders.Remove("X-FinEdu-Session");
+                http.DefaultRequestHeaders.Add("X-FinEdu-Session",
+                    hello.RootElement.GetProperty("session").GetString());
+                return await Send<Status>(HttpMethod.Get, "status", null, startup.Token);
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                throw new ServiceError("本地服务启动超时，请检查依赖后重启。");
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // A failed start must not leave a half-started backend behind for the next retry.
+            StopChild(1500);
+            throw;
+        }
     }
 
     public Task<JobInfo> Submit(string mode, string prompt, CancellationToken ct) =>
@@ -76,21 +104,48 @@ internal sealed class Backend : IDisposable
 
     private async Task<T> Send<T>(HttpMethod method, string path, HttpContent? body, CancellationToken ct) where T : class
     {
-        using var request = new HttpRequestMessage(method, path) { Content = body };
+        using var request = new HttpRequestMessage(method, new Uri(origin!, path)) { Content = body };
         using var response = await http.SendAsync(request, ct).ConfigureAwait(false);
         if (!response.IsSuccessStatusCode)
         {
-            var problem = await response.Content.ReadFromJsonAsync<JsonElement>(ct).ConfigureAwait(false);
-            throw new ServiceError(problem.GetProperty("detail").GetString() ?? "操作失败。");
+            var message = $"本地服务错误（{(int)response.StatusCode}）。";
+            try
+            {
+                var problem = await response.Content.ReadFromJsonAsync<JsonElement>(ct).ConfigureAwait(false);
+                if (problem.ValueKind == JsonValueKind.Object
+                    && problem.TryGetProperty("detail", out var detail)
+                    && detail.ValueKind == JsonValueKind.String)
+                    message = detail.GetString() ?? message;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException) { }
+            throw new ServiceError(message);
         }
         return await response.Content.ReadFromJsonAsync<T>(ct).ConfigureAwait(false) ?? throw new ServiceError("本地服务响应为空。");
     }
 
+    private void StopChild(int graceMs)
+    {
+        var process = Interlocked.Exchange(ref child, null);
+        if (process == null) return;
+        try { process.StandardInput.Close(); } catch { }
+        try
+        {
+            // EOF is the normal handshake; force-kill only when the child or its launcher hangs.
+            if (!process.HasExited && !process.WaitForExit(graceMs))
+            {
+                process.Kill(entireProcessTree: true);
+                process.WaitForExit(1000);
+            }
+        }
+        catch { }
+        process.Dispose();
+    }
+
     public void Dispose()
     {
+        if (disposed) return;
+        disposed = true;
         http.Dispose();
-        if (child == null) return;
-        child.StandardInput.Close(); // EOF tells the child to drain and exit, even after a parent crash.
-        child.Dispose();
+        StopChild(1500);
     }
 }
