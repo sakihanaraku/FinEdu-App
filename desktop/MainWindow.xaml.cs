@@ -173,7 +173,6 @@ public partial class MainWindow : Window
     {
         if (status == null) return;
         Settings.IsEnabled = true;
-        Model.Text = status.Model;
         KeyState.Text = status.LoadError ? "读取失败，请重新设置" : !status.Configured ? "尚未配置密钥" :
             status.Remembered ? "已配置 · 当前用户加密保存" : "已配置 · 仅本次使用";
         RefreshInput();

@@ -101,11 +101,8 @@
                 <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
                 <RowDefinition Height="*"/><RowDefinition Height="Auto"/>
             </Grid.RowDefinitions>
-            <StackPanel Orientation="Horizontal" Margin="0,0,120,18">
+            <StackPanel Orientation="Horizontal" Margin="0,0,0,18">
                 <TextBlock Text="AI 教育工作台" FontSize="25" FontWeight="Bold"/>
-                <Border Background="#E3ECEB" CornerRadius="14" VerticalAlignment="Center" Margin="16,0,0,0" Padding="13,5">
-                    <TextBlock x:Name="Model" FontSize="13" Foreground="{StaticResource Teal}" Text="DeepSeek"/>
-                </Border>
             </StackPanel>
             <UniformGrid x:Name="Modes" Grid.Row="1" Rows="1" Margin="0,0,-9,16">
                 <RadioButton Style="{StaticResource Mode}" Tag="&#xE8BD;" Content="知识答疑" Checked="ModeChanged"/>
