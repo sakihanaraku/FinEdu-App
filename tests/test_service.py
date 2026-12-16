@@ -15,7 +15,7 @@ from backend.vault import Vault, dpapi
 KEY = b'fake-unit-test-key'
 SESSION = {'X-FinEdu-Session': 'test-session'}
 PROMPT = {'mode': 'quiz', 'prompt': '生成一道小学算术题', 'model': 'test-text-model', 'effort': 'none'}
-SYSTEM_SUFFIX = '优先用中文纯文本和有序小标题作答，不用 Markdown 表格。对不确定的信息明确说明。'
+SYSTEM_SUFFIX = '优先用清晰的中文 Markdown（小标题、列表、表格、代码块）作答，数学公式使用 LaTeX（行内用 $...$，独立公式用 $$...$$）。对不确定的信息明确说明。'
 MULTI_TURN_NOTE = '这是多轮对话：请结合上文回答当前问题，不要重复已经讲过的内容。'
 TUTOR_SYSTEM = ('你是耐心的学科导师。先提炼关键概念，再用例子分步解释，指出易错点，最后给一个自测问题。'
                 + SYSTEM_SUFFIX + MULTI_TURN_NOTE)

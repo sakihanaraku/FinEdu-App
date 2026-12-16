@@ -162,31 +162,36 @@
                             <Button x:Name="Copy" IsEnabled="False" Click="CopyAnswer" Content="复制结果" FontSize="13" Padding="12,5" Margin="8,0,0,0"/>
                         </StackPanel>
                     </DockPanel>
-                    <TextBox Grid.Row="1" x:Name="Answer" IsReadOnly="True" BorderThickness="0" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" FontSize="15" Foreground="{StaticResource Ink}" TextBlock.LineHeight="26"/>
+                    <local:MarkdownView Grid.Row="1" x:Name="Answer" FontSize="15" Foreground="{StaticResource Ink}"/>
                     <ScrollViewer Grid.Row="1" x:Name="ConversationScroll" Visibility="Collapsed" VerticalScrollBarVisibility="Auto"
                                   HorizontalScrollBarVisibility="Disabled" Focusable="False">
                         <ItemsControl x:Name="ConversationList" Focusable="False">
                             <ItemsControl.ItemTemplate>
                                 <DataTemplate>
-                                    <Border x:Name="Bubble" CornerRadius="12" Padding="12,8" Margin="0,0,0,8" MaxWidth="620"
+                                    <Border x:Name="Bubble" CornerRadius="12" Padding="14,10" Margin="0,0,0,10" MaxWidth="720"
                                             HorizontalAlignment="Left" Background="White" BorderBrush="{StaticResource Line}" BorderThickness="1">
-                                        <TextBlock x:Name="Body" Text="{Binding Text}" TextWrapping="Wrap" Foreground="{StaticResource Ink}"
-                                                   FontSize="15" TextBlock.LineHeight="24"/>
+                                        <local:MarkdownView x:Name="Body" Compact="True" Text="{Binding Text}" Foreground="{StaticResource Ink}" FontSize="15"/>
                                     </Border>
                                     <DataTemplate.Triggers>
                                         <DataTrigger Binding="{Binding Role}" Value="user">
                                             <Setter TargetName="Bubble" Property="HorizontalAlignment" Value="Right"/>
+                                            <Setter TargetName="Bubble" Property="MaxWidth" Value="600"/>
+                                            <Setter TargetName="Bubble" Property="Padding" Value="13,9"/>
                                             <Setter TargetName="Bubble" Property="Background" Value="{StaticResource Teal}"/>
                                             <Setter TargetName="Bubble" Property="BorderBrush" Value="{StaticResource Teal}"/>
                                             <Setter TargetName="Body" Property="Foreground" Value="White"/>
+                                            <Setter TargetName="Body" Property="InvertSurface" Value="True"/>
                                         </DataTrigger>
                                         <DataTrigger Binding="{Binding State}" Value="pending">
                                             <Setter TargetName="Body" Property="Foreground" Value="{StaticResource Muted}"/>
+                                            <Setter TargetName="Body" Property="PlainMode" Value="True"/>
                                         </DataTrigger>
                                         <DataTrigger Binding="{Binding State}" Value="error">
                                             <Setter TargetName="Bubble" Property="Background" Value="#FFF6F4"/>
                                             <Setter TargetName="Bubble" Property="BorderBrush" Value="#E7B3AA"/>
                                             <Setter TargetName="Body" Property="Foreground" Value="#A23B2A"/>
+                                            <Setter TargetName="Body" Property="IsError" Value="True"/>
+                                            <Setter TargetName="Body" Property="PlainMode" Value="True"/>
                                         </DataTrigger>
                                         <DataTrigger Binding="{Binding Failed}" Value="True">
                                             <Setter TargetName="Bubble" Property="Opacity" Value="0.55"/>

@@ -12,6 +12,10 @@
     <Description>FinEdu · AI 教育工作台</Description>
   </PropertyGroup>
   <ItemGroup>
+    <PackageReference Include="Markdig" Version="1.6.0" />
+    <PackageReference Include="WpfMath" Version="2.1.0" />
+  </ItemGroup>
+  <ItemGroup>
     <Content Include="..\app-meta.json" Link="app-meta.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

@@ -2,6 +2,26 @@
 
 本项目的重要变更记录在此，日期使用 `YYYY-MM-DD`。
 
+## [未发布]
+
+### 新增
+
+- 结果区与知识答疑对话气泡加入本地离线 **Markdown 与 LaTeX 数学公式渲染**：
+  - 新增 `desktop/MarkdownView.xaml`（`.cs`）、`desktop/MarkdownRenderer.cs`、`desktop/LatexRenderer.cs`，引入 NuGet 依赖 `Markdig 1.6.0` 与 `WpfMath 2.1.0`。
+  - 支持标题（H1–H6）、加粗/斜体/删除线、行内代码胶囊、有序/无序与任务列表、引用块、圆角 GFM 表格（支持列对齐与横向滚动）、带语言标头与「复制」按钮的代码块、分割线。
+  - 支持行内（`$...$`、`\(...\)`）与独立块级（`$$...$$`、`\[...\]`）LaTeX 公式矢量渲染；预处理自动保护代码块与货币金额（如 `$100`）；归一化兼容 `aligned`/`align*`/`cases`/`bmatrix`/`vmatrix`/`Bmatrix`/`matrix`/`array`、`\dfrac`/`\mathbb`/`\mathbf`/`\operatorname`/`\implies`/`\iff`/`\overrightarrow` 及公式内中文；行内公式按数学轴对齐基线；独立公式支持横向滚动与右键复制 LaTeX 源码；超长或语法异常公式优雅降级为等宽源码。
+  - 适配浅色 AI 气泡/结果区、深青用户气泡（反色白字公式）与错误红字纯文本三种主题；单行简单气泡自动收缩宽度，复杂块级气泡将垂直滚轮转发给外层对话滚动区；「复制结果」「复制对话」保持输出原始 Markdown 与 LaTeX 源码。
+  - 安全边界：禁用 Markdown 远端图片自动拉取（占位文本），链接仅允许 `http://`/`https://`。
+
+### 变更
+
+- 更新后端系统提示词 `SYSTEM_SUFFIX`（`backend/agent.py` 及对应测试 `tests/test_service.py`），引导模型使用清晰的中文 Markdown（含表格、代码块）与 LaTeX 公式作答。
+- 重截多轮对话预览图 `FinEdu-chat.png` 以展示 Markdown 代码块、深青气泡内反色 LaTeX 与块级数学公式效果。
+
+### 文档
+
+- 更新 `THIRD_PARTY_NOTICES.md`（补充 Markdig 与 WpfMath / XamlMath.Shared 许可声明）、`README.md` 与 `HANDOVER.md`。
+
 ## [0.3.0] - 2026-12-16
 
 ### 新增

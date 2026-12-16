@@ -599,7 +599,10 @@ public partial class MainWindow : Window
             return;
         }
         Copy.IsEnabled = item?.Info.State == "completed";
-        var text = item == null ? "" : item.Info.State == "failed" ? item.Info.Error : item.Info.Answer;
+        var isFailed = item?.Info.State == "failed";
+        var text = item == null ? "" : isFailed ? item.Info.Error : item.Info.Answer;
+        Answer.IsError = isFailed;
+        Answer.PlainMode = isFailed;
         if (Answer.Text != text) Answer.Text = text;
         Empty.Visibility = text.Length > 0 ? Visibility.Collapsed : Visibility.Visible;
         EmptyText.Text = item == null

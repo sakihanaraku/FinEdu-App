@@ -36,3 +36,17 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## Markdig
+
+- 项目：<https://github.com/xoofx/markdig>
+- 版本：`1.6.0`（NuGet 包引用，见 `desktop\FinEduApp.csproj`）
+- 许可：BSD-2-Clause License
+- 使用范围：在 `desktop\MarkdownRenderer.cs` 中解析 CommonMark / GFM（表格、任务列表、删除线、自动链接）与数学公式扩展语法。
+
+## WpfMath / XamlMath.Shared
+
+- 项目：<https://github.com/ForNeVeR/wpf-math>
+- 版本：`2.1.0`（NuGet 包引用，见 `desktop\FinEduApp.csproj`）
+- 许可：MIT License；其内嵌的 Computer Modern 数学字体采用 SIL Open Font License 1.1（OFL-1.1）
+- 使用范围：在 `desktop\LatexRenderer.cs` 中离线将 LaTeX 数学公式渲染为 WPF 矢量图形。
