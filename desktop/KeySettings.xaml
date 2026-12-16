@@ -1,0 +1,17 @@
+<UserControl x:Class="FinEduApp.KeySettings" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="clr-namespace:FinEduApp" FontFamily="Microsoft YaHei UI" FontSize="14"
+             Foreground="{StaticResource Ink}">
+    <StackPanel MaxWidth="480" HorizontalAlignment="Left" VerticalAlignment="Top">
+        <TextBlock Text="DeepSeek Secret Key" FontSize="19" FontWeight="Bold"/>
+        <TextBlock x:Name="State" Margin="0,8,0,20" Foreground="{StaticResource Teal}" TextWrapping="Wrap"/>
+        <PasswordBox x:Name="Secret" MaxLength="512" Padding="10,9" PasswordChar="●" AutomationProperties.Name="DeepSeek Secret Key"/>
+        <CheckBox x:Name="Remember" Margin="0,16,0,10" Content="在当前 Windows 账户下加密记住密钥"/>
+        <TextBlock Text="不勾选时仅本次使用，并删除之前保存的密钥。更换或移除密钥会取消所有未完成的任务。" FontSize="13" TextWrapping="Wrap" Foreground="{StaticResource Muted}"/>
+        <TextBlock x:Name="Error" Foreground="#AB391F" Margin="0,10,0,0" TextWrapping="Wrap"/>
+        <DockPanel Margin="0,14,0,0">
+            <Button x:Name="Delete" Click="RemoveKey" Content="移除密钥" Foreground="#AB391F" BorderThickness="0" Padding="0,6"/>
+            <Button Style="{StaticResource Primary}" Click="SaveKey" Content="应用密钥" IsDefault="True" HorizontalAlignment="Right"/>
+        </DockPanel>
+    </StackPanel>
+</UserControl>

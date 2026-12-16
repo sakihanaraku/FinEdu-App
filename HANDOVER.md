@@ -54,7 +54,8 @@ Get-Process FinEduApp -ErrorAction SilentlyContinue
 | `desktop/EffortSlider.cs` | 思考等级滑块控件：Gemini 浅色渐变圆角轨道 + 波纹/粒子/光晕/拖拽尾迹 + 白色圆形旋钮；点击/拖动（拖动中实时预览档位与选中刻度，松手吸附提交）、键盘 `←`/`→`/`Home`/`End`；`EffortChosen` 回调；`SetState(options, currentEffort, enabled)` | 布局/视觉常量集中在顶部（当前 `PreferredHeight 82`、`TrackTop 10`、`TrackHeight 26`、`TicksCenterY 56`、`NameTop 66`、`KnobDiameter 28`/`KnobMargin 14`、`KnobCenterY 23` 等）；固定 Gemini 配色（无家族主题/角色精灵/速度线）；改尺寸须同步 `ModelMenu.xaml` 的 `EffortControl.Height`、`ModelMenu.xaml.cs` 的 `EffortSurfaceWidth` 与 §7 轨道几何；参考 `THIRD_PARTY_NOTICES.md`，勿删 MIT 声明；`EffortSlider` 是 Grid，无 AutomationPeer，UIA 只能看到 `EffortName`（§8） |
 | `THIRD_PARTY_NOTICES.md` | 第三方来源、许可与修改说明（dsh-reasoning-effort MIT、Markdig BSD-2-Clause、WpfMath/XamlMath.Shared MIT + OFL-1.1） | 必须随仓库保留；新增 NuGet/开源依赖时同步 |
 | `desktop/Backend.cs` | 启动/握手/停子进程、HTTP 客户端、模型列表、DPAPI 封装、`Exited` 事件、`Status`/`ModelInfo`/`JobInfo`/`ChatTurn`（`role`/`content`）记录、`Submit(..., history)` | 改接口字段必须同步 `backend/api.py` 与 `MainWindow.xaml.cs`；`history` 为空时不发送该字段 |
-| `desktop/KeyWindow.xaml` / `.xaml.cs` | 密钥设置对话框（PasswordBox/SecureString、记住开关、移除确认） | 不要用 `PasswordBox.Password` 回读密钥；`Remember` 初值来自 `status.Remembered` |
+| `desktop/SettingsWindow.xaml` / `.xaml.cs` | 设置窗口：左侧功能导航（密钥设置、关于 FinEdu），右侧详细内容；当前仅「密钥设置」有内容，「关于 FinEdu」留空占位 | `Nav` 选中项切换 `Page` 内容；`KeySettings` 状态变化经 `StatusChanged` 回写 `Current`，关闭后由 `MainWindow` 刷新 `KeyState` |
+| `desktop/KeySettings.xaml` / `.xaml.cs` | 密钥设置用户控件（PasswordBox/SecureString、记住开关、移除确认、`StatusChanged` 事件） | 不要用 `PasswordBox.Password` 回读密钥；`Remember` 初值来自 `status.Remembered`；`Unloaded` 时清空密码框 |
 | `desktop/CaptionButtons.xaml` / `.xaml.cs` | 自绘标题栏按钮 + NativeWindow 命中测试（保证 Snap 布局、最大化可点） | 动窗口边缘/最大化前先读它和 `FitToWorkArea` |
 | `desktop/App.xaml` / `.xaml.cs` | 应用入口、共享画刷与按钮样式（`Primary` 等） | — |
 | `desktop/FinEduApp.slnx` | 解决方案文件（仅引用 `FinEduApp.csproj`），供 IDE / `dotnet build desktop\FinEduApp.slnx` 使用 | 项目文件增删时同步；发布构建入口仍是 csproj |
@@ -65,7 +66,7 @@ Get-Process FinEduApp -ErrorAction SilentlyContinue
 | `tests/test_service.py` | 服务契约、模型目录、思考档位、调度、轮换、超时、错误脱敏、DPAPI 往返、多轮 `history` 契约（消息构造/条数与字符上限/单次任务不带 history 等，18 项） | 用 mock transport + 假 key；新增后端行为优先在这里补 |
 | `tests/test_framing.py` | 真实 HTTP 分帧/大小限制（chunked 拒绝、POST 200000 字节边界等，5 项） | 改鉴权/大小限制必跑 |
 | `tests/test_metadata.py` | `app-meta.json` 契约（5 项） | 改元数据字段/格式时同步；**测试会读仓库根 JSON**，验证改值后要还原 |
-| `Start.cmd` | 找 Python → 建/校验 venv → 装依赖 → 缺 exe 时构建 → 校验 Runtime → 启动 | ASCII + CRLF；`cmd` 语法，不要用 PowerShell；改动必须做 fresh 副本验证 |
+| `Start.cmd` | 找 Python → 建/校验 venv → 装依赖 → 缺 exe 时完整构建（输出可见），exe 已存在时每次启动做静默增量构建（`dotnet build -c Release`，SDK 不可用或被运行中的 exe 锁住时回退现有 exe）→ 校验 Runtime → 启动 | ASCII + CRLF；`cmd` 语法，不要用 PowerShell；改动必须做 fresh 副本验证 |
 | `README.md` / `CHANGELOG.md` / `HANDOVER.md` | 使用说明 / 变更日志 / 本文 | 每个改动都要追加 CHANGELOG；本文件在重大变更后更新 |
 | `FinEdu-preview.png` / `FinEdu-chat.png` / `FinEdu-menu.png` / `FinEdu-effort.png` | README 预览：初始主界面（干净、无密钥）/ 知识答疑多轮对话 / 会话右键菜单 / 思考滑块演示（均 1160×790，干净无其他窗口遮挡；后三张使用 mock 模型名与假密钥状态） | UI 改动后重截替换同名文件；旧名 `FinEduApp-preview.png` 已废弃；截图前关闭其他遮挡窗口/覆盖层；对话/菜单预览用真实鼠标右键截图；`FinEdu-preview.png` 必须是无密钥初始态 |
 | `LICENSE` / `.gitignore` / `.gitattributes` | 许可 / 忽略（`.venv`、`.tools`、`bin/obj`、`*.dpapi` 等）/ 行尾（`*.cmd` 强制 CRLF） | 构建产物不提交 |
@@ -110,7 +111,7 @@ Get-Process FinEduApp -ErrorAction SilentlyContinue
 
 | 工作包 | 建议 owner 写域 | 不要碰 | 适用任务 |
 |---|---|---|---|
-| **A. 桌面界面/交互** | `desktop/MainWindow.xaml`、`MainWindow.xaml.cs`、`RenameWindow.*`、`ModelMenu.*`、`EffortSlider.cs`、`KeyWindow.*`、`CaptionButtons.*`、`App.xaml*` | `backend/*`、`Backend.cs`、`Start.cmd` | 布局/主题/模式/快捷键/会话列表/多轮对话与右键管理/结果区/窗口行为/模型与思考浮层/思考滑块视觉 |
+| **A. 桌面界面/交互** | `desktop/MainWindow.xaml`、`MainWindow.xaml.cs`、`RenameWindow.*`、`ModelMenu.*`、`EffortSlider.cs`、`SettingsWindow.*`、`KeySettings.*`、`CaptionButtons.*`、`App.xaml*` | `backend/*`、`Backend.cs`、`Start.cmd` | 布局/主题/模式/快捷键/会话列表/多轮对话与右键管理/结果区/窗口行为/模型与思考浮层/思考滑块视觉 |
 | **B. 桌面服务层** | `desktop/Backend.cs`、`desktop/FinEduApp.csproj`、`app.manifest` | 后端文案/契约（需与 C 对齐）、`MainWindow.xaml.cs` | 启动握手/重启/HTTP 超时/DPAPI 封装/程序集版本 |
 | **C. 后端** | `backend/*.py`、`tests/test_service.py`、`tests/test_framing.py` | `desktop/*` | 调度/超时/错误映射/提示词/模型/鉴权/大小限制/多轮 `history` 契约 |
 | **D. 启动脚本/环境** | `Start.cmd`（仓库根；根目录 wrapper 仅在必要时） | `.venv`/`.tools` 内容（不提交） | 首次安装、修复 venv、SDK/Runtime 探测、启动提示 |
@@ -232,7 +233,7 @@ Set-Location 'C:\Users\akanexxxx\Documents\Project\FinEdu-App-main'
 - [ ] `unittest discover -s tests`：全部通过
 - [ ] 启动冒烟：标题/品牌/胶囊/密钥态正常；提交空输入不可点；关闭后无残留进程
 - [ ] 对话冒烟：首轮→追问→气泡与历史请求正确；取消/失败轮次不入历史且气泡变淡/报错；`Stop` 可用；右键重命名/复制/删除/清空全部；切换模式取消旧选中；`NoHistory`/`Counter` 同步
-- [ ] 后端断连恢复：任务运行中杀掉 `python.exe` → 界面提示断开、任务失败；点「密钥设置」重启后重试可用
+- [ ] 后端断连恢复：任务运行中杀掉 `python.exe` → 界面提示断开、任务失败；点「设置」→ 密钥设置后重启并重试可用
 - [ ] 改动涉及 UI：`FinEdu-preview.png` 已重截且无其他窗口/覆盖层
 - [ ] 改动涉及对话/菜单：`FinEdu-chat.png`（多轮对话）与 `FinEdu-menu.png`（右键菜单）已重截；`FinEdu-preview.png` 为无密钥初始态
 - [ ] 改动涉及滑块：`FinEdu-effort.png` 已重截（1160×790、无遮挡）；`THIRD_PARTY_NOTICES.md` 已同步
@@ -244,10 +245,12 @@ Set-Location 'C:\Users\akanexxxx\Documents\Project\FinEdu-App-main'
 | `AutomationId` / 标题 | 含义 | 备注 |
 |---|---|---|
 | 窗口 `Root.Current.Name` | `FinEdu v<version> · <description>`（无 version 时 `FinEdu · <description>`） | 来自 `ApplyMeta()` |
-| `BrandName` | 侧栏品牌文本 | 默认 `FinEdu` |
+| `BrandName` | 侧栏品牌文本 | 默认 `FinEdu`；侧栏收起时隐藏 |
+| `NewTaskButton` | 新建任务按钮 | 展开时 `＋   新建任务`，收起时仅 `＋`；无障碍名称 `新建任务` |
 | `VersionPillText` | 胶囊文本（`ALPHA`/`BETA`/其他大写） | 隐藏时 offscreen，需过滤 |
 | `KeyState` | `尚未配置密钥` / `已配置 · 仅本次使用` / `已配置 · 当前用户加密保存` / 断开/读取失败提示 | 文本随后端/密钥状态变化 |
-| `Settings` / `Run` / `Stop` / `Copy` | 密钥设置 / 提交 / 取消 / 复制按钮 | `Run` 需配置密钥、选好模型且输入非空 |
+| `Settings` / `Run` / `Stop` / `Copy` | 设置（打开设置窗口）/ 提交 / 取消 / 复制按钮 | `Run` 需配置密钥、选好模型且输入非空 |
+| `SidebarToggle` | 侧栏与内容区颜色分界处的浅灰竖向把手，位于窗口自上而下约 1/3 高度 | 无障碍名称随状态为 `收起侧栏`/`展开侧栏`；收起后侧栏宽 76（展开 258），隐藏品牌文字、会话记录区与 DeepSeek API 状态区，仅保留 Logo 图标、`NewTaskButton`（44×44，仅 `＋`）与 `Settings`（44×44，齿轮图标） |
 | `ModelPill` / `PillModel` / `PillEffort` | 输入区右下的模型与思考胶囊；`ModelPill` 为无障碍名称（`模型与思考设置：…`）与悬停提示，`PillModel`/`PillEffort` 为显示文本 | 无密钥时显示 `选择模型`；加载失败时显示 `模型列表不可用`；模型无档位时 `PillEffort` 隐藏；`PillModel.MaxWidth=190` |
 | `ModelRow` / `ModelValue` / `EffortRow` / `EffortValue` | 浮层主菜单两行入口；`ModelRow` 打开模型子视图，`EffortRow` 打开思考子视图（无档位时禁用） | 主视图 Esc 关闭浮层，子视图 Esc 返回主菜单；选模型后浮层关闭，滑块提交后保持打开 |
 | `ModelsBack` / `RefreshModels` / `ModelOption_<id>` / `ModelsNotice` | 模型子视图：返回、刷新目录、`模型：<Name>` 行（Help 区分 `已选中`/`选择模型`）、提示或错误文案 | 刷新后停留在模型子视图；选中后浮层关闭；`RefreshModels` 在加载中/未配置时禁用 |
@@ -261,7 +264,7 @@ Set-Location 'C:\Users\akanexxxx\Documents\Project\FinEdu-App-main'
 | `ConversationScroll` / `ConversationList` / 气泡 `Body` | 对话滚动容器 / 气泡条目 / 每个气泡 `MarkdownView` | `Body` 现为 `MarkdownView`（`Compact=True`，`AutomationProperties.Name` 同步为原始文本；用户气泡设 `InvertSurface=True` 渲染反色白字公式，pending/error 设 `PlainMode=True`）；块级气泡内滚轮事件自动转发至 `ConversationScroll` |
 | 历史右键菜单（`Menu`/`MenuItem`） | 项：`重命名…`、`复制内容`、`删除…`、`清空全部历史…` | 原生 WPF ContextMenu，出现在主窗口 UIA 后代里（`MenuItem` 类型）；用真实右键或 `InvokePattern` 打开；右键行会原生改变 `History` 选中（预期）；右键空白区不弹；删除/清空确认是原生 MessageBox（`Window` 名称 `确认删除`/`确认清空`，按钮 `是(Y)`/`否(N)` 不在主窗树，需坐标或回车） |
 | 重命名窗口 | Window 标题 `重命名会话`；`Edit` `NameBox`（`AutomationProperties.Name=会话名称`）；`保存`/`取消`；`Error` 文本（空名时「名称不能为空。」） | `RenameWindow` 为独立 Window（`ShowInTaskbar=False`、`WindowStartupLocation=CenterOwner`）；预填当前标题，`NameBox` 最多 80 字符；保存后 `History` 条目文本与 `Entry.Title` 同步 |
-| 密钥窗口 | `Window` 标题 `DeepSeek 密钥设置`；按钮 `应用密钥`、`取消`、`移除密钥`；复选框 `在当前 Windows 账户下加密记住密钥`；密码框 `DeepSeek Secret Key` | 用 UIA `ValuePattern` 填入**假 key**即可做自动化；不要用真实 key |
+| 设置窗口 | `Window` 标题 `设置`；左侧 `Nav` 列表项 `密钥设置`/`关于 FinEdu`；右侧 `PageTitle` 与 `Page`（仅密钥设置页有内容）；密钥页按钮 `应用密钥`、`移除密钥`；复选框 `在当前 Windows 账户下加密记住密钥`；密码框 `DeepSeek Secret Key` | 用 UIA `ValuePattern` 填入**假 key**即可做自动化；不要用真实 key；`ShowInTaskbar=False`、`CenterOwner` |
 
 ## 9. 当前快照与已知限制
 
@@ -286,13 +289,13 @@ Set-Location 'C:\Users\akanexxxx\Documents\Project\FinEdu-App-main'
 4. 元数据 codename：运行时其他合法 1–12 位字母/数字/连字符显示中性胶囊；但 `tests/test_metadata.py` 要求 `codename ∈ {alpha, beta}`（若要把其他代号作为正式发布阶段，需同时更新测试与 README）。
 5. 元数据 version：运行时只做 trim/非空/≤32 字符；semver 由测试约束；程序集/manifest 版本需与 `app-meta.json` 手动保持一致。
 6. 元数据缺失/损坏行为：root 与 bin 都缺失或 root 内容损坏 → 整包默认（不读取 bin 副本）；只有 root 文件**不存在**时才回退 bin 副本。
-7. `Start.cmd` 仅在 exe 缺失时构建；改 `desktop/` 后必须手动 `dotnet build` 再启动。
+7. `Start.cmd` 在 exe 缺失时完整构建，已存在时每次启动做静默增量构建（失败或 exe 被运行中的实例锁住时回退现有 exe）；若旧实例仍在运行，新构建无法覆盖 exe，需先关闭旧的 FinEdu 再启动。
 8. `FinEduApp.exe` 走 `Start-Process` 时窗口由 exe 自己启动；若走 `Start.cmd` 且 stdout 被父进程捕获，app 会继承句柄导致启动器不退出（测试注意，不是产品 bug）。
 9. UI 自动化在无前台焦点时可能受桌面其他窗口影响；截图/点击前建议 `SetForegroundWindow`，用 PrintWindow 取窗口本体；不要依赖全屏截图。
 10. PowerShell 的 `Set-Location` 不改变 .NET 进程 CWD：`[System.IO.File]::ReadAllText('相对路径')` 可能读到别处，脚本里一律用绝对路径；`git -C <repo>` 同理。
 11. 关闭/重启后端会取消该实例所有运行中任务（`change_key`/`cancel_all` 设计如此）；UI 会轮询到 `cancelled`。这是预期行为，不要当作 bug 修掉。
 12. 模型与思考选择不持久化：每次启动、换密钥或恢复连接后重新读取模型目录，模型/档位回到默认；`/models` 获取失败时无法提交任务（`Run` 禁用），需重试或检查密钥/网络。
-13. UIA 自动化注意：Popup/KeyWindow 是 owned 窗口，不出现在顶层窗口枚举里，需从主窗口 UIA 后代查找；`InvokePattern` 点浮层不会触发主窗 `PreviewMouseDown`，真实鼠标则会，两种输入都要按 §7 验证。
+13. UIA 自动化注意：Popup/SettingsWindow 是 owned 窗口，不出现在顶层窗口枚举里，需从主窗口 UIA 后代查找；`InvokePattern` 点浮层不会触发主窗 `PreviewMouseDown`，真实鼠标则会，两种输入都要按 §7 验证。
 14. 滑块未实现参考项目的设置面板：固定 Gemini 浅色配色与白色圆钮，无家族切换、角色精灵、速度线、尺寸调节、winter/夜间变体与设置持久化。参考项目按 `dsh-reasoning-effort` 的 MIT 许可移植代码与样式（Gemini 配色、白色圆钮、波纹/粒子/拖尾与交互），修改说明见 `THIRD_PARTY_NOTICES.md`；未再分发原项目角色精灵/图片素材，未移植参考项目的其他 DSH 集成功能。
 15. 滑块无 AutomationPeer：`EffortSlider` 本体不出现在 UIA 树，`EffortName` 是唯一可读档位文本；自动化需用真实鼠标坐标/键盘或直接调用 `SetState`/`EffortChosen`；读屏器无法通过 RangeValue 模式操作滑块（后续可补自定义 Peer）。
 16. 滑块动画由 WPF `CompositionTarget.Rendering` 驱动，遵循启动时读取的 `SystemParameters.ClientAreaAnimation`（系统关闭动画效果时不做尾迹/呼吸/吸附动画，不监听运行中的设置变化）；高 DPI 下按 DIP 绘制并在 DPI 变化时重建缓存位图；失焦/隐藏时停止渲染。

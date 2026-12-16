@@ -38,27 +38,29 @@
         </Style>
     </Window.Resources>
     <Grid>
-        <Grid.ColumnDefinitions><ColumnDefinition Width="258"/><ColumnDefinition/></Grid.ColumnDefinitions>
+        <Grid.ColumnDefinitions><ColumnDefinition x:Name="SidebarColumn" Width="258"/><ColumnDefinition/></Grid.ColumnDefinitions>
         <Grid Background="#112F35">
             <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-            <StackPanel Margin="20,26,20,0">
-                <StackPanel Orientation="Horizontal">
+            <StackPanel x:Name="HeaderStack" Margin="20,26,20,0">
+                <StackPanel x:Name="BrandRow" Orientation="Horizontal" HorizontalAlignment="Left">
                     <Border Background="#96E6CC" CornerRadius="10" Width="38" Height="38">
                         <Path Data="M0,3 L10,0 20,3 20,18 10,15 0,18 Z M10,0 V15" Stroke="#112F35" StrokeThickness="2" StrokeLineJoin="Round" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                     </Border>
-                    <TextBlock x:Name="BrandName" Foreground="White" FontFamily="Segoe UI" FontSize="23" FontWeight="SemiBold" Margin="11,2,0,0" Text="FinEdu"/>
-                    <Border x:Name="VersionPill" Visibility="Collapsed" CornerRadius="10" Padding="9,2" Margin="10,2,0,0"
-                            VerticalAlignment="Center" Background="#453523" BorderBrush="#8A6430" BorderThickness="1">
-                        <TextBlock x:Name="VersionPillText" FontFamily="Segoe UI" FontSize="11" FontWeight="SemiBold" Foreground="#F5C87A" Text="ALPHA"/>
-                    </Border>
+                    <StackPanel x:Name="BrandDetails" Orientation="Horizontal">
+                        <TextBlock x:Name="BrandName" Foreground="White" FontFamily="Segoe UI" FontSize="23" FontWeight="SemiBold" Margin="11,2,0,0" Text="FinEdu"/>
+                        <Border x:Name="VersionPill" Visibility="Collapsed" CornerRadius="10" Padding="9,2" Margin="10,2,0,0"
+                                VerticalAlignment="Center" Background="#453523" BorderBrush="#8A6430" BorderThickness="1">
+                            <TextBlock x:Name="VersionPillText" FontFamily="Segoe UI" FontSize="11" FontWeight="SemiBold" Foreground="#F5C87A" Text="ALPHA"/>
+                        </Border>
+                    </StackPanel>
                 </StackPanel>
-                <Button Content="＋   新建任务" Click="NewTask" Margin="0,28,0,26" Background="#96E6CC" BorderThickness="0" Padding="0,11" FontWeight="SemiBold"/>
-                <DockPanel Margin="3,0,3,12">
+                <Button x:Name="NewTaskButton" Content="＋   新建任务" Click="NewTask" Margin="0,28,0,26" Background="#96E6CC" BorderThickness="0" Padding="0,11" FontWeight="SemiBold" AutomationProperties.Name="新建任务" ToolTip="新建任务"/>
+                <DockPanel x:Name="HistoryHeader" Margin="3,0,3,12">
                     <TextBlock Text="会话记录" Foreground="#BCD1D2" FontSize="13" ToolTip="右键会话可重命名、复制或删除"/>
                     <TextBlock x:Name="Counter" Foreground="#96E6CC" HorizontalAlignment="Right" FontSize="12"/>
                 </DockPanel>
             </StackPanel>
-            <Grid Grid.Row="1" Margin="12,0">
+            <Grid x:Name="HistoryArea" Grid.Row="1" Margin="12,0">
                 <TextBlock x:Name="NoHistory" Text="还没有会话" Margin="12,9" Foreground="#9EB8BB" FontSize="13"/>
                 <ListBox x:Name="History" Background="Transparent" BorderThickness="0" SelectionChanged="SelectJob"
                          ScrollViewer.HorizontalScrollBarVisibility="Disabled" HorizontalContentAlignment="Stretch"
@@ -101,11 +103,16 @@
                     </DataTemplate></ListBox.ItemTemplate>
                 </ListBox>
             </Grid>
-            <StackPanel Grid.Row="2" Margin="20,20,20,24">
-                <Border Height="1" Background="#315056" Margin="0,0,0,16"/>
-                <TextBlock Text="DeepSeek API" FontFamily="Segoe UI" Foreground="White" FontWeight="SemiBold"/>
+            <StackPanel x:Name="SidebarFooter" Grid.Row="2" Margin="20,20,20,24">
+                <Border x:Name="FooterDivider" Height="1" Background="#315056" Margin="0,0,0,16"/>
+                <TextBlock x:Name="ApiTitle" Text="DeepSeek API" FontFamily="Segoe UI" Foreground="White" FontWeight="SemiBold"/>
                 <TextBlock x:Name="KeyState" Text="正在连接本地服务…" TextWrapping="Wrap" Foreground="#BCD1D2" FontSize="12" Margin="0,5,0,12"/>
-                <Button x:Name="Settings" Content="密钥设置" Click="OpenSettings" IsEnabled="False" Background="#21474E" BorderThickness="0" Foreground="White"/>
+                <Button x:Name="Settings" Click="OpenSettings" IsEnabled="False" Background="#21474E" BorderThickness="0" Foreground="White" AutomationProperties.Name="设置" ToolTip="设置">
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
+                        <TextBlock x:Name="SettingsGlyph" Text="&#xE713;" FontFamily="Segoe MDL2 Assets" FontSize="18" Foreground="White" VerticalAlignment="Center" Visibility="Collapsed"/>
+                        <TextBlock x:Name="SettingsText" Text="设置" VerticalAlignment="Center"/>
+                    </StackPanel>
+                </Button>
             </StackPanel>
         </Grid>
         <Grid Grid.Column="1" Margin="30,22,30,20">
@@ -210,5 +217,26 @@
             <TextBlock Grid.Row="4" Text="内容由 AI 生成，请核对关键知识点。提交前请移除学生姓名、联系方式等个人信息。" Foreground="{StaticResource Muted}" Margin="0,12,0,0" FontSize="12" TextWrapping="Wrap"/>
         </Grid>
         <local:CaptionButtons Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Top"/>
+        <Button x:Name="SidebarToggle" Grid.ColumnSpan="2" HorizontalAlignment="Left" VerticalAlignment="Top"
+                Width="16" Height="104" Margin="258,211,0,0" Click="ToggleSidebar" Background="#D6D6D6"
+                BorderThickness="0" Padding="0" Focusable="False" ToolTip="收起侧栏" AutomationProperties.Name="收起侧栏">
+            <Button.Template>
+                <ControlTemplate TargetType="Button">
+                    <Border x:Name="HandleSurface" Background="{TemplateBinding Background}" CornerRadius="0,8,8,0">
+                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="HandleSurface" Property="Background" Value="#C8C8C8"/></Trigger>
+                        <Trigger Property="IsPressed" Value="True"><Setter TargetName="HandleSurface" Property="Background" Value="#BCBCBC"/></Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Button.Template>
+            <Path x:Name="SidebarGlyph" Width="8" Height="14" Stretch="Uniform" Stroke="#7D7D7D" StrokeThickness="2"
+                  StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                  RenderTransformOrigin="0.5,0.5" HorizontalAlignment="Center" VerticalAlignment="Center"
+                  Data="M7,1 L1,7 L7,13">
+                <Path.RenderTransform><ScaleTransform x:Name="SidebarGlyphFlip" ScaleX="1"/></Path.RenderTransform>
+            </Path>
+        </Button>
     </Grid>
 </Window>

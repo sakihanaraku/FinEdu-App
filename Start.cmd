@@ -38,14 +38,24 @@ if errorlevel 1 goto pip_failed
 if errorlevel 1 goto pip_failed
 
 :deps_ready
-rem --- 4. Build the desktop app only when the Release executable is missing. ---
-if exist "%APP%" goto app_ready
-echo Building desktop\FinEduApp.csproj ^(Release^) ...
+rem --- 4. Build the desktop app when the Release executable is missing, and ---
+rem ---    run an incremental build on every start so source changes are picked up. ---
 set "DOTNET=dotnet"
 if exist ".tools\sdk\dotnet.exe" set "DOTNET=.tools\sdk\dotnet.exe"
+if exist "%APP%" goto incremental_build
+echo Building desktop\FinEduApp.csproj ^(Release^) ...
 "%DOTNET%" build desktop\FinEduApp.csproj -c Release
 if errorlevel 1 goto build_failed
 if not exist "%APP%" goto build_failed
+goto app_ready
+
+:incremental_build
+rem --- Incremental build picks up desktop source changes; if dotnet/SDK is ---
+rem --- unavailable or the exe is locked by a running instance, keep the ---
+rem --- existing executable so Start.cmd still launches. ---
+"%DOTNET%" build desktop\FinEduApp.csproj -c Release --nologo -v:quiet >nul 2>&1
+if exist "%APP%" goto app_ready
+goto build_failed
 
 :app_ready
 rem --- 5. Warn early when the .NET 8 Desktop Runtime cannot be found. ---

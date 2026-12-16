@@ -6,6 +6,7 @@
 
 ### 新增
 
+- 侧栏与内容区颜色分界处新增浅灰色竖向收起把手（`SidebarToggle`，位于窗口自上而下约 1/3 处）：点击后侧栏宽度由 258 收至 76，收起态仅保留品牌 Logo 图标、「＋」新建任务方形按钮与方形齿轮设置按钮；隐藏品牌文字、会话记录区与 DeepSeek API 状态区；再次点击展开恢复。
 - 结果区与知识答疑对话气泡加入本地离线 **Markdown 与 LaTeX 数学公式渲染**：
   - 新增 `desktop/MarkdownView.xaml`（`.cs`）、`desktop/MarkdownRenderer.cs`、`desktop/LatexRenderer.cs`，引入 NuGet 依赖 `Markdig 1.6.0` 与 `WpfMath 2.1.0`。
   - 支持标题（H1–H6）、加粗/斜体/删除线、行内代码胶囊、有序/无序与任务列表、引用块、圆角 GFM 表格（支持列对齐与横向滚动）、带语言标头与「复制」按钮的代码块、分割线。
@@ -15,6 +16,9 @@
 
 ### 变更
 
+- `Start.cmd` 已存在 exe 时改为每次启动静默执行增量构建（`dotnet build desktop\FinEduApp.csproj -c Release`），SDK 不可用或 exe 被运行中的实例锁住时回退现有 exe，避免改了界面后仍启动旧版本。
+- 设置窗口左侧导航项的 UIA 名称改为纯标题文本（`密钥设置` 等），便于自动化读取。
+- 主界面左下角「密钥设置」按钮改为「设置」，点击打开新的设置窗口（`desktop/SettingsWindow.xaml`/`.cs`）：左侧为功能导航（密钥设置、关于 FinEdu），右侧为详细设置区；原密钥设置对话框拆分为可复用的 `desktop/KeySettings.xaml`/`.cs` 用户控件并作为「密钥设置」页内容，「关于 FinEdu」页暂留空占位；删除 `desktop/KeyWindow.xaml`/`.cs`。
 - 更新后端系统提示词 `SYSTEM_SUFFIX`（`backend/agent.py` 及对应测试 `tests/test_service.py`），引导模型使用清晰的中文 Markdown（含表格、代码块）与 LaTeX 公式作答。
 - 重截多轮对话预览图 `FinEdu-chat.png` 以展示 Markdown 代码块、深青气泡内反色 LaTeX 与块级数学公式效果。
 
