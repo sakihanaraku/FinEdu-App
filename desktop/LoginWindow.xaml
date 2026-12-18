@@ -84,6 +84,19 @@
                                  VerticalContentAlignment="Center" PasswordChar="●" AutomationProperties.Name="确认密码"/>
                 </Border>
             </StackPanel>
+            <StackPanel x:Name="KeyPanel" Visibility="Collapsed">
+                <Grid Margin="0,18,0,7">
+                    <TextBlock x:Name="KeyLabel" Text="DeepSeek API Key（选填）" VerticalAlignment="Center"/>
+                    <Button x:Name="GetKeyLink" Content="获取密钥" Click="OpenKeyConsole" HorizontalAlignment="Right"
+                            VerticalAlignment="Center" Background="Transparent" BorderThickness="0" Foreground="{StaticResource Teal}"
+                            Padding="4,1" FontSize="13" ToolTip="在浏览器中打开 DeepSeek 开放平台"
+                            AutomationProperties.AutomationId="GetKeyLink" AutomationProperties.Name="获取 DeepSeek 密钥"/>
+                </Grid>
+                <local:MaskedApiKeyBox x:Name="RegistrationKeyBox" InputAutomationId="RegistrationKey" InputName="DeepSeek API Key"
+                                       Placeholder="sk-… 选填，可稍后在设置中配置"/>
+                <TextBlock x:Name="KeyHint" Margin="0,6,0,0" FontSize="12" Foreground="{StaticResource Muted}" TextWrapping="Wrap"
+                           Text="密钥仅加密保存在本机，界面只显示前 6 位；不填也可以注册，之后可在「设置 → 密钥设置」中配置。"/>
+            </StackPanel>
             <Grid Margin="0,6,0,8" MinHeight="19">
                 <TextBlock x:Name="Error" Foreground="#AB391F" FontSize="13" TextWrapping="Wrap"/>
                 <TextBlock x:Name="RegistrationSuccess" Foreground="#287B60" FontSize="13" TextWrapping="Wrap"/>

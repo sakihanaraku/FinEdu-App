@@ -692,7 +692,8 @@ class SharingRestartE2ETests(unittest.TestCase):
                            503, MSG_STORAGE)
         status = teacher.get('/status')
         self.assertEqual(status.status_code, 200, status.text)
-        self.assertEqual(set(status.json()), {'configured', 'loadError', 'stored'})
+        self.assertEqual(set(status.json()), {'configured', 'loadError', 'stored', 'masked',
+                                                       'source', 'updatedAt', 'demo'})
         state = teacher.get('/auth/state')
         self.assertEqual(state.status_code, 200, state.text)
         self.assertTrue(state.json()['initialized'])

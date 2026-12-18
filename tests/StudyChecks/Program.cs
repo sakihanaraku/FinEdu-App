@@ -1,5 +1,7 @@
 using System.IO;
 using System.IO.Compression;
+using System.Security;
+using System.Security.Cryptography;
 using System.Text;
 using System.Xml.Linq;
 using DocumentFormat.OpenXml.Packaging;
@@ -9,6 +11,13 @@ using FinEduApp;
 static void Check(bool ok, string label)
 {
     if (!ok) throw new InvalidOperationException(label);
+}
+
+static SecureString SecretOf(string value)
+{
+    var secret = new SecureString();
+    foreach (var c in value) secret.AppendChar(c);
+    return secret;
 }
 
 static void Validate(OpenXmlPackage package)
@@ -296,6 +305,42 @@ finally
     if (Directory.Exists(appDir)) Directory.Delete(appDir);
     isolatedSuggestion.Delete();
 }
+
+// ---------------------------------------------------------------- DeepSeek key masking
+Check(KeyMask.Preview(null) == null && KeyMask.Preview("") == null && KeyMask.Preview("   ") == null, "keymask empty");
+Check(KeyMask.Clean("  sk-abc  ") == "sk-abc" && KeyMask.Clean("   ") == null && KeyMask.Clean(null) == null, "keymask clean");
+Check(KeyMask.Preview("abc") == "abc", "keymask short keeps at most its own characters");
+Check(KeyMask.Preview("  abc  ") == "abc", "keymask short trims");
+Check(KeyMask.Preview("abcdef") == "abcdef", "keymask six visible");
+var keyMasked = KeyMask.Preview("  sk-abc-unit-test-only-111  ");
+var keyMaskExpected = "sk-abc" + new string(KeyMask.MaskChar, KeyMask.MaskLength);
+Check(keyMasked == keyMaskExpected, "keymask prefix and mask");
+Check(KeyMask.Preview("sk-abcX2345678901234567890") == keyMaskExpected, "keymask fixed mask length hides real length");
+Check(KeyMask.Preview("sk-abcX2345678901234567890")!.Length == KeyMask.VisiblePrefix + KeyMask.MaskLength, "keymask total length fixed");
+Check(!keyMasked!.Contains("unit-test") && !keyMasked.Contains('1'), "keymask hides everything after six");
+Check(KeyMask.Preview(0, _ => 'x') == null && KeyMask.Preview(-1, _ => 'x') == null, "keymask accessor empty");
+var keyMaskCalls = 0;
+var keyMaskedAccessor = KeyMask.Preview(40, i => { keyMaskCalls++; return (char)('a' + i); });
+Check(keyMaskCalls == KeyMask.VisiblePrefix, "keymask reads only the visible prefix");
+Check(keyMaskedAccessor == "abcdef" + new string(KeyMask.MaskChar, KeyMask.MaskLength), "keymask accessor preview");
+
+// ---------------------------------------------------------------- DeepSeek key envelope encoding
+// The backend unprotects the key and requires 8-512 printable ASCII bytes, not UTF-16LE like passwords.
+var envelopeKeyText = "sk-abc-unit-test-only-1";
+var keyEnvelope = Backend.ProtectKey(SecretOf(envelopeKeyText));
+var keyEnvelopeBytes = ProtectedData.Unprotect(keyEnvelope, null, DataProtectionScope.CurrentUser);
+Check(keyEnvelopeBytes.Length == envelopeKeyText.Length, "key envelope length is characters, not UTF-16 code units");
+Check(!keyEnvelopeBytes.Contains((byte)0), "key envelope has no UTF-16 NUL bytes");
+Check(Encoding.ASCII.GetString(keyEnvelopeBytes) == envelopeKeyText, "key envelope carries printable ASCII bytes");
+Check(keyEnvelopeBytes.All(b => b is >= 33 and <= 126), "key envelope bytes are 33..126");
+foreach (var invalidKey in new[] { "short", "sk-abc unit-test-only-1", "sk-abc\u00e9-unit-test-only-1", "sk-abc\t-unit-test-only-1", new string('a', 513) })
+{
+    var rejected = false;
+    try { Backend.ProtectKey(SecretOf(invalidKey)); }
+    catch (ServiceError) { rejected = true; }
+    Check(rejected, "invalid key rejected before sending (" + invalidKey.Length + ")");
+}
+Check(Backend.ProtectKey(SecretOf("sk-abc-unit-test-only-1")).Length > 0, "valid key accepted");
 
 Console.WriteLine("Study reminder and Open XML checks passed.");
 await SharingChecks.Run();

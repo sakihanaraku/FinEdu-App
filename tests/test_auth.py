@@ -65,9 +65,12 @@ class AuthTests(unittest.IsolatedAsyncioTestCase):
     def use(self, token):
         self.client.headers['X-FinEdu-Auth'] = token
 
-    async def register(self, name='小林_01', email='lin+study@example.org', password='课本-Pass!'):
-        return await self.client.post('/auth/register', json={
-            'username': name, 'email': email, 'password': base64.b64encode(secret(password)).decode()})
+    async def register(self, name='小林_01', email='lin+study@example.org', password='课本-Pass!', key=None):
+        payload = {'username': name, 'email': email,
+                   'password': base64.b64encode(secret(password)).decode()}
+        if key is not None:
+            payload['key'] = base64.b64encode(envelope(key)).decode()
+        return await self.client.post('/auth/register', json=payload)
 
     async def test_registration_persists_without_signing_in_or_returning_email(self):
         r = await self.register()
@@ -125,7 +128,7 @@ class AuthTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_active_student_tokens_keep_separate_workspaces_and_keys(self):
         with patch.dict(os.environ, {SECRET_ENV: 'sk-unit-test-only'}):
-            self.assertEqual((await self.register()).status_code, 201)
+            self.assertEqual((await self.register(key=b'sk-unit-test-only')).status_code, 201)
             first = await self.login('小林_01', '课本-Pass!')
         with patch.dict(os.environ, {SECRET_ENV: ''}):
             self.assertEqual((await self.register('小华', 'hua@example.org')).status_code, 201)
@@ -135,7 +138,8 @@ class AuthTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await self.client.get('/workspace')).json()['total'], 0)
             self.use(first)
             self.assertTrue((await self.client.get('/status')).json()['configured'])
-            root = next(self.path.parent.glob('profiles/*/secret.dpapi')).parent
+            salt = AccountStore(self.path).get('小林_01')['salt']
+            root = self.path.parent / 'profiles' / hashlib.sha256(salt).hexdigest()[:32]
             profile = root / 'workspaces' / 'student' / 'study-coach' / 'profile.md'
             profile.parent.mkdir(parents=True, exist_ok=True)
             profile.write_text('仅小林可见', encoding='utf-8')
@@ -156,7 +160,7 @@ class AuthTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('student'.encode('utf-16-le'), raw)
         self.assertFalse(self.legacy.exists())
         with closing(sqlite3.connect(self.path)) as db:
-            self.assertEqual(db.execute('PRAGMA user_version').fetchone(), (2,))
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone(), (3,))
             rows = db.execute('SELECT * FROM accounts ORDER BY rowid')
             self.assertEqual([col[0] for col in rows.description],
                              ['username', 'algorithm', 'iterations', 'salt', 'password_hash', 'email'])

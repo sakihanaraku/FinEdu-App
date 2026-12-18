@@ -151,7 +151,7 @@ public partial class SettingsWindow : Window
         panel.Children.Add(AboutCard(ink, muted, line, "本机数据", [
             $"当前账户数据目录：{service.AccountRoot}",
             $"账户数据库：{Path.Combine(Backend.DataRoot, "account.sqlite3")}。保存用户名、注册邮箱和加盐口令哈希，不含明文口令。",
-            "密钥密文 secret.dpapi：由当前 Windows 账户的 DPAPI 与登录口令派生的熵加密，没有正确口令无法解开。",
+            "DeepSeek 密钥：在「密钥设置」中保存，经当前 Windows 账户的 DPAPI 与登录口令派生的熵加密后保存在本机；界面只显示前 6 位，不显示也不复制完整密钥。",
             "对话与任务记录只保存在内存中，关闭应用后即清空。"
         ]));
         panel.Children.Add(AboutCard(ink, muted, line, "第三方许可", [

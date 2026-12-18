@@ -7,7 +7,7 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../../desktop/Backend.cs;../../desktop/SharingApi.cs;../../desktop/StudyOffice.cs;../../desktop/StudyReminders.cs;../../desktop/SuggestionText.cs;../../desktop/LatexOmml.cs;../../desktop/LatexText.cs;../../desktop/WorksheetDocx.cs" />
+    <Compile Include="../../desktop/Backend.cs;../../desktop/KeyMask.cs;../../desktop/SharingApi.cs;../../desktop/StudyOffice.cs;../../desktop/StudyReminders.cs;../../desktop/SuggestionText.cs;../../desktop/LatexOmml.cs;../../desktop/LatexText.cs;../../desktop/WorksheetDocx.cs" />
     <PackageReference Include="DocumentFormat.OpenXml" Version="3.1.0" />
   </ItemGroup>
 </Project>

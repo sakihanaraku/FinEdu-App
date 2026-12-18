@@ -538,8 +538,8 @@ public partial class MainWindow : Window
         Settings.IsEnabled = true;
         if (service.Username is { } name) SetAccountState(name, $"已登录：{name}");
         else SetAccountState("未登录");
-        KeyState.Text = status.LoadError ? "密钥不可用，请检查环境变量 FINEDU_DEEPSEEK_KEY 后重启。" :
-            !status.Configured ? "尚未配置密钥（设置环境变量 FINEDU_DEEPSEEK_KEY 后重启）" :
+        KeyState.Text = status.LoadError ? "密钥无法解密，请前往「设置 → 密钥设置」重新保存。" :
+            !status.Configured ? "尚未配置密钥 · 前往「设置 → 密钥设置」配置" :
             status.Stored ? "已配置 · 账户绑定加密保存" : "已配置 · 仅本次运行（加密保存失败）";
         return RefreshModelsAsync();
     }
@@ -572,7 +572,7 @@ public partial class MainWindow : Window
         }
         if (!status.Configured)
         {
-            SetModelState("配置密钥后加载模型（设置环境变量 FINEDU_DEEPSEEK_KEY 后重启）", false, false, false);
+            SetModelState("配置密钥后加载模型（设置 → 密钥设置）", false, false, false);
             return;
         }
         SetModelState("正在读取 DeepSeek 模型列表…", false, true, false);
@@ -730,7 +730,8 @@ public partial class MainWindow : Window
         }
         var dialog = new SettingsWindow(service, status, lifetime.Token) { Owner = this };
         dialog.SuggestionChanged += ApplySuggestionSetting;
-        if (dialog.ShowDialog() == true && dialog.Changed) { status = dialog.Current; await ShowStatusAsync(); }
+        dialog.ShowDialog();
+        if (dialog.Changed) { status = dialog.Current; await ShowStatusAsync(); }
         dialog.SuggestionChanged -= ApplySuggestionSetting;
         suggestionSettings = SuggestionSettings.Load();
         UpdateSuggestionView(immediate: true);

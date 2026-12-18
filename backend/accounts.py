@@ -8,8 +8,11 @@ import secrets
 import sqlite3
 import tempfile
 from contextlib import closing, contextmanager
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from time import monotonic
+
+from .vault import dpapi, valid_key
 
 DEMO_ACCOUNTS = ('teacher', 'student')
 ALGORITHM = 'pbkdf2_sha256'
@@ -26,7 +29,19 @@ MAX_TOKENS = 8
 MAX_FAILURES = 5
 FAILURE_WINDOW = 60.0
 SECRET_CONTEXT = b'finedu-secret-v1'
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
+PROVIDER = 'deepseek'
+KEY_INVALID_MESSAGE = '密钥格式不正确，请检查后重试。'
+CREDENTIAL_TABLE_SQL = '''CREATE TABLE IF NOT EXISTS account_credentials (
+    username TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    encrypted_key BLOB,
+    encryption_version INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (username, provider),
+    FOREIGN KEY (username) REFERENCES accounts(username) ON DELETE CASCADE
+)'''
 
 
 class AccountError(Exception):
@@ -83,6 +98,32 @@ def _derive(password: bytes, salt: bytes, iterations: int) -> bytes:
 def derive_secret_entropy(password: bytes, salt: bytes) -> bytes:
     """Entropy for the account-bound DeepSeek key: same password, separate derivation context."""
     return hashlib.pbkdf2_hmac('sha256', password, salt + SECRET_CONTEXT, ITERATIONS, dklen=32)
+
+
+def seal_credential(key: bytes, password: bytes, salt: bytes) -> bytes:
+    """Seal the provider key with entropy derived from the account password and salt."""
+    return dpapi(key, decrypt=False, entropy=derive_secret_entropy(password, salt))
+
+
+def unseal_credential(encrypted: bytes, password: bytes, salt: bytes) -> bytes:
+    value = dpapi(encrypted, decrypt=True, entropy=derive_secret_entropy(password, salt))
+    if not valid_key(value):
+        raise ValueError('Invalid credential')
+    return value
+
+
+def _timestamp(previous: str | None = None) -> str:
+    """UTC ISO8601 with microseconds, strictly increasing per stored row."""
+    now = datetime.now(timezone.utc)
+    text = now.isoformat(timespec='microseconds').replace('+00:00', 'Z')
+    if previous:
+        try:
+            prior = datetime.fromisoformat(previous.replace('Z', '+00:00'))
+        except ValueError:
+            prior = None
+        if prior is not None and text <= previous:
+            text = (prior + timedelta(microseconds=1)).isoformat(timespec='microseconds').replace('+00:00', 'Z')
+    return text
 
 
 def _record(algorithm, iterations, salt, digest) -> dict:
@@ -151,6 +192,7 @@ class AccountStore:
         with tempfile.TemporaryDirectory(dir=self.path.parent) as folder:
             temp = Path(folder) / 'new.sqlite3'
             with closing(sqlite3.connect(temp)) as db, db:
+                db.execute('PRAGMA foreign_keys = ON')
                 db.execute('BEGIN')
                 db.execute(f'PRAGMA user_version = {SCHEMA_VERSION}')
                 db.execute('''CREATE TABLE accounts (
@@ -161,6 +203,7 @@ class AccountStore:
                     password_hash BLOB NOT NULL CHECK(length(password_hash) = 32),
                     email TEXT COLLATE NOCASE UNIQUE
                 )''')
+                db.execute(CREDENTIAL_TABLE_SQL)
                 db.executemany('INSERT INTO accounts VALUES (?, ?, ?, ?, ?, NULL)', [
                     (name, ALGORITHM, row['iterations'], row['salt'], row['hash'])
                     for name, row in records.items()])
@@ -179,17 +222,20 @@ class AccountStore:
             raise ValueError('Invalid account database size')
         uri = self.path.absolute().as_uri() + ('?mode=rw' if write else '?mode=ro')
         with closing(sqlite3.connect(uri, uri=True)) as db, db:
+            db.execute('PRAGMA foreign_keys = ON')
             if write:
                 page_size = db.execute('PRAGMA page_size').fetchone()[0]
                 db.execute(f'PRAGMA max_page_count = {MAX_DATABASE_BYTES // page_size}')
             db.execute('BEGIN IMMEDIATE' if write else 'BEGIN')
             version = db.execute('PRAGMA user_version').fetchone()[0]
-            if version not in (1, SCHEMA_VERSION):
+            if version not in (1, 2, SCHEMA_VERSION):
                 raise ValueError('Unsupported account schema')
-            if write and version == 1:
-                # Upgrade in the same transaction as the first registration; preserve all salts.
-                db.execute('ALTER TABLE accounts ADD COLUMN email TEXT COLLATE NOCASE')
-                db.execute('CREATE UNIQUE INDEX account_email ON accounts(email)')
+            if write and version < SCHEMA_VERSION:
+                # Upgrade in place in the same transaction; preserve all salts and password hashes.
+                if version == 1:
+                    db.execute('ALTER TABLE accounts ADD COLUMN email TEXT COLLATE NOCASE')
+                    db.execute('CREATE UNIQUE INDEX account_email ON accounts(email)')
+                db.execute(CREDENTIAL_TABLE_SQL)
                 db.execute(f'PRAGMA user_version = {SCHEMA_VERSION}')
             yield db
 
@@ -217,7 +263,7 @@ class AccountStore:
                              (username,)).fetchone()
         return _record(*row) if row is not None else None
 
-    def register(self, username: str, email: str, password: bytes) -> None:
+    def register(self, username: str, email: str, password: bytes, key: bytes | None = None) -> None:
         if not re.fullmatch(r'[\w-]{1,32}', username):
             raise RegistrationError('用户名需为 1–32 位字母、数字、下划线或短横线。')
         if not valid_email(email):
@@ -226,6 +272,12 @@ class AccountStore:
             raise RegistrationError('密码不能全为空格。')
         salt = secrets.token_bytes(SALT_BYTES)
         digest = _derive(password, salt, ITERATIONS)
+        encrypted = None
+        if key is not None:
+            if not valid_key(key):
+                raise RegistrationError(KEY_INVALID_MESSAGE)
+            encrypted = seal_credential(key, password, salt)
+        now = _timestamp()
         with self._open(write=True) as db:
             # BEGIN IMMEDIATE serializes duplicate checks across independent desktop instances.
             name = username.casefold()
@@ -235,6 +287,64 @@ class AccountStore:
                 raise AlreadyRegistered('该邮箱已注册，请直接登录或更换邮箱。')
             db.execute('''INSERT INTO accounts (username, algorithm, iterations, salt, password_hash, email)
                           VALUES (?, ?, ?, ?, ?, ?)''', (username, ALGORITHM, ITERATIONS, salt, digest, email))
+            if encrypted is not None:
+                # Same transaction as the account row: either both persist or neither does.
+                db.execute('''INSERT INTO account_credentials
+                              (username, provider, encrypted_key, encryption_version, created_at, updated_at)
+                              VALUES (?, ?, ?, 1, ?, ?)''', (username, PROVIDER, encrypted, now, now))
+
+    def get_credential(self, username: str) -> dict | None:
+        """Return the credential row, or None when the account has no row yet."""
+        with self._open() as db:
+            exists = db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'account_credentials'").fetchone()
+            if exists is None:
+                return None
+            row = db.execute('''SELECT encrypted_key, encryption_version, created_at, updated_at
+                                FROM account_credentials WHERE username = ? AND provider = ?''',
+                             (username, PROVIDER)).fetchone()
+        if row is None:
+            return None
+        encrypted, version, created, updated = row
+        if version != 1 or not isinstance(created, str) or not isinstance(updated, str):
+            raise ValueError('Invalid credential record')
+        if encrypted is not None and not isinstance(encrypted, bytes):
+            raise ValueError('Invalid credential record')
+        return {'encrypted_key': encrypted, 'created_at': created, 'updated_at': updated}
+
+    def set_credential(self, username: str, encrypted_key: bytes) -> str:
+        if not isinstance(encrypted_key, bytes) or not encrypted_key:
+            raise ValueError('Invalid credential blob')
+        with self._open(write=True) as db:
+            row = db.execute('SELECT created_at, updated_at FROM account_credentials WHERE username = ? AND provider = ?',
+                             (username, PROVIDER)).fetchone()
+            updated = _timestamp(row[1] if row else None)
+            created = row[0] if row else updated
+            db.execute('''INSERT INTO account_credentials
+                          (username, provider, encrypted_key, encryption_version, created_at, updated_at)
+                          VALUES (?, ?, ?, 1, ?, ?)
+                          ON CONFLICT(username, provider) DO UPDATE SET
+                              encrypted_key = excluded.encrypted_key,
+                              encryption_version = 1,
+                              updated_at = excluded.updated_at''',
+                       (username, PROVIDER, encrypted_key, created, updated))
+        return updated
+
+    def remove_credential(self, username: str) -> str:
+        """Write a tombstone (encrypted_key = NULL) so later logins never fall back."""
+        with self._open(write=True) as db:
+            row = db.execute('SELECT created_at, updated_at FROM account_credentials WHERE username = ? AND provider = ?',
+                             (username, PROVIDER)).fetchone()
+            updated = _timestamp(row[1] if row else None)
+            created = row[0] if row else updated
+            db.execute('''INSERT INTO account_credentials
+                          (username, provider, encrypted_key, encryption_version, created_at, updated_at)
+                          VALUES (?, ?, NULL, 1, ?, ?)
+                          ON CONFLICT(username, provider) DO UPDATE SET
+                              encrypted_key = NULL,
+                              encryption_version = 1,
+                              updated_at = excluded.updated_at''',
+                       (username, PROVIDER, created, updated))
+        return updated
 
 
 STORAGE_ERRORS = (OSError, ValueError, sqlite3.Error, RecursionError)
@@ -276,15 +386,15 @@ class Auth:
                 return username
         return None
 
-    def register(self, username: str, email: str, password: bytes) -> None:
+    def register(self, username: str, email: str, password: bytes, key: bytes | None = None) -> None:
         if self.load_error:
             raise Unavailable()
         try:
-            self.store.register(username, email, password)
+            self.store.register(username, email, password, key)
         except STORAGE_ERRORS:
             raise Unavailable() from None
 
-    def login(self, username: str, password: bytes) -> tuple[str, bytes]:
+    def _check_password(self, username: str, password: bytes) -> dict:
         if self.load_error:
             raise Unavailable()
         try:
@@ -303,7 +413,18 @@ class Auth:
             seen.append(now)
             raise InvalidPassword()
         self.failures[username] = []
+        return record
+
+    def login(self, username: str, password: bytes) -> tuple[str, bytes]:
+        record = self._check_password(username, password)
         return self._issue(username), record['salt']
+
+    def verify_password(self, username: str, password: bytes) -> bytes:
+        """Re-check the current password for key management without issuing another token.
+
+        Shares the failure counter and lockout window with login.
+        """
+        return self._check_password(username, password)['salt']
 
     def logout(self, token: bytes) -> None:
         for known in list(self.tokens):

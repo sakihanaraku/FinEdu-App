@@ -11,7 +11,9 @@ using System.Text.Json.Serialization;
 
 namespace FinEduApp;
 
-internal record Status(bool Configured, bool LoadError, bool Stored);
+internal record Status(bool Configured, bool LoadError, bool Stored, string? Masked = null, string? Source = null,
+    string? UpdatedAt = null, bool Demo = false);
+internal record KeyTestResult(bool Ok, string Message, int Models = 0);
 internal record AuthState(bool Initialized, bool Authenticated, bool LoadError, string[]? Accounts = null);
 internal record AuthSession(string Token, string Username, string? Profile);
 internal record ModelInfo(string Id, string Name, string[] Levels, string? DefaultLevel, int? Limit, int? ContextWindow)
@@ -171,10 +173,40 @@ internal sealed partial class Backend : IDisposable
     public Task<AuthState> Login(string username, SecureString password, CancellationToken ct) =>
         Authenticate("auth/login?username=" + Uri.EscapeDataString(username), password, ct);
 
-    public Task Register(string username, string email, SecureString password, CancellationToken ct) =>
-        Send<RegistrationResult>(HttpMethod.Post, "auth/register", new ByteArrayContent(
-            JsonSerializer.SerializeToUtf8Bytes(new { username, email, password = Convert.ToBase64String(Protect(password)) }))
-            { Headers = { ContentType = new("application/json") } }, ct);
+    public Task Register(string username, string email, SecureString password, SecureString? key, CancellationToken ct)
+    {
+        var payload = new Dictionary<string, object>
+        {
+            ["username"] = username, ["email"] = email,
+            ["password"] = Convert.ToBase64String(Protect(password))
+        };
+        // The key is optional: an omitted field keeps registrations without a key byte-for-byte compatible.
+        if (key is { Length: > 0 }) payload["key"] = Convert.ToBase64String(ProtectKey(key));
+        return Send<RegistrationResult>(HttpMethod.Post, "auth/register", JsonBody(payload), ct);
+    }
+
+    public Task<Status> SaveKey(SecureString password, SecureString key, CancellationToken ct) =>
+        Send<Status>(HttpMethod.Put, "key", JsonBody(new Dictionary<string, object>
+        {
+            ["password"] = Convert.ToBase64String(Protect(password)),
+            ["key"] = Convert.ToBase64String(ProtectKey(key))
+        }), ct);
+
+    public Task<Status> RemoveKey(SecureString password, CancellationToken ct) =>
+        Send<Status>(HttpMethod.Delete, "key", JsonBody(new Dictionary<string, object>
+        {
+            ["password"] = Convert.ToBase64String(Protect(password))
+        }), ct);
+
+    public Task<KeyTestResult> TestKey(SecureString? key, CancellationToken ct)
+    {
+        var payload = new Dictionary<string, object>();
+        if (key is { Length: > 0 }) payload["key"] = Convert.ToBase64String(ProtectKey(key));
+        return Send<KeyTestResult>(HttpMethod.Post, "key/test", JsonBody(payload), ct);
+    }
+
+    private static ByteArrayContent JsonBody(object payload) =>
+        new(JsonSerializer.SerializeToUtf8Bytes(payload)) { Headers = { ContentType = new("application/json") } };
 
     private async Task<AuthState> Authenticate(string path, SecureString password, CancellationToken ct)
     {
@@ -225,6 +257,34 @@ internal sealed partial class Backend : IDisposable
         finally { CryptographicOperations.ZeroMemory(plain); }
     }
 
+    /// <summary>
+    /// Wraps an API key with DPAPI. Passwords travel as UTF-16LE, but the backend expects key bytes
+    /// to be 8–512 printable ASCII bytes, so the SecureString is narrowed character by character
+    /// without ever creating a managed string. Intermediate buffers are wiped immediately.
+    /// </summary>
+    internal static byte[] ProtectKey(SecureString key)
+    {
+        if (key.Length is < 8 or > 512) throw new ServiceError("密钥格式不正确，请检查后重试。");
+        var raw = ToBytes(key);
+        var ascii = new byte[key.Length];
+        try
+        {
+            for (var i = 0; i < ascii.Length; i++)
+            {
+                var lo = raw[i * 2];
+                if (raw[i * 2 + 1] != 0 || lo is < 33 or > 126)
+                    throw new ServiceError("密钥格式不正确，请检查后重试。");
+                ascii[i] = lo;
+            }
+            return ProtectedData.Protect(ascii, null, DataProtectionScope.CurrentUser);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(raw);
+            CryptographicOperations.ZeroMemory(ascii);
+        }
+    }
+
     internal static bool PasswordsMatch(SecureString left, SecureString right)
     {
         if (left.Length != right.Length) return false;
@@ -240,29 +300,44 @@ internal sealed partial class Backend : IDisposable
         using var request = new HttpRequestMessage(method, new Uri(origin!, path)) { Content = body };
         using var response = await http.SendAsync(request, ct).ConfigureAwait(false);
         // A wrong password on /auth/login is an ordinary 401; anywhere else it means the token is gone.
-        if (response.StatusCode == HttpStatusCode.Unauthorized
-            && !path.StartsWith("auth/login", StringComparison.Ordinal))
+        if (response.StatusCode == HttpStatusCode.Unauthorized)
         {
-            if (request.Headers.TryGetValues("X-FinEdu-Auth", out var sent) &&
-                http.DefaultRequestHeaders.TryGetValues("X-FinEdu-Auth", out var active) && sent.SequenceEqual(active))
-                authLost = true;
-            throw new AuthRequired("登录已失效，请点击左下角账户重新登录。");
+            // Changing or removing a key re-checks the current password with 401. Only the
+            // middleware's "not signed in" detail means the session itself was lost.
+            if (path == "key" && method != HttpMethod.Get)
+            {
+                var keyDenied = await ReadDetail(response, ct).ConfigureAwait(false);
+                if (keyDenied is not null && keyDenied != "请先登录。") throw new ServiceError(keyDenied);
+            }
+            if (!path.StartsWith("auth/login", StringComparison.Ordinal))
+            {
+                if (request.Headers.TryGetValues("X-FinEdu-Auth", out var sent) &&
+                    http.DefaultRequestHeaders.TryGetValues("X-FinEdu-Auth", out var active) && sent.SequenceEqual(active))
+                    authLost = true;
+                throw new AuthRequired("登录已失效，请点击左下角账户重新登录。");
+            }
         }
         if (!response.IsSuccessStatusCode)
         {
-            var message = $"本地服务错误（{(int)response.StatusCode}）。";
-            try
-            {
-                var problem = await response.Content.ReadFromJsonAsync<JsonElement>(ct).ConfigureAwait(false);
-                if (problem.ValueKind == JsonValueKind.Object
-                    && problem.TryGetProperty("detail", out var detail)
-                    && detail.ValueKind == JsonValueKind.String)
-                    message = detail.GetString() ?? message;
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException) { }
+            var message = await ReadDetail(response, ct).ConfigureAwait(false)
+                ?? $"本地服务错误（{(int)response.StatusCode}）。";
             throw new ServiceError(message);
         }
         return await response.Content.ReadFromJsonAsync<T>(ct).ConfigureAwait(false) ?? throw new ServiceError("本地服务响应为空。");
+    }
+
+    private static async Task<string?> ReadDetail(HttpResponseMessage response, CancellationToken ct)
+    {
+        try
+        {
+            var problem = await response.Content.ReadFromJsonAsync<JsonElement>(ct).ConfigureAwait(false);
+            if (problem.ValueKind == JsonValueKind.Object
+                && problem.TryGetProperty("detail", out var detail)
+                && detail.ValueKind == JsonValueKind.String)
+                return detail.GetString();
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException) { }
+        return null;
     }
 
     private sealed record ModelList(ModelInfo[] Models);

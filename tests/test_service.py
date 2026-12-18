@@ -20,6 +20,10 @@ from backend.vault import Vault, dpapi
 
 KEY = b'fake-unit-test-key'
 PASSWORD = 'teacher'
+
+
+def masked(key: bytes) -> str:
+    return key[:6].decode() + '•' * 8
 SESSION = {'X-FinEdu-Session': 'test-session'}
 PROMPT = {'mode': 'quiz', 'prompt': '生成一道小学算术题', 'model': 'test-text-model', 'effort': 'none'}
 SYSTEM_SUFFIX = '优先用清晰的中文 Markdown（小标题、列表、表格、代码块）作答，数学公式使用 LaTeX（行内用 $...$，独立公式用 $$...$$）。对不确定的信息明确说明。'
@@ -136,7 +140,8 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_credentials_and_provider_contract(self):
         await self.configure()
-        self.assertEqual(self.vault.saved, KEY)
+        # Environment keys are session-only and are never sealed to the vault.
+        self.assertIsNone(self.vault.saved)
         self.release.set()
         path = await self.submit()
         answer = await self.client.get(path)
@@ -151,13 +156,14 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(json.loads(req.content)['thinking'], {'type': 'disabled'})
         self.assertEqual(json.loads(req.content)['messages'][-1]['content'], PROMPT['prompt'])
         self.assertNotIn(KEY, (await self.client.get('/status')).content)
-        # Signing out drops the key from memory; the next login without the environment variable
-        # unseals the stored blob with entropy derived from the account password.
+        # Signing out drops the key from memory; without the environment variable or a database
+        # credential the next login has no key.
         self.assertEqual((await self.client.delete('/auth/logout')).json(), {'authenticated': False})
         self.assertEqual((await self.client.get('/status')).status_code, 401)
         await self.sign_in(None)
         self.assertEqual((await self.client.get('/status')).json(),
-                         {'configured': True, 'loadError': False, 'stored': True})
+                         {'configured': False, 'loadError': False, 'stored': False, 'masked': None,
+                          'source': 'none', 'updatedAt': None, 'demo': True})
 
     async def test_model_catalog_and_generation_options(self):
         await self.configure()
@@ -389,7 +395,7 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.requests), 4)
         paths.append(await self.submit())
         await self.sign_in(b'new-testing-key')
-        self.assertEqual(self.vault.saved, b'new-testing-key')
+        self.assertIsNone(self.vault.saved)
         for path in paths:
             self.assertEqual((await self.client.get(path)).json()['state'], 'cancelled')
 
@@ -469,7 +475,9 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
         await self.sign_in(b'new-testing-key')
         # The session keeps working, but the UI must not claim the key was sealed.
         self.assertEqual((await self.client.get('/status')).json(),
-                         {'configured': True, 'loadError': False, 'stored': False})
+                         {'configured': True, 'loadError': False, 'stored': False,
+                          'masked': masked(b'new-testing-key'), 'source': 'environment',
+                          'updatedAt': None, 'demo': True})
         self.assertEqual((await self.client.get('/models')).status_code, 200)
         second = await self.submit()
         self.assertEqual((await self.client.get(second)).json()['state'], 'completed')
@@ -477,11 +485,16 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_environment_key_is_sealed_per_account(self):
         await self.sign_in(KEY)
-        self.assertEqual(self.vault.saved, KEY)
-        # Without the variable the stored blob is unsealed again by the account password.
+        # Environment keys are session-only: they are never sealed to the vault or database.
+        self.assertIsNone(self.vault.saved)
+        self.assertEqual((await self.client.get('/status')).json(),
+                         {'configured': True, 'loadError': False, 'stored': False,
+                          'masked': masked(KEY), 'source': 'environment', 'updatedAt': None, 'demo': True})
+        # Without the variable there is no stored key to unseal.
         await self.sign_in(None)
         self.assertEqual((await self.client.get('/status')).json(),
-                         {'configured': True, 'loadError': False, 'stored': True})
+                         {'configured': False, 'loadError': False, 'stored': False, 'masked': None,
+                          'source': 'none', 'updatedAt': None, 'demo': True})
         # An unusable environment value is refused instead of being stored.
         with mock.patch.dict(os.environ, {SECRET_ENV: 'short'}):
             r = await self.client.post('/auth/login?username=teacher',
@@ -489,8 +502,9 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(r.status_code, 200)
         self.client.headers['X-FinEdu-Auth'] = r.json()['token']
         self.assertEqual((await self.client.get('/status')).json(),
-                         {'configured': False, 'loadError': True, 'stored': False})
-        self.assertEqual(self.vault.saved, KEY)
+                         {'configured': False, 'loadError': True, 'stored': False, 'masked': None,
+                          'source': 'none', 'updatedAt': None, 'demo': True})
+        self.assertIsNone(self.vault.saved)
 
     async def test_unsealable_secret_reports_load_error(self):
         class BrokenVault:
@@ -507,7 +521,8 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
                                          headers=SESSION) as client:
                 await sign_in(client, None)
                 status = (await client.get('/status')).json()
-                self.assertEqual(status, {'configured': False, 'loadError': True, 'stored': False})
+                self.assertEqual(status, {'configured': False, 'loadError': True, 'stored': False,
+                                          'masked': None, 'source': 'none', 'updatedAt': None, 'demo': True})
 
 
 @unittest.skipUnless(sys.platform == 'win32', 'Windows DPAPI only')

@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Net.Mail;
 using System.Runtime.InteropServices;
 using System.Security;
@@ -97,6 +98,7 @@ public partial class LoginWindow : Window
         Password.Clear();
         ConfirmPassword.Clear();
         EmailBox.Clear();
+        RegistrationKeyBox.Clear();
         registering = !registering;
         AccountBox.Text = registering ? "" : loginName;
         Error.Text = "";
@@ -109,16 +111,26 @@ public partial class LoginWindow : Window
     {
         EmailPanel.Visibility = registering ? Visibility.Visible : Visibility.Collapsed;
         ConfirmPasswordPanel.Visibility = registering ? Visibility.Visible : Visibility.Collapsed;
+        KeyPanel.Visibility = registering ? Visibility.Visible : Visibility.Collapsed;
         Headline.Text = registering ? "注册学生账户" : (Owner == null ? "账户登录" : "切换账户");
         Hint.Text = registering ? "账户仅保存在本机，注册后用用户名登录。" : "请输入账户名与密码。";
         AccountLabel.Text = registering ? "用户名" : "账户名";
         LoginButton.Content = registering ? "注册" : (retryStartup ? "重新连接" : "登录");
         ToggleRegistration.Content = registering ? "已有账户？返回登录" : "还没有账户？注册学生账户";
         var area = SystemParameters.WorkArea;
-        var height = Math.Min(registering ? 616 : 438, area.Height);
+        var height = Math.Min(registering ? 730 : 438, area.Height);
         if (IsLoaded) Top = Math.Clamp(Top + (Height - height) / 2, area.Top, area.Bottom - height);
         Height = height;
         ContentScrollViewer.ScrollToTop();
+    }
+
+    private void OpenKeyConsole(object sender, RoutedEventArgs e)
+    {
+        try { Process.Start(new ProcessStartInfo("https://platform.deepseek.com/") { UseShellExecute = true }); }
+        catch (Exception ex) when (ex is Win32Exception or InvalidOperationException)
+        {
+            Error.Text = "无法打开浏览器，请手动访问 platform.deepseek.com 获取密钥。";
+        }
     }
 
     private static bool ValidUsername(string value) => UsernamePattern.IsMatch(value);
@@ -144,7 +156,7 @@ public partial class LoginWindow : Window
     protected override void OnClosing(CancelEventArgs e)
     {
         if (!IsEnabled) e.Cancel = true;
-        else { Password.Clear(); ConfirmPassword.Clear(); }
+        else { Password.Clear(); ConfirmPassword.Clear(); RegistrationKeyBox.Clear(); }
         base.OnClosing(e);
     }
 
@@ -181,9 +193,11 @@ public partial class LoginWindow : Window
             LoginButton.Content = "正在注册…";
             try
             {
-                await service.Register(username, EmailBox.Text.Trim(), password, lifetime);
+                using var key = RegistrationKeyBox.Value;
+                await service.Register(username, EmailBox.Text.Trim(), password, key.Length > 0 ? key : null, lifetime);
                 registering = false;
                 EmailBox.Clear();
+                RegistrationKeyBox.Clear();
                 AccountBox.Text = username;
                 UpdateRegistrationUi();
                 RegistrationSuccess.Text = "注册成功，请输入密码登录。";
