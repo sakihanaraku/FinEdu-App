@@ -330,7 +330,19 @@ def _atomic_write(path: Path, data: bytes, *, durable: bool = False) -> None:
 def _is_link(path: Path) -> bool:
     """True for symlinks and Windows junctions, which must never be followed."""
     try:
-        return path.is_symlink() or path.is_junction()
+        if path.is_symlink():
+            return True
+        is_junction = getattr(path, 'is_junction', None)
+        if is_junction is not None:
+            return is_junction()
+        # Python 3.11 has no Path.is_junction(); any reparse point is treated as a link safely.
+        if os.name != 'nt':
+            return False
+        try:
+            attributes = getattr(path.lstat(), 'st_file_attributes', 0)
+        except FileNotFoundError:
+            return False
+        return bool(attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
     except OSError:
         return True
 

@@ -1324,7 +1324,7 @@ class SharingPersistenceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(tree_snapshot(outside_root), outside_root_snapshot)
         self.assertEqual(sorted(p.name for p in root_path.parent.iterdir()),
                          ['account.json', 'sharing'])
-        self.assertTrue(root_link.is_junction() or root_link.is_symlink())
+        self.assertTrue(root_link.is_symlink() or sharing_module._is_link(root_link))
         await self.stop(inst)
 
         # Removing the link lets a fresh app on the same account path create a healthy empty store.

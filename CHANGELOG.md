@@ -108,6 +108,7 @@
 
 - **「学习档案」按钮点不动、标题行把模式栏挤动**：主窗口使用 `WindowChrome CaptionHeight="60"`，标题行落在窗口框架的标题拖拽带内；「学习档案」按钮没有声明 `WindowChrome.IsHitTestVisibleInChrome="True"`，鼠标点击被标题带吞掉（UIA 的 `InvokePattern` 会绕过命中测试，因此自动化冒烟看不出问题，人工点击却毫无反应）。同时按钮原有的 `Margin="16,7,0,0"` 会把标题行撑得比标题高，进入/退出「学习教练」模式时整条模式栏被顶下移约 6px。现在按钮改为 `Margin="16,0,0,0"` + `VerticalAlignment="Center"`（标题行高度只由标题决定，模式栏不再随模式切换位移），并加上 `WindowChrome.IsHitTestVisibleInChrome="True"`（鼠标可正常点击）。
   - `tests/ui_login.ps1` 新增 `Click-Mouse`（真实鼠标点击；UIA 调用绕过命中测试，覆盖不到标题带内的控件）与「进入教练模式时模式栏不得移动」的断言，使这类回归能被自动发现。
+- **Python 3.11 下本地服务启动失败**：`backend/sharing.py` 的 `_is_link` 直接调用 Python 3.12 才有的 `Path.is_junction()`，而 README 与 `Start.cmd` 允许使用 Python 3.11；启动时 `sharing.load()` 抛出 `AttributeError`，登录页显示「本地服务启动失败，请检查依赖后重试。」。现在 3.11 下在 Windows 用 `lstat().st_file_attributes` 的 `FILE_ATTRIBUTE_REPARSE_POINT` 兜底识别符号链接和目录联接（3.12+ 仍使用 `Path.is_junction()`），并同步修正 `tests/test_sharing_persistence.py` 的断言；`tests.test_sharing_persistence` 全部 16 项通过。
 
 ### 文档
 
