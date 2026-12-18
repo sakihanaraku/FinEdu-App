@@ -65,6 +65,13 @@ def sharing_fixture(token, vault):
                 return
         raise HTTPException(403)
 
+    # The real /sharing/v1 routes are registered by create_app first and would shadow the
+    # fixture routes above (Starlette matches in registration order), so put the fixture in front.
+    fixture = [route for route in app.router.routes
+               if route.path.startswith("/sharing/v1/") and route.endpoint in (browse, withdraw)]
+    app.router.routes[:] = fixture + [route for route in app.router.routes if route not in fixture]
+    app.openapi_schema = None
+
     return app
 
 
