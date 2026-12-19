@@ -8,7 +8,6 @@ $Here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $BuildDir = Join-Path $Here 'build'
 $ObjDir = Join-Path $BuildDir 'obj'
 $OutExe = Join-Path $BuildDir 'finedu_server_c.exe'
-$LocalAuthExe = Join-Path $BuildDir 'finedu-local-auth.exe'
 
 $SharingDir = Join-Path $Here 'sharing'
 $AuthorityDir = Join-Path $Here 'authority'
@@ -85,19 +84,6 @@ $LinkArgs = @('-o', $OutExe) + $Objects + @($SqliteDll, '-lws2_32', '-lbcrypt', 
 & $Gcc @LinkArgs
 if ($LASTEXITCODE -ne 0) { throw "gcc link failed with exit code $LASTEXITCODE" }
 
-# Local-only account verifier. It has no socket listener and is not included in
-# the remote server package.
-$LocalAuthSources = @((Join-Path $SharingDir 'util.c'), (Join-Path $SharingDir 'crypto.c'),
-                      (Join-Path $SharingDir 'accounts.c'), (Join-Path $Here 'local\auth.c'))
-$LocalObjects = @()
-foreach ($src in $LocalAuthSources) {
-    $obj = Compile-One $src 'local' @("-I$SharingDir", "-I$(Join-Path $Here 'local')")
-    $LocalObjects += $obj
-}
-$LocalLinkArgs = @('-o', $LocalAuthExe) + $LocalObjects + @($SqliteDll, '-lbcrypt', '-lcrypt32', '-lshell32')
-& $Gcc @LocalLinkArgs
-if ($LASTEXITCODE -ne 0) { throw "local auth link failed with exit code $LASTEXITCODE" }
-Write-Output "built: $LocalAuthExe"
 
 Copy-Item -LiteralPath $SqliteDll -Destination (Join-Path $BuildDir 'sqlite3.dll') -Force
 Write-Output "built: $OutExe"

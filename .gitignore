@@ -14,3 +14,12 @@ authority-c/build/
 server-c/build/
 server-c/data/
 server-c/sqlite/
+
+# Local-only inference/auth helpers and model build trees are distributed
+# outside the remote service repository.
+server-c/local-ai/
+server-c/local/
+server-c/build-local.ps1
+server-c/build/llama-src/
+server-c/build/local/
+FinEdu-CUDA/

@@ -6,8 +6,7 @@
 WPF
   └─ Python FastAPI（课程、工作区、共享适配、API 兼容）
        ├─ 本地 C worker：llama.cpp 推理（私有 stdin/stdout 管道）
-       ├─ 本地 C auth：账户库只读密码校验（同样是私有管道，构建产物为
-       │               server-c/build/finedu-local-auth.exe）
+       ├─ 本地 C auth：账户库只读密码校验（私有外部运行包）
        └─ 远端 C：在线授权、设备/组织管理、共享平台
 ```
 
@@ -21,8 +20,9 @@ WPF
 
 ## 构建与开关
 
-`server-c/build.ps1` 同时构建远端 `finedu_server_c.exe` 和本地校验器
-`finedu-local-auth.exe`。远端发布包不包含本地校验器、模型或账户数据。
+`server-c/build.ps1` 只构建远端 `finedu_server_c.exe`。本地校验器、
+llama.cpp worker 和模型属于评委机/桌面端的外部运行包，不进入远端服务端
+仓库，也不进入远端发布包。
 
 Python 默认保留原生校验作为兼容回退。要在联调机启用 C 密码校验，设置：
 
