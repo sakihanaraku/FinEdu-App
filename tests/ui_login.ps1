@@ -1,6 +1,6 @@
 ﻿# Run in Windows PowerShell after a Release build, with other FinEdu instances closed.
 using namespace System.Windows.Automation
-param([switch]$UpdatePreviews, [switch]$StudyPreview, [string]$EvidenceDir, [switch]$ApprovalPreview, [switch]$SharingPreview)
+param([switch]$UpdatePreviews, [switch]$StudyPreview, [string]$EvidenceDir, [switch]$ApprovalPreview, [switch]$SharingPreview, [switch]$OfflineCheck)
 
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
@@ -12,6 +12,7 @@ $repoBin = (Join-Path $repo 'desktop\bin').TrimEnd('\') + '\'
 $running = @(Get-Process FinEduApp -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($repoBin, [System.StringComparison]::OrdinalIgnoreCase) })
 if ($running.Count -gt 0) { throw 'Close FinEdu before testing.' }
 $data = New-Item -ItemType Directory -Path (Join-Path $env:TEMP ("FinEdu-login-" + [guid]::NewGuid()))
+$extraEnv = @{}
 if ($EvidenceDir) {
     $EvidenceDir = [IO.Path]::GetFullPath($EvidenceDir)
     $null = New-Item -ItemType Directory -Force -Path $EvidenceDir
@@ -25,6 +26,7 @@ function Start-TestApp {
     # Keep UIA geometry and preview screenshots at 96 DPI on high-DPI displays.
     $info.EnvironmentVariables['__COMPAT_LAYER'] = 'DPIUNAWARE'
     $info.EnvironmentVariables.Remove('FINEDU_DEEPSEEK_KEY')
+    foreach ($name in $extraEnv.Keys) { $info.EnvironmentVariables[$name] = $extraEnv[$name] }
     if ($ApprovalPreview -or $SharingPreview) {
         # Start the actual Release client against a test-only backend entry point in a private tree.
         $sandbox = $data.FullName
@@ -548,6 +550,69 @@ try {
     if ((Find-Control LoginButton).Current.Name -ne '登录') { throw "Startup failed: $((Find-Control Error).Current.Name)" }
     if ($ApprovalPreview) { Test-Approval; return }
     if ($SharingPreview) { Test-Sharing; return }
+    if ($OfflineCheck) {
+        # Managed-mode fixture with an unreachable authority endpoint and a valid local
+        # offline grant: automatic login must fall back to offline without user choice.
+        $fixture = @'
+import shutil, sys, time
+from pathlib import Path
+shutil.rmtree = lambda *args, **kwargs: None
+from authority import ed25519
+from authority.tokens import BINDING, POLICY, b64url_encode, key_id, sign_token
+from backend.accounts import AccountStore
+from backend.offline import OfflineGrants
+from backend.remote_authority import RemoteAuthority
+
+data = Path(sys.argv[1])
+root = data / 'FinEduApp'
+seed = bytes.fromhex('9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60')
+public = ed25519.public_key(seed)
+kid = key_id(public)
+issuer = 'finedu-authority'
+url = 'http://127.0.0.1:9'
+store = AccountStore(root / 'account.sqlite3')
+store.ensure()
+salt = store.get('student')['salt']
+policy = sign_token(seed, {'v': 1, 'typ': POLICY, 'issuer': issuer, 'kid': kid,
+                           'authorityUrl': url, 'publicKey': b64url_encode(public)})
+(data / 'pilot.token').write_text(policy, encoding='utf-8')
+authority = RemoteAuthority(issuer=issuer, public_key=public, url=url, root=root, timeout=0.5)
+now = int(time.time())
+binding = {'v': 1, 'typ': BINDING, 'iss': issuer, 'kid': kid, 'sub': 'usr_' + 'a' * 24,
+           'device': 'dev_' + 'b' * 24, 'role': 'student', 'iat': now}
+authority._write_binding('student', salt, sign_token(seed, binding), 's' * 32)
+subject = authority.subject('student', salt)
+grants = OfflineGrants(root, authority)
+grants._save(grants.path('student'), grants._entropy('student', b'student', salt, subject), now + 16, now)
+print(b64url_encode(public))
+'@
+        $trust = ($fixture | & "$repo\.venv\Scripts\python.exe" - $data.FullName)
+        if ($LASTEXITCODE -ne 0) { throw 'Offline UI fixture failed.' }
+        $extraEnv = @{
+            FINEDU_MANAGED_POLICY = (Join-Path $data.FullName 'pilot.token')
+            FINEDU_MANAGED_TRUST_KEY = "$trust".Trim()
+            FINEDU_REQUIRE_MANAGED = '1'
+        }
+        $app = Start-TestApp
+        $root = Wait-For { Get-Root } 'offline restart'
+        $null = Wait-For { (Find-Control LoginButton).Current.IsEnabled } 'backend restart'
+        if (Find-Control LoginMode) { throw 'Login mode selector is still present.' }
+        Sign-In 'student' 'student'
+        $root = Wait-For { $w = Get-Root; if ($w.Current.Name -like 'FinEdu v*') { $w } } 'offline student'
+        $null = Wait-For { (Find-Control ApiTitle).Current.Name -like '离线 · 剩余*' } 'offline countdown'
+        $null = Assert-Modes @('基本问答','练习生成','作业点评')
+        $initial = (Find-Control ApiTitle).Current.Name
+        $null = Wait-For { (Find-Control ApiTitle).Current.Name -ne $initial } 'countdown tick'
+        Click SharingButton
+        $null = Wait-For { (Find-Control LibraryTitle).Current.Name -eq '我的资源' } 'personal resources'
+        if ((Is-Shown ShareNew) -or (Find-Control Run).Current.IsEnabled) { throw 'Offline actions available.' }
+        $null = Wait-For { (Find-Control Account).Current.Name -eq '离线已锁定' } 'offline expiry'
+        if ((Is-Shown LibraryTitle) -or (Is-Shown StudyButton)) { throw 'Account content still visible.' }
+        $null = $app.CloseMainWindow()
+        Assert-Exit
+        'Offline login and expiry UI smoke passed.'
+        return
+    }
     Save-Preview 'images\FinEdu-login.png'
     Save-Evidence 'login.png'
     $loginHandle = $root.Current.NativeWindowHandle

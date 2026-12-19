@@ -899,7 +899,8 @@ class SharingService:
 
 
 def _identity(auth, bearer: Callable[[Request], bytes], request: Request) -> tuple[str, str, str]:
-    username = auth.username(bearer(request))
+    lease = getattr(request.state, 'offline', None)
+    username = lease.username if lease else auth.username(bearer(request))
     role = _role_for(username)
     if role is None:
         raise HTTPException(401, MSG_LOGIN)
@@ -923,7 +924,7 @@ def _view(resource: _Resource, user: str) -> dict:
 
 
 def add_sharing_routes(api: FastAPI, auth, bearer: Callable[[Request], bytes],
-                       service: SharingService) -> None:
+                       service: SharingService, *, relay=None) -> None:
     """Mount the six sharing routes on the local app."""
 
     def require_storage() -> None:
@@ -939,7 +940,9 @@ def add_sharing_routes(api: FastAPI, auth, bearer: Callable[[Request], bytes],
     @api.get('/sharing/v1/resources')
     async def list_resources(request: Request):
         space, user, _role = _identity(auth, bearer, request)
-        require_storage()
+        remote = relay is not None and not getattr(request.state, 'offline', None)
+        if not remote:
+            require_storage()
         query = request.query_params.get('q', '')
         try:
             if _units(query) > MAX_QUERY_UNITS:
@@ -956,13 +959,23 @@ def add_sharing_routes(api: FastAPI, auth, bearer: Callable[[Request], bytes],
         raw_mine = request.query_params.get('mine', 'false')
         if raw_mine not in ('true', 'false'):
             raise HTTPException(422, MSG_INVALID)
-        mine = raw_mine == 'true'
+        mine = raw_mine == 'true' or getattr(request.state, 'offline', None) is not None
         raw_limit = request.query_params.get('limit', '20')
         if not re.fullmatch(r'[0-9]{1,3}', raw_limit):
             raise HTTPException(422, MSG_INVALID)
         limit = int(raw_limit)
         if not 1 <= limit <= MAX_LIST_LIMIT:
             raise HTTPException(422, MSG_INVALID)
+        if remote:
+            params = {'q': query, 'mine': raw_mine, 'limit': str(limit)}
+            if kind:
+                params['kind'] = kind
+            cursor = request.query_params.get('cursor', '')
+            if len(cursor) > MAX_CURSOR_LENGTH:
+                raise HTTPException(422, MSG_INVALID)
+            if cursor:
+                params['cursor'] = cursor
+            return await relay(request, 'resources', params=params)
 
         async with service.lock:
             require_live_storage()
@@ -1010,7 +1023,8 @@ def add_sharing_routes(api: FastAPI, auth, bearer: Callable[[Request], bytes],
     @api.post('/sharing/v1/uploads', status_code=201)
     async def create_upload(request: Request):
         space, user, role = _identity(auth, bearer, request)
-        require_storage()
+        if relay is None:
+            require_storage()
         media_type = request.headers.get('content-type', '').split(';', 1)[0].strip().lower()
         if media_type != 'application/json':
             raise HTTPException(422, MSG_INVALID)
@@ -1021,6 +1035,8 @@ def add_sharing_routes(api: FastAPI, auth, bearer: Callable[[Request], bytes],
             meta = _validate_metadata(_parse_json(raw))
         except _Invalid:
             raise HTTPException(422, MSG_INVALID) from None
+        if relay is not None:
+            return await relay(request, 'uploads', data=json.dumps(meta).encode(), media='application/json')
         token_digest = _session_digest(bearer(request))
         async with service.lock:
             require_live_storage()
@@ -1046,7 +1062,8 @@ def add_sharing_routes(api: FastAPI, auth, bearer: Callable[[Request], bytes],
     @api.post('/sharing/v1/uploads/{upload_id}/parts/{index}')
     async def upload_part(request: Request, upload_id: str, index: str):
         space, user, _role = _identity(auth, bearer, request)
-        require_storage()
+        if relay is None:
+            require_storage()
         if not ID_PATTERN.fullmatch(upload_id):
             raise HTTPException(404, MSG_NOT_FOUND)
         if not re.fullmatch(r'(0|[1-9][0-9]{0,5})', index):
@@ -1058,6 +1075,9 @@ def add_sharing_routes(api: FastAPI, auth, bearer: Callable[[Request], bytes],
         raw = await request.body()
         if len(raw) > PART_SIZE:
             raise HTTPException(413, MSG_TOO_LARGE)
+        if relay is not None:
+            return await relay(request, f'uploads/{upload_id}/parts/{index}', upload_id=upload_id,
+                               data=raw, media='application/octet-stream')
         token_digest = _session_digest(bearer(request))
         async with service.lock:
             require_live_storage()
@@ -1094,11 +1114,14 @@ def add_sharing_routes(api: FastAPI, auth, bearer: Callable[[Request], bytes],
     @api.post('/sharing/v1/uploads/{upload_id}/complete')
     async def complete_upload(request: Request, upload_id: str):
         space, user, _role = _identity(auth, bearer, request)
-        require_storage()
+        if relay is None:
+            require_storage()
         if not ID_PATTERN.fullmatch(upload_id):
             raise HTTPException(404, MSG_NOT_FOUND)
         if len(await request.body()) != 0:
             raise HTTPException(422, MSG_INVALID)
+        if relay is not None:
+            return await relay(request, f'uploads/{upload_id}/complete', upload_id=upload_id)
         token_digest = _session_digest(bearer(request))
         async with service.lock:
             require_live_storage()
@@ -1152,14 +1175,19 @@ def add_sharing_routes(api: FastAPI, auth, bearer: Callable[[Request], bytes],
 
     @api.get('/sharing/v1/resources/{resource_id}/content')
     async def download_resource(request: Request, resource_id: str):
-        space, _user, _role = _identity(auth, bearer, request)
-        require_storage()
+        space, user, _role = _identity(auth, bearer, request)
+        remote = relay is not None and not getattr(request.state, 'offline', None)
+        if not remote:
+            require_storage()
         if not ID_PATTERN.fullmatch(resource_id):
             raise HTTPException(404, MSG_NOT_FOUND)
+        if remote:
+            return await relay(request, f'resources/{resource_id}/content')
         async with service.lock:
             require_live_storage()
             resource = service.resources.get(resource_id)
-            if resource is None or resource.space != space:
+            if (resource is None or resource.space != space or
+                    (getattr(request.state, 'offline', None) and resource.owner != user)):
                 raise HTTPException(404, MSG_NOT_FOUND)
             try:
                 data = service.read_resource(resource)
@@ -1174,9 +1202,12 @@ def add_sharing_routes(api: FastAPI, auth, bearer: Callable[[Request], bytes],
     @api.delete('/sharing/v1/resources/{resource_id}')
     async def withdraw_resource(request: Request, resource_id: str):
         space, user, _role = _identity(auth, bearer, request)
-        require_storage()
+        if relay is None:
+            require_storage()
         if not ID_PATTERN.fullmatch(resource_id):
             raise HTTPException(404, MSG_NOT_FOUND)
+        if relay is not None:
+            return await relay(request, f'resources/{resource_id}')
         async with service.lock:
             require_live_storage()
             resource = service.resources.get(resource_id)

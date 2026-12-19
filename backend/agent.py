@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import json
 import re
 from collections.abc import Mapping, Sequence
@@ -10,6 +11,7 @@ import httpx
 
 from .memory import (MEMORY_POLICY, MemoryFailure, build_memory_prompt, record_model_memories,
                      record_weaknesses, strip_memory_markers)
+from .multimodal import (FILE_ID_RE, AttachmentDraft, model_capabilities)
 from .study import build_coach_prompt, stage_study_ops, strip_study_markers
 from .suggestion import SUGGESTION_POLICY, strip_suggestion
 from .workspace import BATCH, GRADE_NOTE, REPORT_ROLE, STORAGE_ERRORS, Workspace, split_grade
@@ -62,6 +64,8 @@ class Model:
     default_level: str | None
     limit: int | None
     context_window: int | None
+    images: bool = False
+    files: bool = False
 
 
 @dataclass(frozen=True)
@@ -122,15 +126,51 @@ async def list_models(client: httpx.AsyncClient, key: bytes) -> dict[str, Model]
         context = item.get('context_window')
         if type(context) is not int or not 0 < context <= 2_147_483_647:
             context = None
-        models.setdefault(model_id, Model(model_id, name.strip(), supported, default, limit, context))
+        capabilities = model_capabilities(item)
+        models.setdefault(model_id, Model(model_id, name.strip(), supported, default, limit, context,
+                                          capabilities['images'], capabilities['files']))
     if not models:
         raise AgentError('未找到可用的文本模型，请刷新重试。')
     return models
 
 
+FILE_UPLOAD_ERRORS = {
+    400: '附件无法解析或格式不受支持。',
+    401: '密钥无效，请检查环境变量后重启。',
+    402: 'DeepSeek 账户余额不足。',
+    408: '附件上传超时，请重试。',
+    413: '附件超过 API 大小限制。',
+    429: '附件上传任务过多，请稍后再试。',
+    500: '附件解析结果不完整，请重试。',
+    503: '附件服务暂时繁忙，请稍后重试。',
+    504: '附件解析超时，请重试。',
+}
+
+
+async def upload_file(client: httpx.AsyncClient, key: bytes, attachment: AttachmentDraft) -> str:
+    """Upload a document/text file to the API Files API and return its file_id."""
+    # The provider requires the purpose field to appear before the file field.
+    response = await client.post('https://api.deepseek.com/files',
+                                 headers={b'Authorization': b'Bearer ' + key},
+                                 files=[('purpose', (None, attachment.purpose)),
+                                        ('file', (attachment.name, attachment.data, attachment.media_type))],
+                                 timeout=httpx.Timeout(15.0, read=300.0))
+    if not response.is_success:
+        raise AgentError(FILE_UPLOAD_ERRORS.get(response.status_code, 'DeepSeek 暂时无法处理该附件，请稍后重试。'))
+    try:
+        payload = response.json()
+    except ValueError:
+        raise AgentError('附件服务返回格式异常，请重试。') from None
+    file_id = payload.get('id') if isinstance(payload, dict) else None
+    if not isinstance(file_id, str) or not FILE_ID_RE.fullmatch(file_id):
+        raise AgentError('附件服务返回格式异常，请重试。')
+    return file_id
+
+
 async def generate(client: httpx.AsyncClient, key: bytes, mode: str, prompt: str, options: Generation,
                    history: Sequence[Mapping[str, str]] = (), *, grading=False, memory='',
-                   memory_capture=False, coach='', references='', delegate=False, lesson_discussion=False) -> tuple[str, str]:
+                   memory_capture=False, coach='', references='', delegate=False, lesson_discussion=False,
+                   attachments: Sequence[AttachmentDraft] = (), on_delta=None) -> tuple[str, str]:
     thinking = options.effort != 'none'
     if mode == 'specialist':
         system = SPECIALIST_RULES
@@ -164,31 +204,79 @@ async def generate(client: httpx.AsyncClient, key: bytes, mode: str, prompt: str
         system += '\n\n' + SUGGESTION_POLICY
     messages = [{'role': 'system', 'content': system}]
     messages.extend({'role': item['role'], 'content': item['content']} for item in history)
-    messages.append({'role': 'user', 'content': prompt})
+    if attachments:
+        # Attachments belong to this user message only; history stays text-only and sub-agent
+        # or summary calls never re-send uploaded files.
+        blocks: list[dict] = [{'type': 'text', 'text': prompt}]
+        for attachment in attachments:
+            if attachment.kind == 'image':
+                encoded = base64.b64encode(attachment.data).decode('ascii')
+                blocks.append({'type': 'image_url',
+                               'image_url': {'url': f'data:{attachment.media_type};base64,{encoded}'}})
+            else:
+                blocks.append({'type': 'file', 'file_id': await upload_file(client, key, attachment)})
+        user_content: str | list[dict] = blocks
+    else:
+        user_content = prompt
+    messages.append({'role': 'user', 'content': user_content})
     body = {'model': options.model, 'thinking': {'type': 'enabled' if thinking else 'disabled'},
             'messages': messages}
     if options.max_tokens is not None:
         body['max_tokens'] = options.max_tokens
     if thinking:
         body['reasoning_effort'] = options.effort
-    response = await client.post('https://api.deepseek.com/chat/completions',
-                                 headers={b'Authorization': b'Bearer ' + key}, json=body)
-    check_response(response)
-    choice = response.json()['choices'][0]
-    message = choice['message']
-    answer = message['content']
-    reasoning = thinking_chain(message, key.decode('ascii'))
-    if mode == 'progress' and choice.get('finish_reason', 'stop') != 'stop':
+    body['stream'] = True
+    answer_parts: list[str] = []
+    reasoning_parts: list[str] = []
+    finish_reason = 'stop'
+    async with client.stream('POST', 'https://api.deepseek.com/chat/completions',
+                             headers={b'Authorization': b'Bearer ' + key,
+                                      b'Accept': b'text/event-stream'}, json=body) as response:
+        if not response.is_success:
+            await response.aread()
+            check_response(response)
+        if 'text/event-stream' not in response.headers.get('content-type', ''):
+            payload = json.loads((await response.aread()).decode('utf-8'))
+            choice = payload['choices'][0]
+            message = choice['message']
+            answer_parts.append(message.get('content') or '')
+            reasoning_parts.append(message.get('reasoning_content') or '')
+            finish_reason = choice.get('finish_reason') or 'stop'
+        else:
+            async for line in response.aiter_lines():
+                if not line or not line.startswith('data:'):
+                    continue
+                data = line[5:].strip()
+                if data == '[DONE]':
+                    break
+                try:
+                    choice = json.loads(data)['choices'][0]
+                    delta = choice.get('delta') or {}
+                except (ValueError, KeyError, TypeError, IndexError):
+                    continue
+                text = delta.get('content') or ''
+                thought = delta.get('reasoning_content') or ''
+                if isinstance(text, str) and text:
+                    answer_parts.append(text)
+                if isinstance(thought, str) and thought:
+                    reasoning_parts.append(thought)
+                if choice.get('finish_reason'):
+                    finish_reason = choice['finish_reason']
+                if on_delta is not None and (text or thought):
+                    on_delta(text, thought)
+    answer = ''.join(answer_parts)
+    reasoning = thinking_chain({'reasoning_content': ''.join(reasoning_parts)}, key.decode('ascii'))
+    if mode == 'progress' and finish_reason != 'stop':
         raise AgentError('阶段评价未完整生成。')
-    if (mode == 'specialist' or (delegate and isinstance(answer, str) and DELEGATION_MARKER in answer)) and choice.get('finish_reason', 'stop') != 'stop':
+    if (mode == 'specialist' or (delegate and isinstance(answer, str) and DELEGATION_MARKER in answer)) and finish_reason != 'stop':
         raise AgentError('子代理未完整生成，请缩小问题范围后重试。')
-    if choice.get('finish_reason') == 'length' and not answer:
+    if finish_reason == 'length' and not answer:
         raise AgentError('已达到模型输出上限，请降低思考等级或缩小问题范围。')
     if not isinstance(answer, str) or not answer.strip():
         raise AgentError('模型未返回有效答案，请调整问题后重试。')
-    if grading and choice.get('finish_reason', 'stop') != 'stop':
+    if grading and finish_reason != 'stop':
         answer = answer.partition('\nFINEDU_GRADE:')[0]
-    if choice.get('finish_reason') == 'length':
+    if finish_reason == 'length':
         answer += '\n\n（已达到模型输出上限，请缩小问题范围。）'
     return answer.replace(key.decode('ascii'), '[已隐藏]'), reasoning
 
@@ -374,7 +462,7 @@ class Scheduler:
 
     def submit(self, key: bytes, mode: str, prompt: str, options: Generation,
                history: Sequence[Mapping[str, str]] = (), *, owner=None, workspace: Workspace | None = None,
-               workflow: bool = False) -> Job:
+               workflow: bool = False, attachments: Sequence[AttachmentDraft] = ()) -> Job:
         self.prune()
         if sum(j.finished is None for j in self.jobs.values()) >= self.capacity:
             raise asyncio.QueueFull
@@ -382,11 +470,13 @@ class Scheduler:
         if workflow:
             job.steps = [WorkflowStep('main')]
         self.jobs[job.id] = job
-        job.task = asyncio.create_task(self._run(job, key, mode, prompt, options, history, workspace))
+        job.task = asyncio.create_task(self._run(job, key, mode, prompt, options, history, workspace,
+                                                 tuple(attachments)))
         return job
 
     async def _run(self, job: Job, key: bytes, mode: str, prompt: str, options: Generation,
-                   history: Sequence[Mapping[str, str]], workspace: Workspace | None):
+                   history: Sequence[Mapping[str, str]], workspace: Workspace | None,
+                   attachments: tuple[AttachmentDraft, ...] = ()):
         try:
             async with self.slots:
                 job.state = 'running'
@@ -403,17 +493,25 @@ class Scheduler:
                     except Exception:
                         coach = ''  # A broken archive must not block the coach.
                 async with asyncio.timeout(self.timeout):
-                    async def respond(**kwargs):
+                    async def respond(attachments=(), **kwargs):
                         async with self.requests:
                             if job.steps:
                                 job.steps[-1].state = 'running'
+                            def on_delta(text, thought):
+                                # Keep the in-memory snapshot current; the desktop
+                                # polls this object while the provider stream is open.
+                                if text:
+                                    job.answer += text
+                                if thought:
+                                    job.reasoning += thought
                             return await generate(self.client, key, mode, prompt, options, history,
                                                   lesson_discussion=job.owner == 'teacher' and mode == 'tutor',
                                                   grading=bool(workspace and mode == 'review'), memory=memory,
                                                   memory_capture=bool(workspace and mode in ('tutor', 'quiz')),
-                                                  coach=coach, **kwargs)
+                                                  coach=coach, attachments=attachments,
+                                                  on_delta=on_delta, **kwargs)
 
-                    answer, reasoning = await respond(delegate=bool(job.steps))
+                    answer, reasoning = await respond(delegate=bool(job.steps), attachments=attachments)
                     if job.steps and (assignments := parse_delegation(answer)):
                         job.steps[0].state = 'completed'
                         job.steps.extend(assignments)

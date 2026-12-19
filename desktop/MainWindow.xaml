@@ -408,12 +408,41 @@
                     </Style>
                 </Border.Style>
                 <Grid>
-                    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
                     <DockPanel x:Name="TaskQuestion">
                         <TextBlock x:Name="Question" FontWeight="SemiBold" FontSize="16"/>
                         <Button x:Name="Example" Content="填入示例" Click="UseExample" Padding="9,3" BorderThickness="0" Foreground="{StaticResource Teal}" HorizontalAlignment="Right" FontSize="13"/>
                     </DockPanel>
-                    <Grid Grid.Row="1">
+                    <ScrollViewer Grid.Row="1" x:Name="AttachmentBar" Visibility="Collapsed" MaxHeight="78"
+                                  VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Margin="0,10,0,0"
+                                  AutomationProperties.AutomationId="AttachmentBar">
+                        <ItemsControl x:Name="AttachmentList" Focusable="False" AutomationProperties.AutomationId="AttachmentList">
+                            <ItemsControl.ItemsPanel><ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Border Background="#F1F7F6" BorderBrush="#CFE0DD" BorderThickness="1" CornerRadius="8"
+                                            Padding="8,5" Margin="0,0,6,6" AutomationProperties.Name="{Binding Summary}">
+                                        <StackPanel Orientation="Horizontal">
+                                            <TextBlock Text="{Binding Glyph}" FontFamily="Segoe MDL2 Assets" FontSize="14"
+                                                       Foreground="{StaticResource Teal}" VerticalAlignment="Center"/>
+                                            <StackPanel Margin="6,0,4,0" VerticalAlignment="Center" MaxWidth="210">
+                                                <TextBlock Text="{Binding Name}" FontSize="12" FontWeight="SemiBold"
+                                                           TextTrimming="CharacterEllipsis" ToolTip="{Binding Name}"/>
+                                                <TextBlock Text="{Binding Detail}" FontSize="10.5" Foreground="{StaticResource Muted}"
+                                                           TextTrimming="CharacterEllipsis"/>
+                                            </StackPanel>
+                                            <Button Click="RemoveAttachmentClick" Tag="{Binding}" Style="{StaticResource ChatAction}"
+                                                    Padding="4,2" ToolTip="移除附件" AutomationProperties.AutomationId="AttachmentRemove"
+                                                    AutomationProperties.Name="{Binding RemoveName}">
+                                                <TextBlock Text="&#xE711;" FontFamily="Segoe MDL2 Assets" FontSize="10"/>
+                                            </Button>
+                                        </StackPanel>
+                                    </Border>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </ScrollViewer>
+                    <Grid Grid.Row="2">
                         <Grid.Style>
                             <Style TargetType="Grid">
                                 <Setter Property="Height" Value="94"/>
@@ -452,12 +481,22 @@
                             </StackPanel>
                         </Grid>
                     </Grid>
-                    <DockPanel Grid.Row="2">
+                    <DockPanel Grid.Row="3">
                         <Button x:Name="ChatActions" Style="{StaticResource ChatAction}" Click="OpenChatActions"
                                 ToolTip="更多操作" AutomationProperties.Name="更多操作" Width="32" Height="32" Margin="0,0,8,0">
                             <Path Stroke="{StaticResource Ink}" StrokeThickness="1.6" Data="M0,7 H14 M7,0 V14" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
                             <Button.ContextMenu>
-                                <ContextMenu Placement="Top">
+                                <ContextMenu Placement="Top" Opened="ChatMenuOpened">
+                                    <MenuItem x:Name="AttachImageItem" Header="上传图片…" Click="PickImagesClick"
+                                              ToolTipService.ShowOnDisabled="True"
+                                              AutomationProperties.AutomationId="AttachImageItem" AutomationProperties.Name="上传图片"/>
+                                    <MenuItem x:Name="AttachFileItem" Header="上传文件…" Click="PickFilesClick"
+                                              ToolTipService.ShowOnDisabled="True"
+                                              AutomationProperties.AutomationId="AttachFileItem" AutomationProperties.Name="上传文件"/>
+                                    <MenuItem x:Name="AttachNoticeItem" IsEnabled="False" Visibility="Collapsed"
+                                              Foreground="#5B727B" FontSize="12"
+                                              AutomationProperties.AutomationId="AttachNoticeItem" AutomationProperties.Name="多模态状态"/>
+                                    <Separator/>
                                     <MenuItem Header="填入示例" Click="UseExample"/>
                                     <MenuItem Header="清空输入" Click="ClearInput"/>
                                     <Separator/>
@@ -547,6 +586,20 @@
                                         <StackPanel>
                                             <local:ThinkingPanel x:Name="Reasoning" Margin="-6,-3,0,6" Text="{Binding Reasoning}"/>
                                             <local:MarkdownView x:Name="Body" Compact="True" Text="{Binding Text}" Foreground="{StaticResource Ink}" FontSize="15"/>
+                                            <TextBlock x:Name="BubbleAttachments" Text="{Binding Attachments}" FontSize="12"
+                                                       Foreground="{StaticResource Teal}" TextWrapping="Wrap">
+                                                <TextBlock.Style>
+                                                    <Style TargetType="TextBlock">
+                                                        <Setter Property="Visibility" Value="Visible"/>
+                                                        <Setter Property="Margin" Value="0,5,0,0"/>
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding Attachments}" Value="">
+                                                                <Setter Property="Visibility" Value="Collapsed"/>
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </TextBlock.Style>
+                                            </TextBlock>
                                             <StackPanel x:Name="MessageActions" Orientation="Horizontal" Margin="-6,7,0,0">
                                                 <Button Style="{StaticResource ChatAction}" Click="CopyMessage" ToolTip="复制这条回答"
                                                         AutomationProperties.Name="复制这条回答">
@@ -567,6 +620,7 @@
                                             <Setter TargetName="Bubble" Property="BorderBrush" Value="{StaticResource Teal}"/>
                                             <Setter TargetName="Body" Property="Foreground" Value="White"/>
                                             <Setter TargetName="Body" Property="InvertSurface" Value="True"/>
+                                            <Setter TargetName="BubbleAttachments" Property="Foreground" Value="White"/>
                                         </DataTrigger>
                                         <DataTrigger Binding="{Binding State}" Value="pending">
                                             <Setter TargetName="MessageActions" Property="Visibility" Value="Collapsed"/>

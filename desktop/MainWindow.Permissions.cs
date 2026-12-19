@@ -49,7 +49,7 @@ public partial class MainWindow
 
     private void RenderAccess()
     {
-        bool available = mode.Code == "coach" && ActiveStudent;
+        bool available = !service.Offline && mode.Code == "coach" && ActiveStudent;
         PermissionPill.Visibility = available ? Visibility.Visible : Visibility.Collapsed;
         if (!available) return;
         var access = Access;

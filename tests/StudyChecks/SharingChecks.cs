@@ -23,6 +23,7 @@ internal sealed class SharingChecks : HttpMessageHandler
 {
     private byte[] file = [];
     private int offset;
+    private int restarts, tickets;
     private HttpStatusCode completion = HttpStatusCode.NoContent;
     private string Hash => Convert.ToHexString(SHA256.HashData(file)).ToLowerInvariant();
 
@@ -52,6 +53,7 @@ internal sealed class SharingChecks : HttpMessageHandler
         Check(content.Headers.ContentLength == body.Length && body.Length <= 200000);
         if (uri.AbsolutePath == "/sharing/v1/uploads")
         {
+            tickets++;
             using var doc = JsonDocument.Parse(body);
             var meta = doc.RootElement;
             Check(meta.EnumerateObject().Count() == 6 && meta.GetProperty("fileName").GetString() == "example.txt");
@@ -62,6 +64,13 @@ internal sealed class SharingChecks : HttpMessageHandler
         if (uri.AbsolutePath == "/sharing/v1/uploads/up_1/complete")
         {
             Check(offset == file.Length && body.Length == 0);
+            if (restarts > 0)
+            {
+                restarts--;
+                var rejected = new HttpResponseMessage(HttpStatusCode.Conflict);
+                rejected.Headers.Add("X-FinEdu-Restart-Upload", "1");
+                return rejected;
+            }
             return new(completion);
         }
         Check(uri.AbsolutePath == $"/sharing/v1/uploads/up_1/parts/{offset / 192000}");
@@ -94,6 +103,16 @@ internal sealed class SharingChecks : HttpMessageHandler
             await MustFail(service.Download(item, default));
         }
         mock.file = [1];
+        var before = mock.tickets;
+        mock.restarts = 1;
+        await Publish();
+        Check(mock.tickets == before + 2);
+        mock.restarts = 2;
+        await MustFail(Publish());
+        Check(mock.tickets == before + 4);
+        mock.completion = HttpStatusCode.Conflict;
+        await MustFail(Publish());
+        Check(mock.tickets == before + 5);
         mock.completion = HttpStatusCode.Accepted;
         await MustFail(Publish());
         Check(!service.AuthLost);

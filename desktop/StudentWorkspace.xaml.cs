@@ -372,7 +372,7 @@ public partial class StudentWorkspace : UserControl
             AutomationProperties.SetName(remove, DeleteName(memory.Content));
             remove.Click += DeleteMemory;
             Grid.SetColumn(remove, 1);
-            row.Children.Add(remove);
+            if (service?.Offline != true) row.Children.Add(remove);
             MemoryList.Items.Add(new Border
             {
                 Background = MemoryCardBrush, BorderBrush = line, BorderThickness = new Thickness(1),

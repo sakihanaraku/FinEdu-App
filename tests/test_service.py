@@ -304,6 +304,7 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(json.loads(self.requests[-1].content), {
             'model': PROMPT['model'],
             'thinking': {'type': 'disabled'},
+            'stream': True,
             'messages': [
                 {'role': 'system', 'content': QUIZ_SYSTEM},
                 {'role': 'user', 'content': PROMPT['prompt']},

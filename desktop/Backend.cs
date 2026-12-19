@@ -15,8 +15,11 @@ internal record Status(bool Configured, bool LoadError, bool Stored, string? Mas
     string? UpdatedAt = null, bool Demo = false);
 internal record KeyTestResult(bool Ok, string Message, int Models = 0);
 internal record AuthState(bool Initialized, bool Authenticated, bool LoadError, string[]? Accounts = null);
-internal record AuthSession(string Token, string Username, string? Profile);
-internal record ModelInfo(string Id, string Name, string[] Levels, string? DefaultLevel, int? Limit, int? ContextWindow)
+internal record AuthSession(string Token, string Username, string? Profile,
+    bool Offline = false, long? OfflineExpiresAt = null, bool RemoteSharing = false);
+internal record ModelCapabilities(bool Images = false, bool Files = false);
+internal record ModelInfo(string Id, string Name, string[] Levels, string? DefaultLevel, int? Limit, int? ContextWindow,
+    ModelCapabilities? Capabilities = null)
 {
     public string ResolveEffort(string? preferred = null)
     {
@@ -38,8 +41,13 @@ internal record WorkflowStep(string Role, string State, string Result, string Ta
     };
 }
 internal record ArchiveDraft(string Kind, string Week, string Text);
+internal record AttachmentInfo(string Id, string Name, string Kind, long Size, string MediaType);
+internal record AttachmentRemoved(bool Removed);
+internal record MultimodalState(string Provider, bool Online, bool Available, string[] Kinds, string Reason);
+internal record InferenceProfile(string Backend, int Context, int MaxOutput, int Threads, int GpuLayers);
 internal record JobInfo(string Id, string State, string Answer, string Error, string? Reasoning = null,
-    WorkflowStep[]? Steps = null, ArchiveDraft[]? Drafts = null, string? Suggestion = null);
+    WorkflowStep[]? Steps = null, ArchiveDraft[]? Drafts = null, string? Suggestion = null,
+    InferenceProfile? LocalProfile = null);
 internal record StudyRound(int Number, double Score, DateTimeOffset Time, string[] Topics, string[] Mistakes, string Feedback);
 internal record StudySnapshot(int Total, StudyRound[] Rounds, int ReportEnd, string Report, bool Generating);
 internal record MemoryEntry(string Id, string Kind, string KindLabel, string Content, string Subject,
@@ -78,11 +86,35 @@ internal sealed partial class Backend : IDisposable
 
     /// <summary>The account behind the current token, shown in the sidebar.</summary>
     internal string? Username { get; private set; }
+    internal DateTimeOffset? OfflineUntil { get; private set; }
+    internal bool Offline => OfflineUntil != null;
+    internal bool RemoteSharing { get; private set; }
+    internal DateTimeOffset? GrantedUntil { get; private set; }
     internal bool IsStudent => Username is not null and not "teacher";
     internal static string DataRoot => Path.Combine(
         Environment.GetEnvironmentVariable("LOCALAPPDATA") ?? Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "FinEduApp");
     internal string AccountRoot { get; private set; } = DataRoot;
+    internal string Engine { get; private set; } = "auto";
+    internal InferenceProfile? LastInference { get; private set; }
+    private string EnginePath => Path.Combine(AccountRoot, Username switch
+    {
+        "student" => "inference-student.txt", "teacher" => "inference-teacher.txt", _ => "inference.txt"
+    });
+    internal void SaveEngine(string value)
+    {
+        if (Username == null || AuthLost || value is not ("auto" or "cpu" or "cuda" or "vulkan"))
+            throw new InvalidOperationException();
+        Directory.CreateDirectory(AccountRoot);
+        var temp = EnginePath + "." + Guid.NewGuid().ToString("N");
+        try
+        {
+            File.WriteAllText(temp, value);
+            File.Move(temp, EnginePath, true);
+            Engine = value;
+        }
+        finally { if (File.Exists(temp)) File.Delete(temp); }
+    }
 
     /// <summary>Raised on a worker thread when the backend process exits unexpectedly.</summary>
     public event Action? Exited;
@@ -123,6 +155,8 @@ internal sealed partial class Backend : IDisposable
                 http.DefaultRequestHeaders.Remove("X-FinEdu-Auth");
                 authLost = false;
                 Username = null;
+                OfflineUntil = GrantedUntil = null;
+                RemoteSharing = false;
                 AccountRoot = DataRoot;
                 return await Send<AuthState>(HttpMethod.Get, "auth/state", null, startup.Token);
             }
@@ -140,7 +174,8 @@ internal sealed partial class Backend : IDisposable
     }
 
     public Task<JobInfo> Submit(string mode, string prompt, string model, string effort, CancellationToken ct,
-        IReadOnlyList<ChatTurn>? history = null, bool workflow = false, bool confirmSend = false)
+        IReadOnlyList<ChatTurn>? history = null, bool workflow = false, bool confirmSend = false,
+        IReadOnlyList<string>? attachments = null)
     {
         // `history` is the already-completed turns of a tutor conversation, oldest first; it is
         // omitted entirely for one-shot tasks so their request body stays unchanged.
@@ -149,14 +184,41 @@ internal sealed partial class Backend : IDisposable
             ["mode"] = mode, ["prompt"] = prompt, ["model"] = model, ["effort"] = effort
         };
         if (history is { Count: > 0 }) payload["history"] = history;
+        if (Offline)
+        {
+            if (mode is not ("coach" or "tutor") || model != "local-gguf" || workflow ||
+                confirmSend || attachments is { Count: > 0 })
+                throw new ServiceError("离线仅支持本机文字问答。");
+            return Send<JobInfo>(HttpMethod.Post, "local/jobs",
+                new ByteArrayContent(JsonSerializer.SerializeToUtf8Bytes(new { prompt, history = history ?? [], backend = Engine }))
+                { Headers = { ContentType = new("application/json") } }, ct);
+        }
         if (workflow) payload["workflow"] = true;
         if (confirmSend) payload["confirmSend"] = true;
+        if (attachments is { Count: > 0 })
+            payload["attachments"] = attachments.Select(id => new Dictionary<string, string> { ["id"] = id }).ToArray();
         return Send<JobInfo>(HttpMethod.Post, "jobs", new ByteArrayContent(JsonSerializer.SerializeToUtf8Bytes(payload))
         { Headers = { ContentType = new("application/json") } }, ct);
     }
+    public Task<AttachmentInfo> UploadAttachment(string name, byte[] data, CancellationToken ct) =>
+        Send<AttachmentInfo>(HttpMethod.Post, "attachments", JsonBody(new Dictionary<string, object>
+        {
+            ["name"] = name, ["data"] = Convert.ToBase64String(data)
+        }), ct);
+    public Task<AttachmentRemoved> DiscardAttachment(string id, CancellationToken ct) =>
+        Send<AttachmentRemoved>(HttpMethod.Delete, "attachments/" + Uri.EscapeDataString(id), null, ct);
+    public Task<MultimodalState> Multimodal(CancellationToken ct) =>
+        Send<MultimodalState>(HttpMethod.Get, "multimodal", null, ct);
     public async Task<ModelInfo[]> Models(CancellationToken ct) =>
-        (await Send<ModelList>(HttpMethod.Get, "models", null, ct)).Models;
-    public Task<JobInfo> Poll(string id, CancellationToken ct) => Send<JobInfo>(HttpMethod.Get, $"jobs/{id}", null, ct);
+        (await Send<ModelList>(HttpMethod.Get, Offline ? "local/models" : "models", null, ct)).Models;
+    private string JobPath(string id) => Offline ? $"local/jobs/{id}" : $"jobs/{id}";
+    public async Task<JobInfo> Poll(string id, CancellationToken ct)
+    {
+        var user = Username;
+        var info = await Send<JobInfo>(HttpMethod.Get, JobPath(id), null, ct);
+        if (Offline && Username == user && info.LocalProfile != null) LastInference = info.LocalProfile;
+        return info;
+    }
     public Task<JobInfo> DecideArchive(string id, bool approve, CancellationToken ct) =>
         Send<JobInfo>(HttpMethod.Post, $"jobs/{id}/archive/{(approve ? "approve" : "reject")}", new ByteArrayContent([]), ct);
     public Task<StudySnapshot> Workspace(int end, CancellationToken ct) =>
@@ -167,11 +229,17 @@ internal sealed partial class Backend : IDisposable
         Send<MemoryDeleteResult>(HttpMethod.Delete, $"workspace/memories/{Uri.EscapeDataString(id)}", null, ct);
     public Task<StudyArchiveSnapshot> StudyArchive(CancellationToken ct) =>
         Send<StudyArchiveSnapshot>(HttpMethod.Get, "study/archive", null, ct);
-    public Task<JobInfo> Cancel(string id, CancellationToken ct) => Send<JobInfo>(HttpMethod.Delete, $"jobs/{id}", null, ct);
+    public Task<JobInfo> Cancel(string id, CancellationToken ct) => Send<JobInfo>(HttpMethod.Delete, JobPath(id), null, ct);
     public Task<Status> Status(CancellationToken ct) => Send<Status>(HttpMethod.Get, "status", null, ct);
     public Task<AuthState> AuthState(CancellationToken ct) => Send<AuthState>(HttpMethod.Get, "auth/state", null, ct);
-    public Task<AuthState> Login(string username, SecureString password, CancellationToken ct) =>
-        Authenticate("auth/login?username=" + Uri.EscapeDataString(username), password, ct);
+    public Task<AuthState> Login(string username, SecureString password, CancellationToken ct, string mode = "local") =>
+        Authenticate("auth/login?username=" + Uri.EscapeDataString(username) +
+                     (mode == "local" ? "" : "&mode=" + Uri.EscapeDataString(mode)) +
+                     (Username == null ? "" : "&replace=true"), password, ct, mode);
+
+    /// <summary>Automatic login: the backend tests the online service and falls back to offline.</summary>
+    public Task<AuthState> LoginAuto(string username, SecureString password, CancellationToken ct) =>
+        Login(username, password, ct, "auto");
 
     public Task Register(string username, string email, SecureString password, SecureString? key, CancellationToken ct)
     {
@@ -208,12 +276,17 @@ internal sealed partial class Backend : IDisposable
     private static ByteArrayContent JsonBody(object payload) =>
         new(JsonSerializer.SerializeToUtf8Bytes(payload)) { Headers = { ContentType = new("application/json") } };
 
-    private async Task<AuthState> Authenticate(string path, SecureString password, CancellationToken ct)
+    private async Task<AuthState> Authenticate(string path, SecureString password, CancellationToken ct, string mode)
     {
         var envelope = Protect(password);
         try
         {
             var session = await Send<AuthSession>(HttpMethod.Post, path, new ByteArrayContent(envelope), ct);
+            if ((mode == "auto" ? false : session.Offline != (mode == "offline")) ||
+                (mode is "offline" or "enable" or "auto" && session.OfflineExpiresAt == null))
+                throw new ServiceError("本地服务未确认登录方式，请更新后重试。");
+            DateTimeOffset? until = session.OfflineExpiresAt is long seconds
+                ? DateTimeOffset.FromUnixTimeSeconds(seconds) : null;
             var root = DataRoot;
             if (session.Username is not ("teacher" or "student"))
             {
@@ -224,8 +297,19 @@ internal sealed partial class Backend : IDisposable
             http.DefaultRequestHeaders.Remove("X-FinEdu-Auth");
             http.DefaultRequestHeaders.Add("X-FinEdu-Auth", session.Token);
             authLost = false;
+            GrantedUntil = until;
+            OfflineUntil = session.Offline ? until : null;
+            RemoteSharing = session.RemoteSharing && !session.Offline;
             AccountRoot = root;
             Username = session.Username;
+            LastInference = null;
+            Engine = "auto";
+            try
+            {
+                var saved = File.Exists(EnginePath) ? File.ReadAllText(EnginePath).Trim() : null;
+                if (saved is "cpu" or "cuda" or "vulkan") Engine = saved;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
             return new AuthState(true, true, false);
         }
         finally { CryptographicOperations.ZeroMemory(envelope); }
@@ -236,6 +320,8 @@ internal sealed partial class Backend : IDisposable
         await Send<LoggedOut>(HttpMethod.Delete, "auth/logout", null, ct);
         http.DefaultRequestHeaders.Remove("X-FinEdu-Auth");
         Username = null;
+        OfflineUntil = GrantedUntil = null;
+        RemoteSharing = false;
         AccountRoot = DataRoot;
     }
 
@@ -370,6 +456,8 @@ internal sealed partial class Backend : IDisposable
         origin = null;
         authLost = false;
         Username = null;
+        OfflineUntil = GrantedUntil = null;
+        RemoteSharing = false;
         AccountRoot = DataRoot;
         StopChild(1500);
     }

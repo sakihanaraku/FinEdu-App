@@ -45,6 +45,7 @@ public partial class LoginWindow : Window
             }
         }
         UpdateRegistrationUi();
+        if (service.Offline) ToggleRegistration.Visibility = Visibility.Collapsed;
         var area = SystemParameters.WorkArea;
         if (owner != null || area.Width < Width || area.Height < Height)
         {
@@ -113,12 +114,13 @@ public partial class LoginWindow : Window
         ConfirmPasswordPanel.Visibility = registering ? Visibility.Visible : Visibility.Collapsed;
         KeyPanel.Visibility = registering ? Visibility.Visible : Visibility.Collapsed;
         Headline.Text = registering ? "注册学生账户" : (Owner == null ? "账户登录" : "切换账户");
-        Hint.Text = registering ? "账户仅保存在本机，注册后用用户名登录。" : "请输入账户名与密码。";
+        Hint.Text = registering ? "账户仅保存在本机，注册后用用户名登录。"
+            : "自动检测服务连接；服务未响应时切换离线模式。";
         AccountLabel.Text = registering ? "用户名" : "账户名";
         LoginButton.Content = registering ? "注册" : (retryStartup ? "重新连接" : "登录");
         ToggleRegistration.Content = registering ? "已有账户？返回登录" : "还没有账户？注册学生账户";
         var area = SystemParameters.WorkArea;
-        var height = Math.Min(registering ? 730 : 438, area.Height);
+        var height = Math.Min(registering ? 690 : 468, area.Height);
         if (IsLoaded) Top = Math.Clamp(Top + (Height - height) / 2, area.Top, area.Bottom - height);
         Height = height;
         ContentScrollViewer.ScrollToTop();
@@ -217,7 +219,7 @@ public partial class LoginWindow : Window
         LoginButton.Content = "正在登录…";
         try
         {
-            await service.Login(username, password, lifetime);
+            await service.LoginAuto(username, password, lifetime);
             if (Owner == null) SignedInStatus = await service.Status(lifetime);
         }
         catch (Exception ex)

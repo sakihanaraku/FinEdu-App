@@ -453,7 +453,11 @@ internal static class LatexOmml
                 sb.Append("<m:d><m:dPr><m:begChr m:val=\"").Append(Esc(delim.Open)).Append("\"/>");
                 if (delim.Bodies.Count > 1)
                     sb.Append("<m:sepChr m:val=\"").Append(Esc(delim.Sep ?? "|")).Append("\"/>");
-                sb.Append("<m:endChr m:val=\"").Append(Esc(delim.Close)).Append("\"/></m:dPr>");
+                // An omitted right delimiter is valid for \left\{...\right. style
+                // expressions; an empty m:val is not accepted by Word's OMML parser.
+                if (!string.IsNullOrEmpty(delim.Close))
+                    sb.Append("<m:endChr m:val=\"").Append(Esc(delim.Close)).Append("\"/>");
+                sb.Append("</m:dPr>");
                 foreach (var body in delim.Bodies) WriteRowArg(sb, "m:e", body, depth);
                 sb.Append("</m:d>");
                 break;

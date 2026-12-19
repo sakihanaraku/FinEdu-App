@@ -14,7 +14,8 @@ internal sealed record SharedResource(string Id, string Kind, string Title, stri
     public string Category => Kind == "skill" ? "技能" : "文档";
     public string Icon => Kind == "skill" ? "\uE945" : "\uE8A5";
     public string Byline => $"{Author} · {(Role == "teacher" ? "教师" : "学生")}    /    {CreatedAt.LocalDateTime:yyyy-MM-dd}    /    {Path.GetExtension(FileName).TrimStart('.').ToUpperInvariant()} · {Math.Ceiling(Size / 1024d):N0} KB";
-    public Visibility OwnerActions => Mine ? Visibility.Visible : Visibility.Collapsed;
+    internal bool ReadOnly { get; init; }
+    public Visibility OwnerActions => Mine && !ReadOnly ? Visibility.Visible : Visibility.Collapsed;
 }
 
 internal sealed record SharedPage(SharedResource[] Items, string? NextCursor);
@@ -33,6 +34,7 @@ internal sealed partial class Backend : ISharingService
     private const int PartSize = 192_000;
     private static readonly JsonSerializerOptions ShareJson = new(JsonSerializerDefaults.Web);
     private sealed record UploadTicket(string UploadId);
+    private sealed class RestartUpload() : ServiceError("上传授权已过期，请重新发布。");
 
     internal static bool AllowedFile(string kind, string name)
     {
@@ -49,19 +51,32 @@ internal sealed partial class Backend : ISharingService
 
     // Only the existing authenticated loopback client can issue sharing requests. No server-supplied URLs.
     private async Task<byte[]> ShareRequest(HttpMethod method, string route, CancellationToken ct,
-        HttpContent? content = null, HttpStatusCode expected = HttpStatusCode.OK, int limit = 256 * 1024)
+        HttpContent? content = null, HttpStatusCode expected = HttpStatusCode.OK, int limit = 256 * 1024,
+        string? uploadSession = null)
     {
         if (origin == null || Username == null || AuthLost) throw new AuthRequired("请点击左下角账户重新登录。");
         using var request = new HttpRequestMessage(method, new Uri(origin, "sharing/v1/" + route)) { Content = content };
+        if (uploadSession != null)
+        {
+            if (!http.DefaultRequestHeaders.TryGetValues("X-FinEdu-Auth", out var current) ||
+                current.SingleOrDefault() != uploadSession)
+                throw new ServiceError("账户已更换，上传已停止。");
+            request.Headers.Add("X-FinEdu-Auth", uploadSession);
+        }
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(TimeSpan.FromSeconds(60));
         using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
         ct.ThrowIfCancellationRequested();
         if (response.StatusCode == HttpStatusCode.Unauthorized)
         {
-            authLost = true;
+            if (request.Headers.TryGetValues("X-FinEdu-Auth", out var sent) &&
+                http.DefaultRequestHeaders.TryGetValues("X-FinEdu-Auth", out var active) && sent.SequenceEqual(active))
+                authLost = true;
             throw new AuthRequired("登录已失效，请点击左下角账户重新登录。");
         }
+        if (uploadSession != null && response.StatusCode == HttpStatusCode.Conflict &&
+            response.Headers.TryGetValues("X-FinEdu-Restart-Upload", out var restart) && restart.Contains("1"))
+            throw new RestartUpload();
         if (response.StatusCode != expected)
             throw new ServiceError(response.StatusCode switch
             {
@@ -119,20 +134,35 @@ internal sealed partial class Backend : ISharingService
     {
         if (!AllowedFile(kind, fileName) || data.Length is <= 0 or > ShareLimit)
             throw new ServiceError("文件格式不支持、为空或超过 20 MB。");
+        if (!http.DefaultRequestHeaders.TryGetValues("X-FinEdu-Auth", out var values) ||
+            values.SingleOrDefault() is not string session)
+            throw new AuthRequired("请点击左下角账户重新登录。");
         var meta = new { kind, title, description, fileName, size = data.Length, sha256 = Convert.ToHexString(SHA256.HashData(data)).ToLowerInvariant() };
-        var payload = new ByteArrayContent(JsonSerializer.SerializeToUtf8Bytes(meta))
+        var json = JsonSerializer.SerializeToUtf8Bytes(meta);
+        try { await UploadOnce(json, data, session, ct); }
+        catch (RestartUpload)
+        {
+            // Only a definite rejection before commit warrants one replay with a fresh ticket.
+            ct.ThrowIfCancellationRequested();
+            await UploadOnce(json, data, session, ct);
+        }
+    }
+
+    private async Task UploadOnce(byte[] json, byte[] data, string session, CancellationToken ct)
+    {
+        var payload = new ByteArrayContent(json)
             { Headers = { ContentType = new("application/json") } };
         var ticket = JsonSerializer.Deserialize<UploadTicket>(
-            await ShareRequest(HttpMethod.Post, "uploads", ct, payload, HttpStatusCode.Created), ShareJson);
+            await ShareRequest(HttpMethod.Post, "uploads", ct, payload, HttpStatusCode.Created, uploadSession: session), ShareJson);
         var path = "uploads/" + CheckedId(ticket?.UploadId ?? "");
         for (int offset = 0; offset < data.Length; offset += PartSize)
         {
             ct.ThrowIfCancellationRequested();
             var part = new ByteArrayContent(data, offset, Math.Min(PartSize, data.Length - offset))
                 { Headers = { ContentType = new("application/octet-stream") } };
-            await ShareRequest(HttpMethod.Post, $"{path}/parts/{offset / PartSize}", ct, part, HttpStatusCode.NoContent);
+            await ShareRequest(HttpMethod.Post, $"{path}/parts/{offset / PartSize}", ct, part, HttpStatusCode.NoContent, uploadSession: session);
         }
-        await ShareRequest(HttpMethod.Post, path + "/complete", ct, new ByteArrayContent([]), HttpStatusCode.NoContent);
+        await ShareRequest(HttpMethod.Post, path + "/complete", ct, new ByteArrayContent([]), HttpStatusCode.NoContent, uploadSession: session);
     }
 
     public async Task<byte[]> Download(SharedResource item, CancellationToken ct)

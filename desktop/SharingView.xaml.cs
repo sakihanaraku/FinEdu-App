@@ -16,6 +16,7 @@ public partial class SharingView : UserControl
     private string? next, selectedPath;
     private string query = "";
     private SharedResource? pending;
+    private bool offline;
     internal event Action? Back;
 
     public SharingView()
@@ -27,6 +28,12 @@ public partial class SharingView : UserControl
     internal void Open(ISharingService service, CancellationToken lifetime)
     {
         Close();
+        offline = service is Backend { Offline: true };
+        LibraryTitle.Text = offline ? "我的资源" : "共享平台";
+        LibraryHint.Text = offline ? "离线模式 · 仅可查看和下载自己在本机发布的文件。"
+            : service is Backend { RemoteSharing: true } ? "在线共享 · 发布的文件将上传至服务器，同一组织的师生均可下载。"
+            : "查找师生分享的学习资料、教学文档和技能。";
+        ShareNew.Visibility = ShareMine.Visibility = offline ? Visibility.Collapsed : Visibility.Visible;
         api = service;
         session = CancellationTokenSource.CreateLinkedTokenSource(lifetime);
         ContentArea.IsEnabled = true;
@@ -123,15 +130,16 @@ public partial class SharingView : UserControl
             ShareHint.Text = "";
         }
         string kind = ShareSkills.IsChecked == true ? "skill" : ShareDocuments.IsChecked == true ? "document" : "";
-        var page = await service.Browse(kind, query, ShareMine.IsChecked == true, next, ct);
+        var page = await service.Browse(kind, query, offline || ShareMine.IsChecked == true, next, ct);
         ct.ThrowIfCancellationRequested();
-        foreach (var item in page.Items) resources.Add(item);
+        foreach (var item in page.Items)
+            if (!offline || item.Mine) resources.Add(item with { ReadOnly = offline });
         next = page.NextCursor;
-        ShareNew.IsEnabled = true;
+        ShareNew.IsEnabled = !offline;
         ShareMore.Visibility = string.IsNullOrEmpty(next) ? Visibility.Collapsed : Visibility.Visible;
         Blank.Visibility = resources.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         ShareEmpty.Text = query.Length == 0 ? "暂无共享资源" : "没有找到匹配的资源";
-        ShareHint.Text = "试试其他筛选条件，或点击「发布资源」分享文件。";
+        ShareHint.Text = offline ? "离线时只显示你在本机发布的资源。" : "试试其他筛选条件，或点击「发布资源」分享文件。";
         SharingStatus.Text = $"{notice}已显示 {resources.Count} 项  ·  下载的技能不会自动安装或运行。";
     }
 

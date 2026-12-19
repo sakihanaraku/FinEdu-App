@@ -3,6 +3,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 import secrets
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, suppress
@@ -20,6 +21,15 @@ from .accounts import (DEMO_ACCOUNTS, KEY_INVALID_MESSAGE, AccountStore, Already
                        parse_password, seal_credential, unseal_credential)
 from .agent import MAX_GENERATION_REQUESTS, AgentError, Generation, Model, Scheduler, list_models
 from .memory import KIND_LABELS, KINDS, MemoryClient, MemoryFailure, MemoryMCPServer, StorageFailure
+from .multimodal import (ATTACHMENT_BODY_LIMIT, MAX_ATTACHMENTS_PER_MESSAGE, OFFLINE_MULTIMODAL,
+                         ApiMultimodal, AttachmentError, AttachmentStore, OfflineMultimodal,
+                         decode_attachment_payload)
+from .offline import (OFFLINE_DENIED, AuthorityDenied, AuthorityUnavailable, InvalidGrant,
+                      OfflineAuthority, OfflineGrants, OfflineSessions)
+from .local_auth import LocalAuth
+from .remote_authority import RemoteAuthority
+from .local_ai import LocalAI
+from .remote_sharing import SharingSession
 from .sharing import SharingService, add_sharing_routes
 from .study import StudyError, apply_study_ops, read_archive
 from .vault import Vault, dpapi, valid_key
@@ -36,6 +46,15 @@ KEY_MISSING = '尚未配置密钥。'
 KEY_REQUEST_INVALID = '请检查请求内容。'
 KEY_BODY_LIMIT = 8192
 MASK_CHARS = 8
+OFFLINE_READS = {'/auth/state', '/status', '/workspace', '/workspace/memories',
+                 '/study/archive', '/sharing/v1/resources', '/multimodal'}
+OFFLINE_AUTO_DENIED = '服务端未响应，且本机未授权离线使用或授权已失效。'
+# Managed authority revocation poll interval (seconds). Tests may patch this before create_app.
+AUTHORITY_POLL_SECONDS = 60
+
+
+def account_profile(username: str, salt: bytes) -> str | None:
+    return None if username in DEMO_ACCOUNTS else hashlib.sha256(salt).hexdigest()[:32]
 
 
 def mask_key(key: bytes | None) -> str | None:
@@ -62,6 +81,17 @@ class HistoryMessage(BaseModel):
     content: str = Field(min_length=1, max_length=8000)
 
 
+class LocalQuestion(BaseModel):
+    model_config = {'extra': 'forbid'}
+    backend: Literal['auto', 'cpu', 'vulkan', 'cuda'] = 'auto'
+    prompt: str = Field(min_length=1, max_length=8000, pattern=r'\S')
+    history: list[HistoryMessage] = Field(default_factory=list, max_length=24)
+
+
+class AttachmentRef(BaseModel):
+    id: str = Field(min_length=16, max_length=64, pattern=r'^[A-Za-z0-9_-]+$')
+
+
 class Submission(BaseModel):
     mode: Literal['tutor', 'lesson', 'quiz', 'review', 'coach']
     prompt: str = Field(min_length=1, max_length=8000)
@@ -70,6 +100,7 @@ class Submission(BaseModel):
     history: list[HistoryMessage] = Field(default_factory=list, max_length=24)
     workflow: StrictBool = False
     confirmSend: StrictBool = False
+    attachments: list[AttachmentRef] = Field(default_factory=list, max_length=MAX_ATTACHMENTS_PER_MESSAGE)
 
     @field_validator('prompt')
     @classmethod
@@ -89,45 +120,149 @@ class Submission(BaseModel):
 
 
 def create_app(token: str, vault: Vault, transport=None,
-               accounts: AccountStore | None = None) -> FastAPI:
+               accounts: AccountStore | None = None, *,
+               offline_authority: OfflineAuthority | None = None) -> FastAPI:
     if not token:
         raise ValueError('Session token required')
     auth = Auth(accounts or AccountStore())
+    local_auth = LocalAuth(auth.store)
+    grants = OfflineGrants(auth.store.path.parent, offline_authority)
+    attachments = AttachmentStore()
+    api_multimodal = ApiMultimodal()
+    offline_multimodal = OfflineMultimodal()
+    offline = OfflineSessions()
+    local_ai = LocalAI(offline)
     sharing = SharingService(auth.store.path.parent / 'sharing')
+    unified = (offline_authority if isinstance(offline_authority, RemoteAuthority)
+               and offline_authority.unified else None)
+    sessions: dict[str, SharingSession] = {}
     account_lock = asyncio.Lock()
     credential_lock = asyncio.Lock()
     catalog_lock = asyncio.Lock()
     contexts: dict[str, AccountContext] = {}
 
+    def prune_sessions():
+        for key in sessions.keys() - auth.tokens.keys():
+            sessions.pop(key).close()
+
+    async def revoke_account(username: str):
+        # Called with account_lock held, including on explicit device denial during renewal.
+        offline.revoke(username)
+        attachments.clear(username)
+        for active, (name, _) in list(auth.tokens.items()):
+            if name == username:
+                auth.logout(active.encode())
+                await sharing.revoke_session(active.encode())
+        prune_sessions()
+        with suppress(OSError):
+            await asyncio.get_running_loop().run_in_executor(pool, grants.revoke, username)
+        async with credential_lock:
+            await prune_contexts()
+
+    async def checkpoint_leases():
+        async with account_lock:
+            for lease in list(offline.sessions.values()):
+                try:
+                    await asyncio.get_running_loop().run_in_executor(pool, grants.checkpoint, lease)
+                    if lease.active():
+                        continue
+                except (InvalidGrant, OSError):
+                    pass
+                offline.revoke(lease.username)
+
+    async def check_authority_revocations():
+        check = getattr(offline_authority, 'check', None)
+        if not callable(check):
+            return
+        loop = asyncio.get_running_loop()
+        targets: dict[str, bytes] = {}
+        for lease in list(offline.sessions.values()):
+            targets[lease.username] = lease.salt
+        for active, (name, _) in list(auth.tokens.items()):
+            if name not in targets:
+                try:
+                    record = await loop.run_in_executor(pool, auth.store.get, name)
+                except Exception:
+                    continue
+                if record:
+                    targets[name] = record['salt']
+        for username, salt in targets.items():
+            revoked = False
+            try:
+                subject = await loop.run_in_executor(pool, grants.subject, username, salt)
+            except AuthorityDenied:
+                revoked = True
+            except Exception:
+                continue
+            else:
+                try:
+                    revoked = not await loop.run_in_executor(pool, check, subject)
+                except AuthorityDenied:
+                    revoked = True
+                except Exception:
+                    continue
+            if not revoked:
+                continue
+            async with account_lock:
+                await revoke_account(username)
+
+    async def poll_authority():
+        if offline_authority is None or not callable(getattr(offline_authority, 'check', None)):
+            return
+        while True:
+            await asyncio.sleep(AUTHORITY_POLL_SECONDS)
+            try:
+                await check_authority_revocations()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                pass
+
     async def collect():
         while True:
             await asyncio.sleep(60)
             scheduler.prune()
+            await checkpoint_leases()
             async with sharing.lock:
                 sharing.cleanup()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        nonlocal scheduler, pool
+        nonlocal scheduler, pool, share_client
         with ThreadPoolExecutor(max_workers=1, thread_name_prefix='vault') as pool:
             # The DeepSeek key stays sealed until a login supplies the password-derived entropy.
             await asyncio.get_running_loop().run_in_executor(pool, auth.load)
+            if local_auth.executable.is_file() and os.getenv('FINEDU_LOCAL_C_AUTH') == '1':
+                await asyncio.get_running_loop().run_in_executor(pool, local_auth.start)
             await asyncio.get_running_loop().run_in_executor(pool, sharing.load)
-            async with httpx.AsyncClient(transport=transport, trust_env=False,
+            async with (httpx.AsyncClient(trust_env=False, timeout=httpx.Timeout(15, read=40))
+                        as share_client,
+                        httpx.AsyncClient(transport=transport, trust_env=False,
                                          timeout=httpx.Timeout(10, read=1800),
-                                         limits=httpx.Limits(max_connections=MAX_GENERATION_REQUESTS + 1)) as client:
+                                         limits=httpx.Limits(max_connections=MAX_GENERATION_REQUESTS + 1)) as client):
                 scheduler = Scheduler(client)
                 reaper = asyncio.create_task(collect())
+                authority_watcher = asyncio.create_task(poll_authority())
+                local_monitor = asyncio.create_task(local_ai.monitor())
                 try:
                     yield
                 finally:
-                    reaper.cancel()
-                    with suppress(asyncio.CancelledError):
-                        await reaper
+                    for task in (local_monitor, authority_watcher, reaper):
+                        task.cancel()
+                        with suppress(asyncio.CancelledError):
+                            await task
+                    await local_ai.close()
+                    local_auth.close()
                     await scheduler.cancel_all()
                     contexts.clear()
+                    for session in sessions.values():
+                        session.close()
+                    sessions.clear()
+                    await checkpoint_leases()
+                    offline.sessions.clear()
 
     scheduler: Scheduler
+    share_client: httpx.AsyncClient
     pool: ThreadPoolExecutor
     api = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
@@ -142,6 +277,8 @@ def create_app(token: str, vault: Vault, transport=None,
             auth_route = request.url.path.startswith('/auth/')
             if key_route:
                 limit = KEY_BODY_LIMIT
+            elif request.method == 'POST' and request.url.path == '/attachments':
+                limit = ATTACHMENT_BODY_LIMIT
             elif request.method == 'PUT' or auth_route:
                 limit = 4096
             else:
@@ -150,14 +287,31 @@ def create_app(token: str, vault: Vault, transport=None,
             # h11 prefers Transfer-Encoding over Content-Length; reject chunked bodies so the
             # declared size cap cannot be bypassed while the body is buffered.
             if ('transfer-encoding' in request.headers or not size.isdecimal()
-                    or len(size) > 6 or int(size) > limit):
+                    or len(size) > 12 or int(size) > limit):
                 return JSONResponse({'detail': '请求大小无效。'}, status_code=413, headers=no_store)
         # The process session only proves the caller is this app; the account token proves the
         # user behind it. Everything except the three sign-in routes needs both.
-        if request.url.path not in AUTH_FREE and not auth.verify(
-                request.headers.get('X-FinEdu-Auth', '').encode('utf-8')):
+        path = request.url.path
+        raw = request.headers.get('X-FinEdu-Auth', '')
+        lease = offline.get(raw)
+        local_route = ((request.method == 'GET' and path == '/local/models')
+                       or (request.method == 'POST' and path == '/local/jobs')
+                       or (request.method in ('GET', 'DELETE')
+                           and re.fullmatch(r'/local/jobs/[a-f0-9]{32}', path)))
+        if local_route and not lease:
+            return JSONResponse({'detail': '请先离线登录。'}, status_code=401, headers=no_store)
+        if lease and path not in ('/auth/login', '/auth/state'):
+            allowed = (request.method == 'GET' and (path in OFFLINE_READS or
+                       re.fullmatch(r'/sharing/v1/resources/[A-Za-z0-9_-]{1,80}/content', path)))
+            if not allowed and not local_route and not (request.method == 'DELETE' and path == '/auth/logout'):
+                detail = OFFLINE_MULTIMODAL if path == '/attachments' else '离线模式仅允许查看个人资料。'
+                return JSONResponse({'detail': detail}, status_code=403, headers=no_store)
+            request.state.offline = lease
+        elif path not in AUTH_FREE and not auth.verify(bearer(request)):
             return JSONResponse({'detail': '请先登录。'}, status_code=401, headers=no_store)
         response = await call_next(request)
+        if lease and path not in AUTH_FREE and path != '/auth/logout' and offline.get(raw) is not lease:
+            return JSONResponse({'detail': OFFLINE_DENIED}, status_code=401, headers=no_store)
         response.headers['Cache-Control'] = 'no-store'
         return response
 
@@ -168,10 +322,35 @@ def create_app(token: str, vault: Vault, transport=None,
     def bearer(request: Request) -> bytes:
         return request.headers.get('X-FinEdu-Auth', '').encode('utf-8')
 
-    add_sharing_routes(api, auth, bearer, sharing)
+    async def relay(request: Request, route: str, **kwargs):
+        key = request.headers.get('X-FinEdu-Auth', '')
+        session = sessions.get(key)
+        username = auth.username(key)
+        if not session or not username or getattr(request.state, 'offline', None):
+            raise HTTPException(401, '请先登录。')
+        try:
+            async with asyncio.timeout(55):
+                response = await session.send(share_client, request.method, route, **kwargs)
+        except AuthorityDenied:
+            async with account_lock:
+                if sessions.get(key) is session:
+                    await revoke_account(username)
+            raise HTTPException(401, '账户或设备已失效，请重新登录。') from None
+        except (AuthorityUnavailable, httpx.HTTPError, OSError):
+            raise HTTPException(503, '在线共享服务暂不可用，请稍后重试。') from None
+        if sessions.get(key) is not session or not auth.verify(bearer(request)):
+            raise HTTPException(401, '请先登录。')
+        return response
+
+    add_sharing_routes(api, auth, bearer, sharing, relay=relay if unified else None)
 
     @api.get('/auth/state')
     async def auth_state(request: Request):
+        raw = request.headers.get('X-FinEdu-Auth', '')
+        if raw.startswith('offline.'):
+            lease = offline.get(raw)
+            return {'initialized': True, 'authenticated': bool(lease), 'loadError': False,
+                    'accounts': [lease.username] if lease else []}
         return await asyncio.get_running_loop().run_in_executor(pool, auth.state, bearer(request))
 
     async def read_password(envelope: bytes) -> bytes:
@@ -223,8 +402,16 @@ def create_app(token: str, vault: Vault, transport=None,
     async def verify_account_password(username: str, password: bytes) -> bytes:
         try:
             async with account_lock:
-                return await asyncio.get_running_loop().run_in_executor(
-                    pool, auth.verify_password, username, password)
+                verifier = (local_auth.verify_password
+                            if local_auth.executable.is_file() and os.getenv('FINEDU_LOCAL_C_AUTH') == '1'
+                            else auth.verify_password)
+                try:
+                    return await asyncio.get_running_loop().run_in_executor(pool, verifier, username, password)
+                except Unavailable:
+                    if verifier is not auth.verify_password:
+                        return await asyncio.get_running_loop().run_in_executor(
+                            pool, auth.verify_password, username, password)
+                    raise
         except InvalidPassword:
             raise HTTPException(401, '当前密码不正确。') from None
         except Locked:
@@ -242,6 +429,8 @@ def create_app(token: str, vault: Vault, transport=None,
 
     @api.post('/auth/register', status_code=201)
     async def register(request: Request):
+        if offline_authority is not None:
+            raise HTTPException(403, '受管设备需通过账户服务注册。')
         base_keys = {'username', 'email', 'password'}
         try:
             data = await request.json()
@@ -323,6 +512,7 @@ def create_app(token: str, vault: Vault, transport=None,
 
     async def drop_context(username: str):
         contexts.pop(username, None)
+        attachments.clear(username)
         await asyncio.gather(*(scheduler.cancel(job, shutdown=True) for job in scheduler.jobs.values()
                                if job.owner == username and job.task))
 
@@ -334,11 +524,10 @@ def create_app(token: str, vault: Vault, transport=None,
     async def bind_secret(username: str, password: bytes, salt: bytes) -> str | None:
         """Resolve the DeepSeek key for this login and bind it to the account context."""
         root = auth.store.path.parent
-        profile = None
+        profile = account_profile(username, salt)
         storage = vault
-        if username not in DEMO_ACCOUNTS:
+        if profile:
             # Never use a user-chosen name as a Windows directory component.
-            profile = hashlib.sha256(salt).hexdigest()[:32]
             root = root / 'profiles' / profile
             storage = Vault(root / 'secret.dpapi')
         async with credential_lock:
@@ -367,30 +556,134 @@ def create_app(token: str, vault: Vault, transport=None,
     @api.post('/auth/login')
     async def login(request: Request):
         username = request.query_params.get('username', '')
+        mode = request.query_params.get('mode', 'local')
+        if mode not in ('auto', 'local', 'enable', 'offline', 'revoke'):
+            raise HTTPException(400, '请选择有效的登录方式。')
+        if os.getenv('FINEDU_OFFLINE_ONLY') == '1':
+            if mode in ('auto', 'enable'):
+                mode = 'offline'
+            elif mode == 'revoke':
+                mode = 'revoke'
         password = await read_password(await request.body())
+        loop = asyncio.get_running_loop()
         async with account_lock:
             try:
-                token, salt = await asyncio.get_running_loop().run_in_executor(
-                    pool, auth.login, username, password)
+                verifier = (local_auth.verify_password
+                            if local_auth.executable.is_file() and os.getenv('FINEDU_LOCAL_C_AUTH') == '1'
+                            else auth.verify_password)
+                try:
+                    salt = await loop.run_in_executor(pool, verifier, username, password)
+                except Unavailable:
+                    if verifier is not auth.verify_password:
+                        salt = await loop.run_in_executor(pool, auth.verify_password, username, password)
+                    else:
+                        raise
             except InvalidPassword:
                 raise HTTPException(401, '账号或密码不正确。') from None
             except Locked:
                 raise HTTPException(429, '登录尝试过多，请稍后再试。') from None
             except Unavailable:
                 raise HTTPException(503, ACCOUNT_UNAVAILABLE) from None
+            auto = mode == 'auto'
+            effective = mode
+            if auto:
+                # Automatic mode starts with a connection test: no response from the
+                # online authority switches the login to the local offline grant.
+                reachable = True
+                probe = getattr(offline_authority, 'reachable', None)
+                if callable(probe):
+                    try:
+                        reachable = bool(await loop.run_in_executor(pool, probe))
+                    except Exception:
+                        reachable = False
+                effective = 'enable' if reachable else 'offline'
+            result = {}
+            remote = SharingSession(unified) if unified and effective != 'offline' else None
+            offline_session = effective == 'offline'
+            try:
+                if offline_session:
+                    lease = await loop.run_in_executor(pool, grants.resume, username, password, salt)
+                    result = {'token': offline.issue(lease), 'username': username,
+                              'profile': account_profile(username, salt), 'offline': True,
+                              'offlineExpiresAt': lease.expires}
+                else:
+                    try:
+                        expires = await loop.run_in_executor(
+                            pool, grants.confirm, username, salt, password,
+                            effective == 'enable', remote.confirm if remote else None)
+                    except AuthorityUnavailable:
+                        if not auto:
+                            raise
+                        # The connection test can pass just before an outage; still fall back.
+                        remote = None
+                        offline_session = True
+                        lease = await loop.run_in_executor(pool, grants.resume, username, password, salt)
+                        result = {'token': offline.issue(lease), 'username': username,
+                                  'profile': account_profile(username, salt), 'offline': True,
+                                  'offlineExpiresAt': lease.expires}
+                    else:
+                        if effective == 'enable':
+                            result['offlineExpiresAt'] = expires
+                            offline.revoke(username)
+                        elif effective == 'revoke':
+                            await loop.run_in_executor(pool, grants.revoke, username)
+                            offline.revoke(username)
+            except AuthorityDenied:
+                await revoke_account(username)
+                raise HTTPException(403, '账户或设备未获授权，请联系管理员。') from None
+            except AuthorityUnavailable:
+                raise HTTPException(503, '账户服务不可用，已授权的设备可选择离线登录。') from None
+            except InvalidGrant:
+                raise HTTPException(403, OFFLINE_AUTO_DENIED if auto else OFFLINE_DENIED) from None
+            except OSError:
+                raise HTTPException(503, '无法读写本机离线授权，请检查存储与权限。') from None
+            # A desktop switch replaces just the supplied session, not another client's login.
+            previous = (request.headers.get('X-FinEdu-Auth', '')
+                        if request.query_params.get('replace') == 'true' else '')
+            if previous and auth.verify(bearer(request)):
+                previous_user = auth.username(bearer(request))
+                await sharing.revoke_session(bearer(request))
+                auth.logout(bearer(request))
+                if previous_user:
+                    attachments.clear(previous_user)
+                prune_sessions()
+                async with credential_lock:
+                    await prune_contexts()
+            offline.sessions.pop(previous, None)
+            if offline_session:
+                return result
+            token = auth.issue_verified(username)
+            prune_sessions()
             profile = await bind_secret(username, password, salt)
-            return {'token': token, 'username': username, 'profile': profile}
+            if remote:
+                sessions[token] = remote
+                result['remoteSharing'] = True
+            return {'token': token, 'username': username, 'profile': profile, **result}
 
     @api.delete('/auth/logout')
     async def logout(request: Request):
+        if getattr(request.state, 'offline', None):
+            async with account_lock:
+                lease = offline.sessions.pop(request.headers['X-FinEdu-Auth'], None)
+                if lease:
+                    attachments.clear(lease.username)
+                    with suppress(InvalidGrant, OSError):
+                        await asyncio.get_running_loop().run_in_executor(pool, grants.checkpoint, lease)
+            return {'authenticated': False}
+        username = auth.username(bearer(request))
         await sharing.revoke_session(bearer(request))
         async with account_lock, credential_lock:
             auth.logout(bearer(request))
+            if username:
+                attachments.clear(username)
+            prune_sessions()
             await prune_contexts()
         return {'authenticated': False}
 
     @api.get('/status')
     async def status(request: Request):
+        if getattr(request.state, 'offline', None):
+            return {'configured': False, 'loadError': False, 'stored': False, 'offline': True}
         # stored tells the UI whether the key survives the next login, not just this session.
         return status_payload(current(request))
 
@@ -495,11 +788,54 @@ def create_app(token: str, vault: Vault, transport=None,
             ctx.catalog = fetched
         return {'models': [
             {'id': m.id, 'name': m.name, 'levels': list(m.levels),
-             'defaultLevel': m.default_level, 'limit': m.limit, 'contextWindow': m.context_window}
+             'defaultLevel': m.default_level, 'limit': m.limit, 'contextWindow': m.context_window,
+             'capabilities': {'images': m.images, 'files': m.files}}
             for m in fetched.values()
         ]}
 
+    @api.get('/multimodal')
+    async def multimodal(request: Request):
+        provider = offline_multimodal if getattr(request.state, 'offline', None) else api_multimodal
+        return provider.state().view()
+
+    @api.post('/attachments', status_code=201)
+    async def upload_attachment(request: Request):
+        provider = offline_multimodal if getattr(request.state, 'offline', None) else api_multimodal
+        provider.require_upload()
+        owner = auth.username(bearer(request))
+        if not owner or owner not in contexts:
+            raise HTTPException(401, '请先登录。')
+        raw = await request.body()
+        if len(raw) > ATTACHMENT_BODY_LIMIT:
+            raise HTTPException(413, '请求大小无效。')
+        try:
+            payload = json.loads(raw)
+        except (ValueError, RecursionError):
+            raise HTTPException(400, '请检查附件名称和内容。') from None
+        try:
+            name, blob = decode_attachment_payload(payload)
+            draft = await asyncio.get_running_loop().run_in_executor(pool, attachments.add, owner, name, blob)
+        except AttachmentError as exc:
+            raise HTTPException(exc.status, str(exc)) from None
+        return attachments.public(draft)
+
+    @api.delete('/attachments/{attachment_id}')
+    async def delete_attachment(request: Request, attachment_id: str):
+        owner = auth.username(bearer(request))
+        if not owner or owner not in contexts:
+            raise HTTPException(401, '请先登录。')
+        removed = await asyncio.get_running_loop().run_in_executor(
+            pool, attachments.discard, owner, attachment_id)
+        return {'removed': removed}
+
     def student_workspace(request: Request) -> Workspace:
+        lease = getattr(request.state, 'offline', None)
+        if lease and lease.username != 'teacher':
+            profile = account_profile(lease.username, lease.salt)
+            root = auth.store.path.parent
+            return Workspace(root / 'profiles' / profile if profile else root, lease.salt)
+        if lease:
+            raise HTTPException(403, '仅学生账户可访问学习工作区。')
         workspace = current(request).workspace
         if workspace is None:
             raise HTTPException(403, '仅学生账户可访问学习工作区。')
@@ -565,6 +901,21 @@ def create_app(token: str, vault: Vault, transport=None,
         except (StudyError,) + STORAGE_ERRORS:
             raise HTTPException(503, '无法读取学习档案，请检查本地数据。') from None
 
+    @api.get('/local/models')
+    async def local_models():
+        local_ai.check()
+        return {'models': [dict(id='local-gguf', name='本地问答 · llama.cpp',
+                                levels=[], defaultLevel=None, limit=None, contextWindow=None)]}
+
+    @api.post('/local/jobs', status_code=202)
+    async def local_submit(request: Request, data: LocalQuestion):
+        return local_ai.submit(request.headers['X-FinEdu-Auth'], data)
+
+    @api.get('/local/jobs/{job_id}')
+    @api.delete('/local/jobs/{job_id}')
+    async def local_job(request: Request, job_id: str):
+        return local_ai.lookup(request.headers['X-FinEdu-Auth'], job_id, request.method == 'DELETE')
+
     @api.post('/jobs', status_code=202)
     async def submit(request: Request, data: Submission):
         async with credential_lock:
@@ -589,15 +940,31 @@ def create_app(token: str, vault: Vault, transport=None,
             total_chars = len(data.prompt) + sum(len(m.content) for m in data.history)
             if total_chars > 28_000:
                 raise HTTPException(422, '对话上下文过长，请新建对话。')
+            if data.attachments and data.workflow:
+                raise HTTPException(422, '使用附件时暂不支持子代理委派，请关闭子代理。')
+            attachment_ids = [item.id for item in data.attachments]
+            if len(set(attachment_ids)) != len(attachment_ids):
+                raise HTTPException(422, '附件列表无效，请重新选择。')
             try:
-                return scheduler.submit(
+                drafts = attachments.select(owner, attachment_ids)
+            except AttachmentError as exc:
+                raise HTTPException(exc.status, str(exc)) from None
+            for draft in drafts:
+                if draft.kind == 'image' and not model.images:
+                    raise HTTPException(422, '当前模型不支持图片输入。')
+                if draft.kind == 'file' and not model.files:
+                    raise HTTPException(422, '当前模型不支持文件上传。')
+            try:
+                job = scheduler.submit(
                     ctx.key, data.mode, data.prompt,
                     Generation(model.id, data.effort, model.limit),
                     history=[{'role': m.role, 'content': m.content} for m in data.history],
                     workflow=data.workflow,
-                    owner=owner, workspace=ctx.workspace).view()
+                    owner=owner, workspace=ctx.workspace, attachments=drafts)
             except asyncio.QueueFull:
                 raise HTTPException(429, '任务队列已满，请等待或取消其他任务。') from None
+            attachments.remove(owner, attachment_ids)
+            return job.view()
 
     def owned_job(request: Request, job_id: str):
         job = scheduler.jobs.get(job_id)

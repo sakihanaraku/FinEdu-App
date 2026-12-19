@@ -417,7 +417,7 @@ class Auth:
 
     def login(self, username: str, password: bytes) -> tuple[str, bytes]:
         record = self._check_password(username, password)
-        return self._issue(username), record['salt']
+        return self.issue_verified(username), record['salt']
 
     def verify_password(self, username: str, password: bytes) -> bytes:
         """Re-check the current password for key management without issuing another token.
@@ -431,7 +431,7 @@ class Auth:
             if secrets.compare_digest(token, known.encode('utf-8')):
                 del self.tokens[known]
 
-    def _issue(self, username: str) -> str:
+    def issue_verified(self, username: str) -> str:
         token = secrets.token_urlsafe(32)
         self.tokens[token] = (username, monotonic())
         while len(self.tokens) > MAX_TOKENS:

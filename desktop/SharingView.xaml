@@ -35,8 +35,8 @@
     </UserControl.Resources>
     <DockPanel>
         <StackPanel DockPanel.Dock="Top" Margin="0,0,0,18">
-            <TextBlock Text="共享平台" FontSize="25" FontWeight="Bold"/>
-            <TextBlock Text="查找师生分享的学习资料、教学文档和技能。" Foreground="{StaticResource Muted}" Margin="1,5,0,0"/>
+            <TextBlock x:Name="LibraryTitle" Text="共享平台" FontSize="25" FontWeight="Bold"/>
+            <TextBlock x:Name="LibraryHint" Text="查找师生分享的学习资料、教学文档和技能。" Foreground="{StaticResource Muted}" Margin="1,5,0,0"/>
         </StackPanel>
         <DockPanel DockPanel.Dock="Bottom" Margin="0,12,0,0">
             <Button x:Name="SharingBack" DockPanel.Dock="Right" Content="返回工作台" Click="Return" Padding="14,7"/>

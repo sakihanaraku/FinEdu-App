@@ -140,11 +140,26 @@ internal static class DeliveryOpen
 {
     public static void Reveal(string folder)
     {
-        Process.Start(new ProcessStartInfo { FileName = "explorer.exe", Arguments = "\"" + folder + "\"", UseShellExecute = true });
+        if (!Directory.Exists(folder)) throw new DirectoryNotFoundException(folder);
+        var start = new ProcessStartInfo
+        {
+            FileName = "explorer.exe",
+            UseShellExecute = false,
+            CreateNoWindow = true,
+        };
+        start.ArgumentList.Add(folder);
+        Process.Start(start);
     }
 
     public static void External(string path)
     {
-        Process.Start(new ProcessStartInfo { FileName = path, UseShellExecute = true });
+        if (!File.Exists(path)) throw new FileNotFoundException("交付文件不存在。", path);
+        Process.Start(new ProcessStartInfo
+        {
+            FileName = path,
+            Verb = "open",
+            WorkingDirectory = Path.GetDirectoryName(path) ?? Environment.CurrentDirectory,
+            UseShellExecute = true,
+        });
     }
 }

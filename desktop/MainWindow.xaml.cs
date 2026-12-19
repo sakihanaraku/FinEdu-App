@@ -18,7 +18,7 @@ internal record Mode(string Code, string Name, string Question, string Example, 
     public string DisplayName(string? owner) => Code == "tutor" && owner == "teacher" ? "备课讨论" : Name;
 }
 
-internal sealed class ChatMessage(string role, string text, string state = "normal") : INotifyPropertyChanged
+internal sealed class ChatMessage(string role, string text, string state = "normal", string attachments = "") : INotifyPropertyChanged
 {
     private string content = text;
     private string reasoning = "";
@@ -26,6 +26,8 @@ internal sealed class ChatMessage(string role, string text, string state = "norm
     private bool failed;
 
     public string Role { get; } = role;
+    /// <summary>Display-only summary of attachments sent with this user message (history stays text-only).</summary>
+    public string Attachments { get; } = attachments;
     public string Time { get; private set; } = DateTime.Now.ToString("HH:mm");
     public void MarkAnswered()
     {
@@ -44,6 +46,7 @@ internal sealed class ChatMessage(string role, string text, string state = "norm
 
 internal sealed class Entry(Mode mode, string prompt, string? owner) : INotifyPropertyChanged
 {
+    public bool Local { get; init; }
     public string? Owner { get; } = owner;
     private JobInfo info = new("", "sending", "", "");
     private string? customTitle;
@@ -167,20 +170,31 @@ public partial class MainWindow : Window
     // The login dialog can replace the backend token before the main view has rebound.
     private bool AccountCurrent => activeAccount != null && activeAccount == service.Username && !service.AuthLost;
     private bool ActiveStudent => AccountCurrent && service.IsStudent;
-    private bool Owns(Entry entry) => AccountCurrent && entry.Owner == activeAccount;
+    private bool Owns(Entry entry) => AccountCurrent && entry.Owner == activeAccount && entry.Local == service.Offline;
     private Mode mode = Options[0];
     private Entry? Selected => History.SelectedItem is Entry entry && entry.Owner == activeAccount ? entry : null;
     private StudyReminders? reminders;
     private readonly DispatcherTimer reminderTimer = new() { Interval = TimeSpan.FromSeconds(20) };
+    private readonly DispatcherTimer offlineTimer = new() { Interval = TimeSpan.FromSeconds(1) };
+    private int offlineGeneration, offlineTicks;
+    private bool checkingLease;
     private SuggestionSettings suggestionSettings = new(true);
     private string displayedSuggestion = "";
     private bool suggestionHiding;
     private int suggestionAnimation;
+    private const int MaxAttachments = 4;
+    private const long MaxAttachmentBytes = 8 * 1024 * 1024;
+    private readonly ObservableCollection<PendingAttachment> pendingAttachments = [];
+    private readonly ApiMultimodalGateway onlineMultimodal = new();
+    private readonly OfflineLocalMultimodalGateway offlineMultimodal = new();
+    private bool uploadingAttachments;
+    /// <summary>Offline sessions use the reserved local-model gateway; online uses API-reported capabilities.</summary>
+    private IMultimodalGateway Multimodal => service.Offline ? offlineMultimodal : onlineMultimodal;
 
     private bool LessonDiscussion => teacher && mode.Code == "tutor";
     /// <summary>教师备课讨论与学生学习教练都是多轮对话模式。</summary>
     private bool Conversational => mode.Code is "tutor" or "coach";
-    private bool WorkflowAvailable => AccountCurrent && CanShow(mode) &&
+    private bool WorkflowAvailable => !service.Offline && AccountCurrent && CanShow(mode) &&
         (Conversational || mode.Code == "lesson");
     /// <summary>True when the composer is asking a follow-up inside the selected conversation.</summary>
     private bool Following => Conversational && Selected is { IsConversation: true };
@@ -191,6 +205,7 @@ public partial class MainWindow : Window
         this.service = service;
         this.status = status;
         InitializeComponent();
+        AttachmentList.ItemsSource = pendingAttachments;
         suggestionSettings = SuggestionSettings.Load();
         Prompt.AddHandler(TextCompositionManager.PreviewTextInputStartEvent,
             new TextCompositionEventHandler(SuggestionCompositionStarted), true);
@@ -223,6 +238,7 @@ public partial class MainWindow : Window
         Archive.ReminderChanged += SetReminders;
         reminderTimer.Tick += (_, _) => RefreshReminder();
         reminderTimer.Start();
+        offlineTimer.Tick += CheckOfflineLease;
         ModelSelector.DelegationChanged += enabled =>
         {
             CancelSend();
@@ -404,6 +420,7 @@ public partial class MainWindow : Window
 
     private void ClearAccount()
     {
+        ResetOfflineDisplay();
         activeAccount = null;
         ResetAccountView();
         History.Items.Refresh();
@@ -427,7 +444,8 @@ public partial class MainWindow : Window
     }
 
     private bool CanShow(Mode option) =>
-        activeAccount != null && (option.StudentOnly ? activeAccount != "teacher" : (teacher || !option.TeacherOnly));
+        activeAccount != null && (!service.Offline || option.Code is "coach" or "tutor") &&
+        (option.StudentOnly ? activeAccount != "teacher" : (teacher || !option.TeacherOnly));
 
     private void ShowSharing(object sender, RoutedEventArgs e)
     {
@@ -463,6 +481,8 @@ public partial class MainWindow : Window
         ClearAllSuggestions();
         ResetPermissions();
         History.SelectedItem = null;
+        foreach (var temporary in entries.Where(x => x.Local).ToArray())
+            entries.Remove(temporary);
         menuEntry = null;
         ModelSelector.SetDelegation(false);
         Workflow.Visibility = Visibility.Collapsed;
@@ -476,14 +496,26 @@ public partial class MainWindow : Window
 
     private void ApplyAccountModes()
     {
+        ResetOfflineDisplay();
+        if (service.Offline)
+        {
+            offlineTimer.Start();
+            SharingLabel.Text = "我的资源";
+            SharingButton.ToolTip = "离线查看本人发布的资源";
+            AutomationProperties.SetName(SharingButton, "我的资源");
+        }
         teacher = service.Username == "teacher";
+        // Offline sessions keep the student conversation mode but present it as basic Q&A:
+        // no learning-coach skill or archive workflow is available without the online API.
+        CoachMode.Content = service.Offline ? "本地问答" : "学习教练";
+        TutorMode.Content = service.Offline ? "本地问答" : "备课讨论";
         if (activeAccount != service.Username)
         {
             activeAccount = service.Username;
             ResetAccountView();
         }
         ShowTasks();
-        History.Items.Filter = item => item is Entry row && row.Owner == activeAccount && CanShow(row.Mode);
+        History.Items.Filter = item => item is Entry row && Owns(row) && CanShow(row.Mode);
         StudyButton.Visibility = ActiveStudent ? Visibility.Visible : Visibility.Collapsed;
         Study.Connect(ActiveStudent ? service : null, lifetime.Token);
         StudyNotice.IsEnabled = true;
@@ -538,14 +570,61 @@ public partial class MainWindow : Window
         Settings.IsEnabled = true;
         if (service.Username is { } name) SetAccountState(name, $"已登录：{name}");
         else SetAccountState("未登录");
+        if (service.Offline)
+        {
+            CheckOfflineLease(null, EventArgs.Empty);
+            return RefreshModelsAsync();
+        }
+        if (service.GrantedUntil is { } until)
+            ApiTitle.Text = $"已授权离线至 {until.LocalDateTime:MM-dd HH:mm}";
         KeyState.Text = status.LoadError ? "密钥无法解密，请前往「设置 → 密钥设置」重新保存。" :
             !status.Configured ? "尚未配置密钥 · 前往「设置 → 密钥设置」配置" :
             status.Stored ? "已配置 · 账户绑定加密保存" : "已配置 · 仅本次运行（加密保存失败）";
         return RefreshModelsAsync();
     }
 
+    private void ResetOfflineDisplay()
+    {
+        offlineTimer.Stop();
+        offlineGeneration++;
+        offlineTicks = 0;
+        ApiTitle.Text = "DeepSeek API";
+        SharingLabel.Text = "共享平台";
+        SharingButton.ToolTip = "共享平台 · 文档与技能";
+        AutomationProperties.SetName(SharingButton, "共享平台");
+    }
+
+    private async void CheckOfflineLease(object? sender, EventArgs e)
+    {
+        if (service.OfflineUntil is not { } until || lifetime.IsCancellationRequested) return;
+        var left = until - DateTimeOffset.UtcNow;
+        var generation = offlineGeneration;
+        if (left > TimeSpan.Zero && !service.AuthLost)
+        {
+            ApiTitle.Text = $"离线 · 剩余 {left.Days} 天 {left:hh\\:mm\\:ss}";
+            KeyState.Text = $"本地问答 · {until.LocalDateTime:yyyy-MM-dd HH:mm} 到期";
+            if (++offlineTicks % 15 != 0 || checkingLease) return;
+            checkingLease = true;
+            try
+            {
+                if ((await service.AuthState(lifetime.Token)).Authenticated) return;
+            }
+            catch (Exception) { /* Cannot confirm a live grant: lock the view. */ }
+            finally { checkingLease = false; }
+        }
+        if (generation != offlineGeneration || !service.Offline || lifetime.IsCancellationRequested) return;
+        status = null;
+        service.Stop();
+        ClearAccount();
+        ApplyAccountModes();
+        SetAccountState("离线已锁定");
+        Account.IsEnabled = Settings.IsEnabled = true;
+        KeyState.Text = EmptyText.Text = "离线授权到期或无法验证，请点击账户重新登录。";
+    }
+
     private void ClearModels(string notice)
     {
+        ClearPendingAttachments();
         modelLoad++;
         models = [];
         selectedModel = null;
@@ -570,12 +649,12 @@ public partial class MainWindow : Window
             SetModelState("本地服务已断开，点击「设置」重试或重启应用。", false, false, false);
             return;
         }
-        if (!status.Configured)
+        if (!service.Offline && !status.Configured)
         {
             SetModelState("配置密钥后加载模型（设置 → 密钥设置）", false, false, false);
             return;
         }
-        SetModelState("正在读取 DeepSeek 模型列表…", false, true, false);
+        SetModelState(service.Offline ? "正在检查本地模型…" : "正在读取 DeepSeek 模型列表…", false, true, false);
         try
         {
             var loaded = await service.Models(ct);
@@ -585,6 +664,7 @@ public partial class MainWindow : Window
             var next = previous ?? loaded.FirstOrDefault();
             selectedModel = next;
             selectedEffort = next?.ResolveEffort(previous != null ? previousEffort : null) ?? "none";
+            PruneUnsupportedAttachments();
             var failure = next == null ? "未找到可用的文本模型，请刷新重试。" : "";
             SetModelState(failure, failure.Length > 0, false, true);
         }
@@ -595,7 +675,7 @@ public partial class MainWindow : Window
             selectedModel = null;
             selectedEffort = "none";
             SetModelState(ex is ServiceError ? ex.Message : "无法读取模型列表，请刷新重试。", true, false,
-                status?.Configured == true);
+                service.Offline || status?.Configured == true);
         }
         finally
         {
@@ -620,6 +700,7 @@ public partial class MainWindow : Window
     {
         selectedEffort = model.ResolveEffort(selectedModel?.Id == model.Id ? selectedEffort : null);
         selectedModel = model;
+        PruneUnsupportedAttachments();
         RenderModelMenu();
         RefreshInput();
     }
@@ -638,6 +719,7 @@ public partial class MainWindow : Window
         if (first == null) return;
         selectedModel = first;
         selectedEffort = first.ResolveEffort();
+        PruneUnsupportedAttachments();
         RenderModelMenu();
         RefreshInput();
     }
@@ -666,6 +748,10 @@ public partial class MainWindow : Window
             Account.IsEnabled = Settings.IsEnabled = false;
             try
             {
+                foreach (var entry in entries.Where(x => x.Active).ToList())
+                    ApplyUpdate(entry, new("", "cancelled", "", "已切换登录会话，任务已取消。"));
+                // A switch to offline mode can keep the same username but changes permissions.
+                if (activeAccount == service.Username) ResetAccountView();
                 status = new Status(false, false, false);
                 ApplyAccountModes();
                 if (activeAccount is not { } name) return;
@@ -828,6 +914,7 @@ public partial class MainWindow : Window
         mode = Options[index];
         if (previous != index)
         {
+            if (!Conversational) ClearPendingAttachments();
             ClosePermissions();
             newChatAccess = CoachAccess.Ask;
             Workflow.Visibility = Visibility.Collapsed;
@@ -885,7 +972,12 @@ public partial class MainWindow : Window
         Render();
         ClearInput(sender, e);
     }
-    private void ClearInput(object sender, RoutedEventArgs e) { Prompt.Clear(); Prompt.Focus(); }
+    private void ClearInput(object sender, RoutedEventArgs e)
+    {
+        ClearPendingAttachments();
+        Prompt.Clear();
+        Prompt.Focus();
+    }
     private void UseExample(object sender, RoutedEventArgs e)
     {
         Prompt.Text = mode.Example;
@@ -993,8 +1085,178 @@ public partial class MainWindow : Window
 
     private void OpenChatActions(object sender, RoutedEventArgs e)
     {
+        RefreshAttachmentMenu();
         ChatActions.ContextMenu.PlacementTarget = ChatActions;
         ChatActions.ContextMenu.IsOpen = true;
+    }
+
+    private void ChatMenuOpened(object? sender, RoutedEventArgs e) => RefreshAttachmentMenu();
+
+    private void RefreshAttachmentMenu()
+    {
+        var availability = Multimodal.Availability(selectedModel, AccountCurrent);
+        var room = pendingAttachments.Count < MaxAttachments && !uploadingAttachments;
+        AttachImageItem.IsEnabled = availability.Images && room;
+        AttachFileItem.IsEnabled = availability.Files && room;
+        var full = $"每条消息最多添加 {MaxAttachments} 个附件。";
+        AttachImageItem.ToolTip = !availability.Images ? availability.ImageReason : room ? null : full;
+        AttachFileItem.ToolTip = !availability.Files ? availability.FileReason : room ? null : full;
+        AttachNoticeItem.Header = availability.Notice;
+        AttachNoticeItem.Visibility = availability.Notice.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        AutomationProperties.SetName(AttachNoticeItem, availability.Notice);
+    }
+
+    private void ShowAttachmentHint(string message)
+    {
+        if (message.Length > 0)
+            MessageBox.Show(this, message, "多模态附件", MessageBoxButton.OK, MessageBoxImage.Information);
+    }
+
+    private void PickImagesClick(object sender, RoutedEventArgs e)
+    {
+        var availability = Multimodal.Availability(selectedModel, AccountCurrent);
+        if (!availability.Images) { ShowAttachmentHint(availability.ImageReason); return; }
+        var dialog = new Microsoft.Win32.OpenFileDialog
+        {
+            Title = "选择图片", Multiselect = true, Filter = "图片文件|*.png;*.jpg;*.jpeg;*.gif;*.webp"
+        };
+        if (dialog.ShowDialog(this) == true) AddPendingAttachments(dialog.FileNames, MultimodalKind.Image);
+    }
+
+    private void PickFilesClick(object sender, RoutedEventArgs e)
+    {
+        var availability = Multimodal.Availability(selectedModel, AccountCurrent);
+        if (!availability.Files) { ShowAttachmentHint(availability.FileReason); return; }
+        var dialog = new Microsoft.Win32.OpenFileDialog
+        {
+            Title = "选择文件", Multiselect = true,
+            Filter = "支持的文件|*.pdf;*.doc;*.docx;*.ppt;*.pptx;*.xls;*.xlsx;*.txt;*.md;*.csv;*.json;*.epub|所有文件|*.*"
+        };
+        if (dialog.ShowDialog(this) == true) AddPendingAttachments(dialog.FileNames, MultimodalKind.File);
+    }
+
+    private void AddPendingAttachments(IEnumerable<string> files, MultimodalKind kind)
+    {
+        var availability = Multimodal.Availability(selectedModel, AccountCurrent);
+        if (kind == MultimodalKind.Image && !availability.Images) { ShowAttachmentHint(availability.ImageReason); return; }
+        if (kind == MultimodalKind.File && !availability.Files) { ShowAttachmentHint(availability.FileReason); return; }
+        foreach (var file in files)
+        {
+            if (pendingAttachments.Count >= MaxAttachments)
+            {
+                MessageBox.Show(this, $"每条消息最多添加 {MaxAttachments} 个附件。", "多模态附件",
+                    MessageBoxButton.OK, MessageBoxImage.Information);
+                break;
+            }
+            try
+            {
+                var info = new FileInfo(file);
+                if (!info.Exists) continue;
+                if (info.Length > MaxAttachmentBytes)
+                {
+                    MessageBox.Show(this, $"「{info.Name}」超过 8 MB，无法添加。", "多模态附件",
+                        MessageBoxButton.OK, MessageBoxImage.Warning);
+                    continue;
+                }
+                pendingAttachments.Add(new PendingAttachment(info.Name, kind, File.ReadAllBytes(file)));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                MessageBox.Show(this, $"无法读取「{Path.GetFileName(file)}」：{ex.Message}", "多模态附件",
+                    MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+        }
+        if (pendingAttachments.Count > 0 && pendingSend != null) CancelSend();
+        RefreshAttachmentUI();
+        RefreshInput();
+        Prompt.Focus();
+    }
+
+    private void RemoveAttachmentClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: PendingAttachment attachment } || !pendingAttachments.Remove(attachment)) return;
+        DiscardRemoteAttachment(attachment);
+        if (pendingSend != null) CancelSend();
+        RefreshAttachmentUI();
+        RefreshInput();
+        Prompt.Focus();
+    }
+
+    private void RefreshAttachmentUI()
+    {
+        if (AttachmentBar != null)
+            AttachmentBar.Visibility = pendingAttachments.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void DiscardRemoteAttachment(PendingAttachment attachment)
+    {
+        var id = attachment.RemoteId;
+        attachment.RemoteId = null;
+        if (id is not { Length: > 0 } || lifetime.IsCancellationRequested) return;
+        _ = service.DiscardAttachment(id, lifetime.Token).ContinueWith(
+            task => _ = task.Exception, TaskScheduler.Default);
+    }
+
+    private void ClearPendingAttachments()
+    {
+        if (pendingAttachments.Count == 0) return;
+        foreach (var attachment in pendingAttachments.ToList()) DiscardRemoteAttachment(attachment);
+        pendingAttachments.Clear();
+        RefreshAttachmentUI();
+    }
+
+    private void PruneUnsupportedAttachments()
+    {
+        if (pendingAttachments.Count == 0) return;
+        var availability = Multimodal.Availability(selectedModel, AccountCurrent);
+        var removed = false;
+        foreach (var attachment in pendingAttachments.ToList())
+        {
+            if ((attachment.Kind == MultimodalKind.Image && !availability.Images) ||
+                (attachment.Kind == MultimodalKind.File && !availability.Files))
+            {
+                pendingAttachments.Remove(attachment);
+                DiscardRemoteAttachment(attachment);
+                removed = true;
+            }
+        }
+        if (removed) RefreshAttachmentUI();
+    }
+
+    private async Task<string[]?> UploadPendingAttachmentsAsync(CancellationToken ct)
+    {
+        if (pendingAttachments.Count == 0) return [];
+        uploadingAttachments = true;
+        RefreshInput();
+        try
+        {
+            var gateway = Multimodal;
+            foreach (var attachment in pendingAttachments.ToList())
+            {
+                if (attachment.RemoteId is { Length: > 0 }) continue;
+                var info = await gateway.UploadAsync(service, attachment.Name, attachment.Data, attachment.Kind, ct);
+                attachment.RemoteId = info.Id;
+            }
+            return pendingAttachments.Where(x => x.RemoteId is { Length: > 0 }).Select(x => x.RemoteId!).ToArray();
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            return null;
+        }
+        catch (Exception ex)
+        {
+            if (ct.IsCancellationRequested) return null;
+            var message = ex is ServiceError ? ex.Message : "附件上传失败，请检查网络或本地服务后重试。";
+            if (message.Contains("失效"))
+                foreach (var attachment in pendingAttachments) attachment.RemoteId = null;
+            ShowAttachmentHint(message);
+            return null;
+        }
+        finally
+        {
+            uploadingAttachments = false;
+            RefreshInput();
+        }
     }
 
     private void PromptChanged(object sender, TextChangedEventArgs e) => RefreshInput();
@@ -1024,6 +1286,13 @@ public partial class MainWindow : Window
         ChatWelcomeTitle.Visibility = coach ? Visibility.Collapsed : Visibility.Visible;
         CoachWelcomeTitle.Visibility = CoachWelcomeSub.Visibility = coach ? Visibility.Visible : Visibility.Collapsed;
         StudyArchiveButton.Visibility = coach && ActiveStudent ? Visibility.Visible : Visibility.Collapsed;
+        ChatWelcomeTitle.Text = service.Offline ? "本地问答 · 仅本次离线会话" : "今天想讨论哪节课？";
+        if (service.Offline)
+        {
+            ChatExamples.Visibility = CoachExamples.Visibility = Visibility.Collapsed;
+            CoachWelcomeTitle.Visibility = CoachWelcomeSub.Visibility = Visibility.Collapsed;
+            ChatWelcomeTitle.Visibility = Visibility.Visible;
+        }
         Prompt.IsEnabled = signedIn;
         Question.Text = Following ? "你想继续追问什么？" : LessonDiscussion ? "想讨论哪节课？" : mode.Question;
         if (ActiveStudent && mode.Code == "review")
@@ -1033,6 +1302,12 @@ public partial class MainWindow : Window
             : LessonDiscussion ? (Following ? "继续讨论这节课…" : "输入年级、课题或想讨论的教学问题…")
             : tutor ? (Following ? "继续追问…" : "输入你的问题…") : "例如：" + mode.Example;
         Example.Visibility = Following || !signedIn ? Visibility.Collapsed : Visibility.Visible;
+        if (service.Offline)
+        {
+            Example.Visibility = Visibility.Collapsed;
+            Question.Text = Following ? "继续追问" : "本地问答";
+            Hint.Text = "输入问题，内容仅在本机处理…";
+        }
         Run.Style = (Style)FindResource(conversation ? "ChatSend" : "Primary");
         Run.Content = conversation ? (Following ? "发送追问" : "发送问题") : "提交任务   ↗";
         Run.ToolTip = conversation ? "发送 (Ctrl + Enter)" : null;
@@ -1050,9 +1325,10 @@ public partial class MainWindow : Window
         LengthLabel.Text = Conversational
             ? $"{Prompt.Text.Length} / 8000     Ctrl + Enter 发送"
             : $"{Prompt.Text.Length} / 8000        按下 Ctrl + Enter 进行提交";
-        Run.IsEnabled = AccountCurrent && pendingSend == null && CanShow(mode) && status?.Configured == true && selectedModel != null &&
+        Run.IsEnabled = AccountCurrent && pendingSend == null && CanShow(mode) &&
+            (service.Offline ? selectedModel?.Id == "local-gguf" : status?.Configured == true) && selectedModel != null &&
             !string.IsNullOrWhiteSpace(Prompt.Text) && Prompt.Text.Length <= 8000 && !FollowingActive &&
-            Selected?.Info.Drafts is not { Length: > 0 };
+            !uploadingAttachments && Selected?.Info.Drafts is not { Length: > 0 };
     }
 
     private void Shortcut(object sender, KeyEventArgs e)
@@ -1085,7 +1361,9 @@ public partial class MainWindow : Window
 
     private async void StartSubmission(SendRequest? consent = null)
     {
-        if (!AccountCurrent || status?.Configured != true || !Run.IsEnabled || selectedModel is not { } model) return;
+        if (!AccountCurrent || !Run.IsEnabled || selectedModel is not { } model) return;
+        if (service.Offline ? model.Id != "local-gguf" : status?.Configured != true) return;
+        if (Selected is { } current && !Owns(current)) return;
         if (Conversational && Selected is { IsConversation: true, Active: true }) return;
         var effort = selectedEffort;
         var promptText = Prompt.Text.Trim();
@@ -1094,7 +1372,7 @@ public partial class MainWindow : Window
 
         ChatTurn[] history = followUp ? BuildHistory(Selected!) : [];
         bool workflow = WorkflowAvailable && ModelSelector.Delegating;
-        bool coach = mode.Code == "coach";
+        bool coach = !service.Offline && mode.Code == "coach";
         if (coach)
         {
             if (!ActiveStudent) return;
@@ -1109,6 +1387,24 @@ public partial class MainWindow : Window
             if (consent != null && !MatchesSend(consent)) return;
         }
         else if (consent != null) return;
+        var ct = lifetime.Token;
+        string[] attachmentIds;
+        var attachmentSummary = "";
+        if (pendingAttachments.Count > 0)
+        {
+            if (workflow)
+            {
+                MessageBox.Show(this, "使用附件时暂不支持子代理委派，请关闭子代理。", "多模态附件",
+                    MessageBoxButton.OK, MessageBoxImage.Information);
+                return;
+            }
+            var uploaded = await UploadPendingAttachmentsAsync(ct);
+            if (uploaded == null || ct.IsCancellationRequested || !AccountCurrent) return;
+            if (selectedModel?.Id != model.Id || Prompt.Text.Trim() != promptText) return;
+            attachmentIds = uploaded;
+            attachmentSummary = string.Join("\n", pendingAttachments.Select(x => x.Summary));
+        }
+        else attachmentIds = [];
         Entry entry;
         if (followUp)
         {
@@ -1116,7 +1412,7 @@ public partial class MainWindow : Window
         }
         else
         {
-            entry = new Entry(mode, promptText, activeAccount) { AutoDelegate = workflow, Access = Access };
+            entry = new Entry(mode, promptText, activeAccount) { Local = service.Offline, AutoDelegate = workflow, Access = Access };
             entries.Insert(0, entry);
             if (entries.Count(x => x.Owner == activeAccount) > MaxEntries)
                 entries.Remove(entries.Last(x => x.Owner == activeAccount && !x.Active));
@@ -1130,7 +1426,7 @@ public partial class MainWindow : Window
             if (followUp) entry.BeginTurn();
             UpdateSuggestionView(animate: false, immediate: true);
             var userMessage = followUp || entry.Messages.Count == 0
-                ? new ChatMessage("user", promptText)
+                ? new ChatMessage("user", promptText, attachments: attachmentSummary)
                 : entry.Messages[0];
             if (!entry.Messages.Contains(userMessage)) entry.Messages.Add(userMessage);
             var pending = new ChatMessage("assistant", "正在思考…", "pending");
@@ -1143,16 +1439,24 @@ public partial class MainWindow : Window
             ScrollConversationToEnd();
         }
 
-        var ct = lifetime.Token;
         try
         {
-            var submitted = await service.Submit(entry.Mode.Code, promptText, model.Id, effort, ct, history, workflow, coach);
+            var submitted = await service.Submit(entry.Mode.Code, promptText, model.Id, effort, ct, history, workflow, coach,
+                attachmentIds);
+            if (attachmentIds.Length > 0)
+            {
+                pendingAttachments.Clear();
+                RefreshAttachmentUI();
+            }
             if (!entry.Active) return;
             ApplyUpdate(entry, submitted);
             var failures = 0;
             while (entry.Active && !entry.Dropped && entry.Info.Id == submitted.Id)
             {
-                await Task.Delay(750, ct);
+                // Poll frequently so local llama.cpp chunks and any backend-side
+                // incremental updates appear as a live answer rather than a
+                // single completed replacement.
+                await Task.Delay(220, ct);
                 if (!entry.Active || entry.Dropped || entry.Info.Id != submitted.Id) break;
                 if (!Owns(entry)) continue;
                 try
@@ -1182,6 +1486,9 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
+            if (ex is ServiceError error && error.Message.Contains("失效"))
+                foreach (var attachment in pendingAttachments) attachment.RemoteId = null;
+            RefreshInput();
             if (!ct.IsCancellationRequested && entry.Active)
                 ApplyUpdate(entry, new("", "failed", "", ex is ServiceError ? ex.Message : "无法提交任务，请检查本地服务。"));
         }
@@ -1196,6 +1503,8 @@ public partial class MainWindow : Window
         var wasActive = entry.Active;
         bool firstSnapshot = entry.Info.State == "sending";
         entry.Update(info);
+        if (entry.Local && entry.Active && entry.Pending is { } local && info.Answer.Length > 0)
+            local.Text = info.Answer;
         if (firstSnapshot && info.Steps is { Length: > 0 } && ReferenceEquals(Selected, entry))
             Workflow.Open();
         if (entry.Active && entry.Pending is { } waiting && info.Steps is { Length: > 0 } steps)
@@ -1208,6 +1517,13 @@ public partial class MainWindow : Window
                 1 => $"正在进行：{running[0].Title}…",
                 _ => $"{running.Length} 个子代理并行中 · 已完成 {done} / {steps.Length} 步"
             };
+        }
+        if (entry.Active && entry.Pending is { } streaming)
+        {
+            if (!string.IsNullOrEmpty(info.Answer))
+                streaming.Text = info.Answer;
+            if (!string.IsNullOrEmpty(info.Reasoning))
+                streaming.Reasoning = info.Reasoning;
         }
         if (wasActive && ActiveStudent && Owns(entry) && entry.Mode.Code == "review" && entry.Info.State == "completed")
             Study.Refresh(reloadMemories: true);
@@ -1747,6 +2063,7 @@ public partial class MainWindow : Window
             if (message.State != "normal" || message.Failed || message.Text.Length == 0) continue;
             if (builder.Length > 0) builder.Append("\n\n");
             builder.Append(message.Role == "user" ? "你：" : "AI：").Append(message.Text);
+            if (message.Attachments.Length > 0) builder.Append('\n').Append(message.Attachments);
         }
         return builder.ToString();
     }
@@ -1766,6 +2083,7 @@ public partial class MainWindow : Window
     {
         Sharing.Close();
         reminderTimer.Stop();
+        offlineTimer.Stop();
         lifetime.Cancel();
         service.Dispose();
         lifetime.Dispose();

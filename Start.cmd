@@ -4,6 +4,19 @@ pushd "%~dp0" || exit /b 1
 
 set "PY=.venv\Scripts\python.exe"
 set "APP=desktop\bin\Release\net8.0-windows\FinEduApp.exe"
+rem Prefer the local C account service. The Python verifier remains a safe
+rem compatibility fallback if an old machine lacks the C helper.
+set "FINEDU_LOCAL_C_AUTH=1"
+set "FINEDU_NO_PAUSE=1"
+rem Keep the judge/demo data self-contained and writable. The account database
+rem is still SQLite (account.sqlite3); account.json is only the legacy seed
+rem used when that SQLite file is created for the first time.
+set "LOCALAPPDATA=%~dp0.runtime\localappdata"
+if not exist "%LOCALAPPDATA%\FinEduApp" mkdir "%LOCALAPPDATA%\FinEduApp" >nul 2>&1
+if not exist "%LOCALAPPDATA%\FinEduApp" (
+    echo [ERROR] Cannot create writable demo data directory: "%LOCALAPPDATA%\FinEduApp"
+    goto fail
+)
 
 rem --- 1. Find a working Python 3.11+ interpreter. Prefer `python`; fall back to `py -3`. ---
 call :find_python
@@ -81,7 +94,8 @@ set "TMP=%SAVED_TMP%"
 rem --- 5. Warn early when the .NET 8 Desktop Runtime cannot be found. ---
 call :check_runtime
 
-start "" "%APP%"
+echo Starting FinEdu demo...
+start "" /D "%~dp0" "%APP%"
 popd
 exit /b 0
 

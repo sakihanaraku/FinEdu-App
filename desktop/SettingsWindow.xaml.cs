@@ -16,6 +16,7 @@ public partial class SettingsWindow : Window
     private static readonly NavPage[] Pages = [
         new("密钥设置", "\uE72E", "keys"),
         new("智能输入建议", "\uE945", "suggestion"),
+        new("推理设置", "\uE950", "inference"),
         new("关于 FinEdu", "\uE946", "about")
     ];
 
@@ -38,10 +39,10 @@ public partial class SettingsWindow : Window
         this.lifetime = lifetime;
         initial = status;
         Current = status;
-        Nav.ItemsSource = Pages;
+        Nav.ItemsSource = service.Offline ? Pages.Where(p => p.Key == "inference").ToArray() : Pages;
         Nav.SelectedIndex = 0;
         initialized = true;
-        Select(Pages[0]);
+        Select((NavPage)Nav.SelectedItem);
     }
 
     private void NavChanged(object sender, SelectionChangedEventArgs e)
@@ -56,8 +57,63 @@ public partial class SettingsWindow : Window
         {
             "keys" => keyPage ??= CreateKeyPage(),
             "suggestion" => suggestionPage ??= CreateSuggestionPage(),
+            "inference" => CreateInferencePage(),
             _ => aboutPage ??= CreateAboutPage()
         };
+    }
+
+    private FrameworkElement CreateInferencePage()
+    {
+        var panel = new StackPanel { MaxWidth = 480, HorizontalAlignment = HorizontalAlignment.Left };
+        var owner = service.Username;
+        TextBlock Note(string text) => new()
+        {
+            Text = text, TextWrapping = TextWrapping.Wrap, Foreground = (Brush)FindResource("Muted"),
+            FontSize = 13, Margin = new Thickness(0, 8, 0, 16)
+        };
+        panel.Children.Add(new TextBlock { Text = "离线问答引擎", FontSize = 18, FontWeight = FontWeights.SemiBold });
+        panel.Children.Add(Note("只影响本账户在这台电脑上的离线问答。选择后自动保存，下次提问生效。"));
+        var options = new[] { "auto", "cuda", "vulkan", "cpu" };
+        var picker = new ComboBox
+        {
+            ItemsSource = new[] { "自动（推荐）", "CUDA · NVIDIA 显卡", "Vulkan · 兼容显卡", "CPU · 处理器" },
+            SelectedIndex = Array.IndexOf(options, service.Engine), MinWidth = 260,
+            HorizontalAlignment = HorizontalAlignment.Left, Padding = new Thickness(10, 7, 10, 7)
+        };
+        AutomationProperties.SetAutomationId(picker, "InferenceEngine");
+        AutomationProperties.SetName(picker, "离线问答引擎");
+        panel.Children.Add(picker);
+        var description = Note("");
+        panel.Children.Add(description);
+        void Explain() => description.Text = service.Engine switch
+        {
+            "auto" => "优先使用 CUDA，其次尝试 Vulkan，显卡不可用时使用 CPU。",
+            "cpu" => "仅使用处理器推理，为其他应用保留显存。",
+            _ => "仅使用所选显卡引擎。如果组件缺失、驱动不兼容或显存不足，将提示错误。"
+        };
+        Explain();
+        picker.SelectionChanged += (_, _) =>
+        {
+            if (picker.SelectedIndex < 0 || service.Engine == options[picker.SelectedIndex]) return;
+            try
+            {
+                if (owner != service.Username) throw new InvalidOperationException();
+                service.SaveEngine(options[picker.SelectedIndex]);
+                Explain();
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
+            {
+                picker.SelectedIndex = Array.IndexOf(options, service.Engine);
+                description.Text = "保存失败，已保留原设置。请检查登录状态和账户目录权限。";
+            }
+        };
+        panel.Children.Add(new TextBlock { Text = "本次登录 · 最近一次推理", FontWeight = FontWeights.SemiBold });
+        var actual = Note(service.LastInference is { } info
+            ? $"{info.Backend.ToUpperInvariant()}  ·  GPU 卸载 {info.GpuLayers} 层  ·  {info.Threads} 线程\n上下文 {info.Context:N0}  ·  最大输出 {info.MaxOutput:N0} tokens"
+            : "尚无运行记录。离线提问后，可在这里查看实际使用的引擎。");
+        AutomationProperties.SetAutomationId(actual, "InferenceProfile");
+        panel.Children.Add(actual);
+        return new ScrollViewer { Content = panel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
     }
 
     private FrameworkElement CreateSuggestionPage()

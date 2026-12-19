@@ -351,7 +351,8 @@ public partial class ModelMenu : UserControl
     {
         var context = model.ContextWindow is { } c ? $"上下文 {c:N0}" : "上下文由远端决定";
         var output = model.Limit is { } l ? $"单次输出上限 {l:N0} tokens" : "单次输出上限由远端决定";
-        return $"{context} · {output}";
+        var capabilities = CapabilityText(model);
+        return capabilities.Length > 0 ? $"{context} · {output} · {capabilities}" : $"{context} · {output}";
     }
 
     private static string ModelSummary(ModelInfo model)
@@ -359,7 +360,17 @@ public partial class ModelMenu : UserControl
         var parts = new List<string> { model.Id };
         if (model.ContextWindow is { } c) parts.Add($"上下文 {CompactTokens(c)}");
         if (model.Limit is { } l) parts.Add($"输出 {CompactTokens(l)}");
+        var capabilities = CapabilityText(model);
+        if (capabilities.Length > 0) parts.Add(capabilities);
         return string.Join(" · ", parts);
+    }
+
+    private static string CapabilityText(ModelInfo model)
+    {
+        var parts = new List<string>();
+        if (model.Capabilities?.Images == true) parts.Add("图片输入");
+        if (model.Capabilities?.Files == true) parts.Add("文件上传");
+        return string.Join("/", parts);
     }
 
     private static string CompactTokens(int value)

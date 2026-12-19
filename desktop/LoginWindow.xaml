@@ -1,6 +1,6 @@
 <Window x:Class="FinEduApp.LoginWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="FinEdu 账户登录"
-        Width="708" Height="438" ResizeMode="NoResize" WindowStartupLocation="CenterScreen"
+        Width="708" Height="468" ResizeMode="NoResize" WindowStartupLocation="CenterScreen"
         xmlns:local="clr-namespace:FinEduApp" FontFamily="Microsoft YaHei UI" FontSize="14" Foreground="{StaticResource Ink}" Background="White">
     <WindowChrome.WindowChrome>
         <WindowChrome CaptionHeight="40" ResizeBorderThickness="0" GlassFrameThickness="1" UseAeroCaptionButtons="False"/>
@@ -59,7 +59,7 @@
         <ScrollViewer x:Name="ContentScrollViewer" Grid.Column="1" Margin="0,40,0,0" VerticalScrollBarVisibility="Auto" Focusable="False">
         <StackPanel Margin="44,6,44,10">
             <TextBlock x:Name="Headline" Text="账户登录" FontSize="25" FontWeight="Bold"/>
-            <TextBlock x:Name="Hint" Text="请输入账户名与密码。" Margin="0,6,0,16" Foreground="{StaticResource Muted}" TextWrapping="Wrap"/>
+            <TextBlock x:Name="Hint" Text="自动检测服务连接；服务未响应时切换离线模式。" Margin="0,6,0,16" Foreground="{StaticResource Muted}" TextWrapping="Wrap"/>
             <TextBlock x:Name="AccountLabel" Text="账户名" Margin="0,0,0,7"/>
             <Border Style="{StaticResource Field}">
                 <TextBox x:Name="AccountBox" MaxLength="32" BorderThickness="0" Background="Transparent" Padding="11,0"

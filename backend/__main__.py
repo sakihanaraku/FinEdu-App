@@ -7,14 +7,32 @@ import threading
 
 import uvicorn
 
+from .accounts import AccountStore
 from .api import create_app
+from .remote_authority import ManagedConfigError, authority_from_environment
 from .vault import Vault
+
+
+def managed_authority(accounts: AccountStore):
+    """Fail closed when a managed distribution is configured but unusable."""
+    try:
+        authority = authority_from_environment(accounts.path.parent)
+    except ManagedConfigError as exc:
+        print(f'error: {exc}', file=sys.stderr)
+        raise SystemExit(2) from None
+    if authority is not None and not accounts.path.exists():
+        print('error: managed deployment requires a pre-provisioned account database', file=sys.stderr)
+        raise SystemExit(2)
+    return authority
 
 
 def main():
     token = secrets.token_urlsafe(32)
+    accounts = AccountStore()
+    authority = managed_authority(accounts)
     server = uvicorn.Server(uvicorn.Config(
-        create_app(token, Vault()), access_log=False, log_level='critical',
+        create_app(token, Vault(), accounts=accounts, offline_authority=authority),
+        access_log=False, log_level='critical',
         proxy_headers=False, ws='none', timeout_graceful_shutdown=3,
     ))
 
