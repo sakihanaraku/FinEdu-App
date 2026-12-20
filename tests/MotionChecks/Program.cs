@@ -364,6 +364,36 @@ internal static class Program
 
     private static void RunAll()
     {
+        Test("sidebar dot matrix shimmers gently and settles when animations are off", () =>
+        {
+            var dots = new SidebarDotMatrix
+            {
+                Width = 258,
+                Height = 400,
+                HorizontalAlignment = HorizontalAlignment.Left,
+                VerticalAlignment = VerticalAlignment.Top,
+            };
+            host.Children.Add(dots);
+            Pump(120);
+            Assert(dots.DotCount > 500, $"expected a full dot grid, got {dots.DotCount}");
+            Assert(dots.IsFlickering, "the shimmer must run when animations are on");
+            var before = dots.Snapshot();
+            Assert(Observe(() => dots.Snapshot().Where((v, i) => Math.Abs(v - before[i]) > .01).Count() > 20, 4000),
+                "no dot changed brightness");
+            Assert(dots.Snapshot().All(v => v >= .579f && v <= 1.001f), "a dot left the gentle range");
+
+            SetAnimation(false);
+            Pump(80);
+            Assert(!dots.IsFlickering, "reduced motion must stop the shimmer");
+            Assert(dots.Snapshot().All(v => Math.Abs(v - 1f) < .0001f), "reduced motion must settle the picture");
+
+            SetAnimation(true);
+            Pump(80);
+            Assert(dots.IsFlickering, "the shimmer must resume when animations are back on");
+            dots.Stop();
+            Assert(!dots.IsFlickering, "stop must end the shimmer");
+        });
+
         Test("login brand panel ambient loops follow the motion setting", () =>
         {
             var layer = new Canvas

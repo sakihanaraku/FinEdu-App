@@ -257,6 +257,8 @@
         <Grid.ColumnDefinitions><ColumnDefinition x:Name="SidebarColumn" Width="258"/><ColumnDefinition/></Grid.ColumnDefinitions>
         <Grid Background="#112F35" ClipToBounds="True">
             <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+            <!-- Dot-matrix book behind the conversation area: decoration only, never hit-testable. -->
+            <local:SidebarDotMatrix Grid.Row="1" IsHitTestVisible="False"/>
             <StackPanel x:Name="HeaderStack" Margin="20,26,20,0">
                 <StackPanel x:Name="BrandRow" Orientation="Horizontal" HorizontalAlignment="Left">
                     <Border Background="#96E6CC" CornerRadius="10" Width="38" Height="38">
