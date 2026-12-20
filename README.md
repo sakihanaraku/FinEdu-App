@@ -371,6 +371,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\ui_suggestion.ps1 -E
 
 Python 离线测试共 171 项（service 24、framing 5、metadata 5、auth 19、workspace 6、memory 18、memory_corruption 5、study 23、suggestion 23、parallel_workflow 4、sharing 11、sharing_persistence 18、sharing_restart 4、sharing_runtime_links 6），覆盖账户注册、迁移与实时查库、学习教练审批、账户与档案隔离、任务调度、模型参数和并行委派、共享平台的注册学生身份映射、分片上传、本机持久化与重启恢复，以及智能输入建议的标记解析、剥离、校验与降级。另用 `dotnet run --project tests\StudyChecks\StudyChecks.csproj -c Release` 检查学习提醒、跨年周次和 Office 格式；在命令末尾追加 `-- <UI证据目录>` 可校验桌面导出的测试夹具。它们不代替 WPF 界面检查或真实模型联机验收。应用依赖单个后端进程内的会话、目录和队列状态，请勿改用多个 Uvicorn worker。
 
+### 本地问答组件与 llama.cpp
+
+桌面端可选的离线「本地问答」由 FinEdu 自研的 Windows C worker（[server-c/local-ai/main.c](server-c/local-ai/main.c)）提供推理能力。它通过私有 stdin/stdout 管道接收本机后端的任务，调用 [llama.cpp](https://github.com/ggml-org/llama.cpp) 的 `llama` / `ggml` 库，静态链接后在本机独立进程中加载 GGUF 模型并生成文字；worker 不监听网络端口，也不链接进远端统一服务端 `finedu_server_c.exe`。
+
+仓库固定引入上游标签 **b6500**（提交 `a7a98e0fffed794396b3fbad4dcdbbc184963645`）的构建所需源码子集，位于 [server-c/third_party/llama.cpp](server-c/third_party/llama.cpp/)，上游 `LICENSE`（MIT，Copyright (c) 2023-2024 The ggml authors）、`AUTHORS` 和 `licenses/` 随源码原样保留。`server-c/build-local.ps1` 直接使用随仓源码构建 `finedu-local.exe`，不再联网克隆 llama.cpp；这些文件属于上游项目的再分发，FinEdu 自有的 worker 代码与上游分别署名，详见[第三方声明](THIRD_PARTY_NOTICES.md#llamacpp)。模型权重、编译产物与 CUDA 缓存不进入仓库；模型及可选的 Vulkan/CUDA 运行资产须分别遵守其许可，构建与分发边界见[本地问答说明](docs/offline-auth.md#本地问答)及[服务端架构说明](docs/local-server-architecture.md)。
+
 ### 源码导航
 
 | 位置 | 职责 |
@@ -382,6 +388,7 @@ Python 离线测试共 171 项（service 24、framing 5、metadata 5、auth 19�
 | [Markdown](desktop/MarkdownRenderer.cs) · [LaTeX](desktop/LatexRenderer.cs) · [思考面板](desktop/ThinkingPanel.xaml) | 回答排版与折叠显示 |
 | [文件交付](desktop/Delivery.cs) · [Word 独立排版](desktop/WorksheetDocx.cs) · [OMML 公式](desktop/LatexOmml.cs) · [PNG 分页](desktop/PngDocumentRenderer.cs) · [文档预览](desktop/DocumentWindow.xaml) | 练习生成交付包、独立 Word 排版与原生公式、A4 分页与内建 Markdown 预览窗口 |
 | [后端入口](backend/__main__.py) · [本机接口](backend/api.py) · [模型与调度](backend/agent.py) · [学习记忆服务](backend/memory.py) | 服务生命周期、请求校验、DeepSeek 调用和任务队列；进程内 MCP 记忆服务（`remember`/`recall`/`forget`/`overview`）、注入选条、模型自动记忆（隐藏指令解析/剥离/自动记录）；coach 任务与档案快照注入 |
+| [本地推理 worker](server-c/local-ai/main.c) · [随仓 llama.cpp 源码](server-c/third_party/llama.cpp/) · [本地构建脚本](server-c/build-local.ps1) | FinEdu 自研的离线问答 C worker 与进程协议；固定上游 b6500 的随仓源码子集；以随仓源码构建 `finedu-local.exe`（模型权重、编译输出与 CUDA 缓存不入库） |
 | [共享平台文档](docs/sharing-api.md) · [共享平台后端](backend/sharing.py) · [共享平台客户端](desktop/SharingApi.cs) · [共享平台界面](desktop/SharingView.xaml) | 本机 `/sharing/v1` 六个路由与 `%LOCALAPPDATA%\FinEduApp\sharing\` 持久化存储（启动校验清理、原子发布、下载复核与自愈、503 边界）；WPF 共享平台视图、分片上传、下载校验与撤回客户端；测试见 `tests/test_sharing*.py` |
 | [学习工作区存储](backend/workspace.py) · [学生工作区界面](desktop/StudentWorkspace.xaml) | 成绩、评价与学习记忆的 DPAPI 存储、旧 500 字笔记迁移；记忆列表与删除界面（无手动添加） |
 | [学习教练与学习档案后端](backend/study.py) · [学习方法论 Skill](backend/skills/study-coach/SKILL.md) · [学习档案视图](desktop/StudyArchiveView.xaml) · [学习档案视图逻辑](desktop/StudyArchiveView.xaml.cs) | 七步学习闭环 Skill 的加载与提示词构建、`FINEDU_STUDY:` 隐藏指令剥离/六种档案 op 校验与写入、`/study/archive` 读取；主窗口内学习档案视图只读查看、内嵌周报预览与导出 Word、打开档案文件夹 |
@@ -407,6 +414,6 @@ Python 离线测试共 171 项（service 24、framing 5、metadata 5、auth 19�
 
 ## 许可与维护
 
-FinEdu 使用 [MIT 许可](LICENSE)。Markdown 和数学公式分别基于 Markdig 与 WpfMath。思考滑块的浅色轨道、白色圆钮与交互仅风格参考 Codex，不参考或移植其他开源项目；青蓝紫波带和落档动效由 WPF 自绘。第三方来源、修改说明和许可见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+FinEdu 使用 [MIT 许可](LICENSE)。Markdown 和数学公式分别基于 Markdig 与 WpfMath，本地问答的推理内核基于 llama.cpp（随仓源码固定为上游 b6500，MIT License，Copyright (c) 2023-2024 The ggml authors）。思考滑块的浅色轨道、白色圆钮与交互仅风格参考 Codex，不参考或移植其他开源项目；青蓝紫波带和落档动效由 WPF 自绘。第三方来源、修改说明和许可见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
 查看[更新日志](CHANGELOG.md)了解版本变化；参与维护前，请阅读[交接文档](HANDOVER.md)中的接口约定、数据保护要求和界面验证步骤。

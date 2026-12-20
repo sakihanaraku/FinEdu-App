@@ -29,7 +29,7 @@
 
 ### 本地问答
 
-开发机准备 Windows x64 MinGW-w64 GCC/G++、CMake、Ninja 和 Git，在仓库根目录运行 `powershell -NoProfile -ExecutionPolicy Bypass -File server-c\build-local.ps1`。首次构建需要获取固定版本 llama.cpp b6500，之后可复用源码。发布时保留既有 WPF 与 Python 环境，额外按以下相对路径带上文件，不要分发整个构建目录或服务端私钥：
+开发机准备 Windows x64 MinGW-w64 GCC/G++、CMake 和 Ninja，在仓库根目录运行 `powershell -NoProfile -ExecutionPolicy Bypass -File server-c\build-local.ps1`。构建脚本直接使用随仓库固定的 llama.cpp b6500 上游源码子集（`server-c/third_party/llama.cpp/`，提交 `a7a98e0fffed794396b3fbad4dcdbbc184963645`），不再联网克隆或下载源码；CPU worker 已按此方式完成干净构建验证。发布时保留既有 WPF 与 Python 环境，额外按以下相对路径带上文件，不要分发整个构建目录或服务端私钥：
 
 ```text
 server-c/build/local/
@@ -38,7 +38,7 @@ server-c/build/local/
     model.gguf
 ```
 
-模型另行选择可信、可再分发、带兼容对话模板、支持至少 4096 上下文的单文件 GGUF 指令模型，同时附上该模型要求的许可和说明。构建不下载权重。目标机无需安装 llama.cpp、Ollama 或编译器；CPU 要兼容构建时启用的指令集。模型列表只检查文件存在，不能证明模型可加载。
+模型另行选择可信、可再分发、带兼容对话模板、支持至少 4096 上下文的单文件 GGUF 指令模型，同时附上该模型要求的许可和说明。构建不下载权重。目标机无需安装 llama.cpp、Ollama 或编译器；CPU 要兼容构建时启用的指令集。模型列表只检查文件存在，不能证明模型可加载。随仓 llama.cpp 的版本、MIT 许可、上游署名与分发边界见[第三方声明](../THIRD_PARTY_NOTICES.md#llamacpp)，源码及许可位于 `server-c/third_party/llama.cpp/`。
 
 离线登录后，桌面端调用本机 FastAPI 的 `GET /local/models`、`POST /local/jobs`（仅 `prompt` 和可选 `history`）、`GET /local/jobs/{id}` 与 `DELETE /local/jobs/{id}`。沿用进程会话和离线账户令牌，任务按令牌隔离。现有在线 `/jobs` 不对离线会话开放。推理在独立的 C 进程中完成，静态链接 llama.cpp，经私有管道返回文本，不需要运行授权服务器或开放新端口。
 
