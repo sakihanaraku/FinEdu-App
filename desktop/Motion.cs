@@ -169,6 +169,23 @@ internal static class Motion
         offset.BeginAnimation(TranslateTransform.YProperty, Timeline(fromY, baseY, ms, delay));
     }
 
+    /// <summary>
+    /// Settle a fully opaque page upward into its resting position. Unlike Enter, this never
+    /// animates opacity: a whole-page fade briefly erases the page and exposes the window
+    /// background, which reads as a flash on every navigation. Any stale entrance is cleared
+    /// before the new one, and reduced-motion mode leaves the page at its resting position.
+    /// </summary>
+    public static void Rise(FrameworkElement element, double distance = 7, int ms = Reveal)
+    {
+        element.BeginAnimation(UIElement.OpacityProperty, null);
+        if (element.RenderTransform == Transform.Identity) element.RenderTransform = new TranslateTransform();
+        if (element.RenderTransform is not TranslateTransform { IsFrozen: false } offset) return;
+        offset.BeginAnimation(TranslateTransform.YProperty, null);
+        offset.Y = 0;
+        if (!Enabled || !element.IsVisible || ms <= 0 || distance <= 0) return;
+        offset.BeginAnimation(TranslateTransform.YProperty, Timeline(distance, 0, ms));
+    }
+
     public static void OnShow(params FrameworkElement[] elements) => OnShow(Reveal, 5, elements);
 
     /// <summary>WPF TextBlock exposes no TextChanged event; this keeps feedback hooks to one line.</summary>

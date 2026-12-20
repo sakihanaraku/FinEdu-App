@@ -1685,7 +1685,7 @@ internal static class Program
             }
         });
 
-        Test("sharing page uses the shared entrance motion", () =>
+        Test("page switches stay opaque and settle with the shared rise motion", () =>
         {
             SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(window.Dispatcher));
             var assembly = typeof(MainWindow).Assembly;
@@ -1716,19 +1716,70 @@ internal static class Program
                 SetAnimation(true);
 
                 var sharing = (SharingView)main.FindName("Sharing");
+                var tasks = (FrameworkElement)(main.FindName("TaskArea") ?? throw new Exception("workspace has no task area"));
                 Assert(sharing.Visibility != Visibility.Visible, "sharing should start outside the workspace");
                 Invoke(main, "ShowSharing", main, new RoutedEventArgs());
                 Assert(sharing.Visibility == Visibility.Visible, "sharing should open from the sidebar");
-                Assert(sharing.HasAnimatedProperties && sharing.RenderTransform is TranslateTransform,
-                    "opening sharing should animate opacity and its own offset");
-                Pump(400);
+                var sharingOffset = (TranslateTransform?)sharing.RenderTransform
+                    ?? throw new Exception("sharing entrance should have its own offset");
+                Assert(sharing.Opacity == 1 && !sharing.HasAnimatedProperties,
+                    "opening sharing must keep the whole page opaque without an opacity clock");
+                Assert(sharingOffset.HasAnimatedProperties, "opening sharing should start its own offset clock");
+                Pump(24);
+                Assert(sharingOffset.Y is > 0 and <= 8.01 && sharing.Opacity == 1,
+                    $"opening sharing should rise from 8px without fading, got y={sharingOffset.Y:0.###}, opacity={sharing.Opacity:0.###}");
+                Assert(Observe(() => sharingOffset.Y is > .05 and < 7.95 && sharing.Opacity == 1, 170),
+                    $"sharing should move while staying fully opaque, got y={sharingOffset.Y:0.###}, opacity={sharing.Opacity:0.###}");
+                Pump(300);
                 Near(sharing.Opacity, 1, .001, "sharing entrance opacity");
-                Near(((TranslateTransform)sharing.RenderTransform).Y, 0, .01, "sharing entrance offset");
+                Near(sharingOffset.Y, 0, .01, "sharing entrance offset");
                 var contentArea = (FrameworkElement)sharing.FindName("ContentArea");
                 Assert(contentArea.IsEnabled, "sharing should finish its initial load without locking the page");
+
+                // Toggling back through the same sidebar route used the shared EnterPage path. The
+                // workspace must be painted at full opacity from its first frame as well.
+                Invoke(main, "ShowSharing", main, new RoutedEventArgs());
+                Assert(tasks.Visibility == Visibility.Visible && sharing.Visibility == Visibility.Collapsed,
+                    "toggling sharing should return to the workspace and retire sharing immediately");
+                var taskOffset = (TranslateTransform?)tasks.RenderTransform
+                    ?? throw new Exception("workspace entrance should have its own offset");
+                Assert(tasks.Opacity == 1 && !tasks.HasAnimatedProperties,
+                    "returning to the workspace must not fade its whole page or install an opacity clock");
+                Assert(taskOffset.HasAnimatedProperties, "returning to the workspace should start its own offset clock");
+                Pump(24);
+                Assert(taskOffset.Y is > 0 and <= 8.01 && tasks.Opacity == 1,
+                    $"returning to the workspace should rise from 8px without fading, got y={taskOffset.Y:0.###}, opacity={tasks.Opacity:0.###}");
+                Assert(Observe(() => taskOffset.Y is > .05 and < 7.95 && tasks.Opacity == 1, 170),
+                    $"workspace should move while staying fully opaque, got y={taskOffset.Y:0.###}, opacity={tasks.Opacity:0.###}");
+                Pump(300);
+                Near(taskOffset.Y, 0, .01, "workspace entrance offset");
+
+                // Reopening must start a fresh rise instead of replaying a transparent fade.
+                Invoke(main, "ShowSharing", main, new RoutedEventArgs());
+                Assert(sharing.Visibility == Visibility.Visible && tasks.Visibility == Visibility.Collapsed
+                       && sharing.Opacity == 1 && !sharing.HasAnimatedProperties,
+                    "reopening sharing should keep its surface opaque without an opacity clock");
+                Assert(sharingOffset.HasAnimatedProperties, "reopening sharing should restart its own offset clock");
+                Pump(24);
+                Assert(sharingOffset.Y is > 0 and <= 8.01 && sharing.Opacity == 1,
+                    $"reopening sharing should rise from 8px without fading, got y={sharingOffset.Y:0.###}, opacity={sharing.Opacity:0.###}");
+                Assert(Observe(() => sharingOffset.Y is > .05 and < 7.95 && sharing.Opacity == 1, 170),
+                    $"reopened sharing should move while staying fully opaque, got y={sharingOffset.Y:0.###}, opacity={sharing.Opacity:0.###}");
+                Pump(320);
+                Near(sharingOffset.Y, 0, .01, "reopened sharing entrance offset");
+
+                // Reduced motion removes the transform clock entirely and still never fades the page.
+                SetAnimation(false);
+                Invoke(main, "ShowSharing", main, new RoutedEventArgs());
+                Assert(tasks.Visibility == Visibility.Visible && sharing.Visibility == Visibility.Collapsed,
+                    "reduced-motion toggle should still switch pages immediately");
+                Assert(tasks.Opacity == 1 && !tasks.HasAnimatedProperties
+                       && !taskOffset.HasAnimatedProperties, "reduced-motion switch must not install a page animation clock");
+                Near(taskOffset.Y, 0, .01, "reduced-motion workspace offset");
             }
             finally
             {
+                SetAnimation(true);
                 main.Close();
                 service.Dispose();
                 Pump(40);
