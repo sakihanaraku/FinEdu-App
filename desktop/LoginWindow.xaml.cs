@@ -27,6 +27,7 @@ public partial class LoginWindow : Window
     private const double NudgeDistance = 3, CopyDip = .74;
     private readonly TranslateTransform formOffset = new();
     private readonly TranslateTransform errorOffset = new();
+    private readonly BrandAmbient ambient;
     private bool entrancePlayed;
     private int nudgeVersion, copyVersion;
 
@@ -36,6 +37,12 @@ public partial class LoginWindow : Window
         Error.RenderTransform = errorOffset;
         FormPanel.RenderTransform = formOffset;
         Motion.OnShow(EmailPanel, ConfirmPasswordPanel, KeyPanel);
+        ambient = new BrandAmbient(AmbientLayer,
+            new FrameworkElement[] { StarMain, StarLeft, StarRight },
+            new FrameworkElement[] { RingOuter, RingInner },
+            BookArt);
+        // Registration mode makes the panel taller; the glyph origins follow it.
+        BrandPanel.SizeChanged += (_, _) => ambient.Relayout();
         Motion.AnimationSettingChanged += OnMotionSettingChanged;
         // The existing busy copy on the primary button is the only status indicator here. Settle
         // it when it changes; the button's own disabled surface is eased by the shared Motion hook.
@@ -50,6 +57,7 @@ public partial class LoginWindow : Window
         };
         Loaded += (_, _) =>
         {
+            ambient.Sync();
             // Once per window instance: re-activating the dialog never replays the entrance.
             if (entrancePlayed) return;
             entrancePlayed = true;
@@ -118,6 +126,7 @@ public partial class LoginWindow : Window
     private void OnMotionSettingChanged(object? sender, EventArgs e)
     {
         if (!Motion.Enabled) StopMotion();
+        else ambient.Sync();
     }
 
     /// <summary>Detach every local clock and put the dialog back in its resting visual state.</summary>
@@ -131,6 +140,7 @@ public partial class LoginWindow : Window
                  })
             Settle(element);
         StopNudge();
+        ambient.Stop();
         copyVersion++;
         LoginButton.BeginAnimation(UIElement.OpacityProperty, null);
         LoginButton.Opacity = 1;

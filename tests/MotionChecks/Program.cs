@@ -364,6 +364,67 @@ internal static class Program
 
     private static void RunAll()
     {
+        Test("login brand panel ambient loops follow the motion setting", () =>
+        {
+            var layer = new Canvas
+            {
+                Width = 288,
+                Height = 468,
+                HorizontalAlignment = HorizontalAlignment.Left,
+                VerticalAlignment = VerticalAlignment.Top,
+                Background = Brushes.Black,
+            };
+            var book = new Canvas
+            {
+                Width = 288,
+                Height = 240,
+                HorizontalAlignment = HorizontalAlignment.Left,
+                VerticalAlignment = VerticalAlignment.Bottom,
+            };
+            var star = new System.Windows.Shapes.Path { Width = 12, Height = 12, Fill = Brushes.Gold };
+            var ring = new System.Windows.Shapes.Ellipse { Width = 60, Height = 60, Stroke = Brushes.Teal };
+            book.Children.Add(star);
+            book.Children.Add(ring);
+            host.Children.Add(layer);
+            host.Children.Add(book);
+            Pump(80);
+
+            var ambient = new BrandAmbient(layer, new FrameworkElement[] { star }, new FrameworkElement[] { ring }, book);
+            ambient.Sync();
+            Pump(60);
+            Assert(layer.Children.Count == 18, $"expected 18 glyphs, got {layer.Children.Count}");
+            var glyphs = layer.Children.OfType<TextBlock>().ToArray();
+            Assert(glyphs.Length == 18, "glyphs must be text blocks");
+            Assert(glyphs.All(g => g.HasAnimatedProperties), "every glyph must run a clock");
+            Assert(glyphs.Any(g => g.Opacity > .01), "the first frame must already show glyphs");
+            Assert(star.HasAnimatedProperties && ring.HasAnimatedProperties, "stars and rings must breathe");
+            foreach (var glyph in glyphs)
+                Assert(Canvas.GetTop(glyph) >= 232 - .5, "a glyph was born above the brand block");
+            Assert(Observe(() => star.Opacity < .95, 4000), "the star never dipped");
+            Assert(Observe(() => glyphs.Any(g => g.RenderTransform is TranslateTransform { Y: < -1 }), 6000),
+                "no glyph drifted upward");
+            Assert(Observe(() => book.RenderTransform is TranslateTransform { Y: < -1 }, 4000), "the book never floated");
+            Assert(book.RenderTransform is TranslateTransform { Y: > -BrandAmbient.FloatAmplitude - .01 }, "the book left its lane");
+
+            SetAnimation(false);
+            ambient.Sync();
+            Assert(layer.Children.Count == 0, "reduced motion must leave no decoration behind");
+            Assert(!star.HasAnimatedProperties && !ring.HasAnimatedProperties, "reduced motion must stop the clocks");
+            Near(star.Opacity, 1, .0001, "star resting opacity");
+            Near(ring.Opacity, 1, .0001, "ring resting opacity");
+            Assert(book.RenderTransform is TranslateTransform { Y: 0 } || book.RenderTransform == Transform.Identity,
+                "the book must rest when animations are off");
+
+            SetAnimation(true);
+            ambient.Sync();
+            Pump(60);
+            Assert(layer.Children.Count == 18, "the loops must come back when animations are re-enabled");
+            Assert(star.HasAnimatedProperties, "the star must breathe again");
+
+            ambient.Stop();
+            Assert(layer.Children.Count == 0, "stop must clear the layer");
+        });
+
         Test("wheel speed, bursts and direction changes on a long Markdown conversation", () =>
         {
             var lines = SystemParameters.WheelScrollLines;
