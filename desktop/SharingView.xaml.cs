@@ -1,4 +1,3 @@
-using System.Collections.ObjectModel;
 using System.IO;
 using System.Net.Http;
 using System.Windows;
@@ -10,13 +9,14 @@ namespace FinEduApp;
 
 public partial class SharingView : UserControl
 {
-    private readonly ObservableCollection<SharedResource> resources = [];
-    private CancellationTokenSource? session;
+    private IReadOnlyList<SharedResource> resources = [];
+    private CancellationTokenSource? session, browse;
+    private int browseVersion;
     private ISharingService? api;
     private string? next, selectedPath;
-    private string query = "";
+    private string query = "", loadedKind = "";
     private SharedResource? pending;
-    private bool offline;
+    private bool offline, loadedMine;
     internal event Action? Back;
 
     public SharingView()
@@ -46,6 +46,11 @@ public partial class SharingView : UserControl
         api = service;
         session = CancellationTokenSource.CreateLinkedTokenSource(lifetime);
         ContentArea.IsEnabled = true;
+        ShareNew.IsEnabled = false;
+        ShareMore.Visibility = Visibility.Collapsed;
+        Blank.Visibility = Visibility.Visible;
+        ShareEmpty.Text = "正在加载…";
+        ShareHint.Text = "";
         // MainWindow.EnterPage reveals the page so it can run the shared entrance transition.
         ReloadList();
     }
@@ -54,13 +59,16 @@ public partial class SharingView : UserControl
     {
         if (session == null) return;
         Visibility = Visibility.Collapsed;
+        StopBrowsing();
         session.Cancel();
         session.Dispose();
         session = null;
         api = null;
-        resources.Clear();
+        ShowResources([]);
         ShareQuery.Clear();
         query = "";
+        loadedKind = "";
+        loadedMine = false;
         next = null;
         ShareAll.IsChecked = true;
         ShareMine.IsChecked = false;
@@ -74,6 +82,7 @@ public partial class SharingView : UserControl
     private async void Run(string status, Func<ISharingService, CancellationToken, Task> action)
     {
         if (session == null || api == null || !ContentArea.IsEnabled) return;
+        StopBrowsing();
         var ct = session.Token;
         SharingStatus.Text = status;
         ContentArea.IsEnabled = false;
@@ -81,33 +90,51 @@ public partial class SharingView : UserControl
         catch (Exception ex)
         {
             if (ct.IsCancellationRequested) return;
-            if (ex is AuthRequired)
-            {
-                ResetEditor();
-                resources.Clear();
-                HideWithdraw();
-                ShareNew.IsEnabled = false;
-            }
-            var message = ex switch
-            {
-                ServiceError => ex.Message,
-                OperationCanceledException => "请求超时，请刷新确认结果。",
-                HttpRequestException => "无法连接本机共享服务，请稍后刷新。",
-                IOException or UnauthorizedAccessException => "无法读写本机文件，请检查路径、权限和可用空间。",
-                _ => "无法处理共享服务的响应，请刷新重试。"
-            };
-            SharingStatus.Text = message;
-            if (resources.Count == 0 && Editor.Visibility != Visibility.Visible)
-            {
-                Blank.Visibility = Visibility.Visible;
-                ShareEmpty.Text = message;
-                ShareHint.Text = message == "共享服务尚未接入"
-                    ? "服务接入后，你可以在这里分享和下载文档、技能。\n点击「刷新」重新连接。"
-                    : "请检查服务或账户状态后刷新。";
-                SharingStatus.Text = "未加载共享资源";
-            }
+            ShowFailure(ex);
         }
         finally { if (!ct.IsCancellationRequested) ContentArea.IsEnabled = true; }
+    }
+
+    private void ShowFailure(Exception ex)
+    {
+        if (ex is AuthRequired)
+        {
+            ResetEditor();
+            ShowResources([]);
+            HideWithdraw();
+            ShareNew.IsEnabled = false;
+        }
+        var message = ex switch
+        {
+            ServiceError => ex.Message,
+            OperationCanceledException => "请求超时，请刷新确认结果。",
+            HttpRequestException => "无法连接本机共享服务，请稍后刷新。",
+            IOException or UnauthorizedAccessException => "无法读写本机文件，请检查路径、权限和可用空间。",
+            _ => "无法处理共享服务的响应，请刷新重试。"
+        };
+        SharingStatus.Text = message;
+        if (resources.Count == 0 && Editor.Visibility != Visibility.Visible)
+        {
+            Blank.Visibility = Visibility.Visible;
+            ShareEmpty.Text = message;
+            ShareHint.Text = message == "共享服务尚未接入"
+                ? "服务接入后，你可以在这里分享和下载文档、技能。\n点击「刷新」重新连接。"
+                : "请检查服务或账户状态后刷新。";
+            SharingStatus.Text = "未加载共享资源";
+        }
+    }
+
+    private void ShowResources(IReadOnlyList<SharedResource> visible)
+    {
+        resources = visible;
+        ShareList.ItemsSource = visible;
+    }
+
+    private void StopBrowsing()
+    {
+        browseVersion++;
+        browse?.Cancel();
+        browse = null;
     }
 
     private void Reload(object sender, RoutedEventArgs e) => ReloadList();
@@ -119,31 +146,53 @@ public partial class SharingView : UserControl
         ReloadList();
     }
 
-    private void ReloadList(bool more = false) =>
-        Run("正在加载共享资源…", (service, ct) => LoadPage(service, ct, more));
+    /// <summary>
+    /// Filters, search and refresh only replace the list after their page arrives. Keeping the
+    /// rendered results in place (and leaving the controls enabled) avoids a blank loading card
+    /// flashing on every switch; a newer request cancels and supersedes an older one.
+    /// </summary>
+    private async void ReloadList(bool more = false)
+    {
+        if (session == null || api == null || !ContentArea.IsEnabled) return;
+        StopBrowsing();
+        var version = browseVersion;
+        var source = CancellationTokenSource.CreateLinkedTokenSource(session.Token);
+        browse = source;
+        SharingStatus.Text = "正在加载共享资源…";
+        try { await LoadPage(api, source.Token, more); }
+        catch (OperationCanceledException) when (source.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            if (version != browseVersion || source.IsCancellationRequested) return;
+            ShowFailure(ex);
+        }
+        finally
+        {
+            if (ReferenceEquals(browse, source)) browse = null;
+            source.Dispose();
+        }
+    }
 
     private async Task LoadPage(ISharingService service, CancellationToken ct, bool more = false, string notice = "")
     {
         HideWithdraw();
         var search = ShareQuery.Text.Trim();
-        if (!more || query != search)
-        {
-            query = search;
-            next = null;
-            resources.Clear();
-            ShareScroll.ScrollToTop();
-            ShareMore.Visibility = Visibility.Collapsed;
-            ShareNew.IsEnabled = false;
-            Blank.Visibility = Visibility.Visible;
-            ShareEmpty.Text = "正在加载…";
-            ShareHint.Text = "";
-        }
-        string kind = ShareSkills.IsChecked == true ? "skill" : ShareDocuments.IsChecked == true ? "document" : "";
-        var page = await service.Browse(kind, query, offline || ShareMine.IsChecked == true, next, ct);
+        var requestedKind = ShareSkills.IsChecked == true ? "skill" : ShareDocuments.IsChecked == true ? "document" : "";
+        var requestedMine = offline || ShareMine.IsChecked == true;
+        var append = more && query == search && loadedKind == requestedKind && loadedMine == requestedMine && next != null;
+        var cursor = append ? next : null;
+        var page = await service.Browse(requestedKind, search, requestedMine, cursor, ct);
         ct.ThrowIfCancellationRequested();
+        var visible = new List<SharedResource>();
         foreach (var item in page.Items)
-            if (!offline || item.Mine) resources.Add(item with { ReadOnly = offline });
+            if (!offline || item.Mine) visible.Add(item with { ReadOnly = offline });
+        if (append) visible.InsertRange(0, resources);
+        query = search;
+        loadedKind = requestedKind;
+        loadedMine = requestedMine;
         next = page.NextCursor;
+        ShowResources(visible);
+        if (!append) ShareScroll.ScrollToTop();
         ShareNew.IsEnabled = !offline;
         ShareMore.Visibility = string.IsNullOrEmpty(next) ? Visibility.Collapsed : Visibility.Visible;
         Blank.Visibility = resources.Count == 0 ? Visibility.Visible : Visibility.Collapsed;

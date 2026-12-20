@@ -1734,6 +1734,163 @@ internal static class Program
                 Pump(40);
             }
         });
+
+        Test("sharing filters keep displayed results until their replacement arrives", SharingFiltersDoNotFlash);
+    }
+
+    private static void SharingFiltersDoNotFlash()
+    {
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(window.Dispatcher));
+        var view = new SharingView
+        {
+            Width = 920,
+            Height = 700,
+            HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Top,
+        };
+        host.Children.Add(view);
+        Pump(120);
+        var stub = new SharingStub();
+        try
+        {
+            var list = (ItemsControl)view.FindName("ShareList");
+            var blank = (Border)view.FindName("Blank");
+            var empty = (TextBlock)view.FindName("ShareEmpty");
+            var status = (TextBlock)view.FindName("SharingStatus");
+            var content = (Grid)view.FindName("ContentArea");
+            var more = (Button)view.FindName("ShareMore");
+            var refresh = (Button)view.FindName("ShareRefresh");
+            var documents = (RadioButton)view.FindName("ShareDocuments");
+            var skills = (RadioButton)view.FindName("ShareSkills");
+            var mine = (CheckBox)view.FindName("ShareMine");
+
+            view.Open(stub, CancellationToken.None);
+            Assert(stub.Requests.Count == 1, "opening sharing should start one browse");
+            var opening = stub.Requests[0];
+            Assert(opening.Kind == "" && opening.Query == "" && !opening.Mine && opening.Cursor == null,
+                "the initial browse should request all resources");
+            Assert(blank.Visibility == Visibility.Visible && empty.Text == "正在加载…",
+                "only the initial page entry shows its loading card");
+            Assert(content.IsEnabled, "opening sharing should not disable its controls");
+
+            stub.Complete(0, "more-documents", Shared("doc-1", "document", "已显示文档"));
+            Pump(90);
+            var documentsShown = list.ItemsSource;
+            Assert(documentsShown != null && list.Items.Count == 1 && IdOf(list) == "doc-1",
+                "the first response should render its resource");
+            Assert(blank.Visibility == Visibility.Collapsed, "the results should cover the blank card");
+            Assert(more.Visibility == Visibility.Visible, "a next cursor should expose load more");
+            Assert(content.IsEnabled && refresh.IsEnabled && status.Text.Contains("已显示 1 项"),
+                "a completed load should be interactive and report its count");
+
+            documents.IsChecked = true;
+            Assert(stub.Requests.Count == 2 && stub.Requests[1] is { Kind: "document", Query: "", Mine: false, Cursor: null },
+                "switching to documents should request that tab");
+            Assert(ReferenceEquals(list.ItemsSource, documentsShown) && list.Items.Count == 1 && IdOf(list) == "doc-1",
+                "switching tabs must keep the current rendered list until its replacement arrives");
+            Assert(blank.Visibility == Visibility.Collapsed, "switching tabs must not show the loading card");
+            Assert(content.IsEnabled && refresh.IsEnabled && status.Text == "正在加载共享资源…",
+                "switching tabs should only report progress in the footer and keep controls enabled");
+
+            skills.IsChecked = true;
+            Assert(stub.Requests.Count == 3 && stub.Requests[2] is { Kind: "skill", Query: "", Mine: false, Cursor: null },
+                "a newer tab switch should request skills");
+            Assert(stub.Requests[1].CancelRequested, "the superseded browse should be canceled");
+            Assert(ReferenceEquals(list.ItemsSource, documentsShown) && IdOf(list) == "doc-1" && blank.Visibility == Visibility.Collapsed,
+                "a superseded request must not blank the list");
+
+            // The stub deliberately ignores cancellation to exercise the late-result guard too.
+            stub.Complete(1, null, Shared("doc-late", "document", "迟到的文档"));
+            Pump(80);
+            Assert(ReferenceEquals(list.ItemsSource, documentsShown) && list.Items.Count == 1 && IdOf(list) == "doc-1",
+                "a late response from an older tab must not replace the displayed resources");
+            Assert(blank.Visibility == Visibility.Collapsed, "a canceled response must not show its empty state");
+
+            stub.Complete(2, null, Shared("skill-1", "skill", "已显示技能"));
+            Pump(90);
+            var skillsShown = list.ItemsSource;
+            Assert(!ReferenceEquals(skillsShown, documentsShown) && list.Items.Count == 1 && IdOf(list) == "skill-1",
+                "the latest response should replace the list in one update");
+            Assert(blank.Visibility == Visibility.Collapsed && more.Visibility == Visibility.Collapsed && status.Text.Contains("已显示 1 项"),
+                "the replacement should settle the empty, load-more and status states");
+
+            mine.IsChecked = true;
+            Assert(stub.Requests.Count == 4 && stub.Requests[3] is { Kind: "skill", Query: "", Mine: true, Cursor: null },
+                "the mine filter should request only my matching resources");
+            stub.Fail(3, new ServiceError("共享服务暂不可用（503）。"));
+            Pump(90);
+            Assert(ReferenceEquals(list.ItemsSource, skillsShown) && IdOf(list) == "skill-1" && blank.Visibility == Visibility.Collapsed,
+                "a failed filter request should keep the already displayed results");
+            Assert(content.IsEnabled && status.Text == "共享服务暂不可用（503）。",
+                "a failed filter request should keep controls enabled and explain the failure");
+
+            refresh.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Assert(stub.Requests.Count == 5 && stub.Requests[4] is { Kind: "skill", Query: "", Mine: true, Cursor: null },
+                "refresh should retry the current filter without resetting its cursor first");
+            stub.Complete(4, "more-skills", Shared("skill-mine", "skill", "我的技能", mine: true));
+            Pump(90);
+            Assert(list.Items.Count == 1 && IdOf(list) == "skill-mine" && more.Visibility == Visibility.Visible,
+                "a successful retry should show the new page and offer pagination");
+
+            var beforeMore = list.ItemsSource;
+            more.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Assert(stub.Requests.Count == 6 &&
+                   stub.Requests[5] is { Kind: "skill", Query: "", Mine: true, Cursor: "more-skills" },
+                "load more should continue the currently displayed filter from its cursor");
+            Assert(ReferenceEquals(list.ItemsSource, beforeMore) && list.Items.Count == 1 && IdOf(list) == "skill-mine",
+                "load more should keep existing rows while it waits");
+            stub.Complete(5, null, Shared("skill-next", "skill", "下一页技能", mine: true));
+            Pump(90);
+            Assert(list.Items.Count == 2 && IdOf(list, 0) == "skill-mine" && IdOf(list, 1) == "skill-next",
+                "load more should append the next page to the existing rows");
+            Assert(!ReferenceEquals(list.ItemsSource, beforeMore) && more.Visibility == Visibility.Collapsed && content.IsEnabled,
+                "the appended page should publish a fresh list and settle the controls");
+        }
+        finally
+        {
+            view.Close();
+            host.Children.Remove(view);
+            Pump(40);
+        }
+    }
+
+    private static string IdOf(ItemsControl list, int index = 0) => ((SharedResource)list.Items[index]).Id;
+
+    private static SharedResource Shared(string id, string kind, string title, bool mine = false) =>
+        new(id, kind, title, $"{title}的简介", $"{id}.md", 2048, new string('a', 64),
+            mine ? "我" : "同学甲", "student", new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero), mine);
+
+    private sealed class SharingStub : ISharingService
+    {
+        public List<SharingRequest> Requests { get; } = [];
+
+        public Task<SharedPage> Browse(string kind, string query, bool mine, string? cursor, CancellationToken ct)
+        {
+            var request = new SharingRequest(kind, query, mine, cursor);
+            Requests.Add(request);
+            ct.Register(() => request.CancelRequested = true);
+            return request.Completion.Task;
+        }
+
+        public Task Publish(string kind, string title, string description, string fileName, byte[] data, CancellationToken ct) =>
+            throw new NotSupportedException();
+        public Task<byte[]> Download(SharedResource item, CancellationToken ct) => throw new NotSupportedException();
+        public Task Withdraw(string id, CancellationToken ct) => throw new NotSupportedException();
+
+        public void Complete(int index, string? next, params SharedResource[] items) =>
+            Requests[index].Completion.TrySetResult(new SharedPage(items, next));
+
+        public void Fail(int index, Exception error) => Requests[index].Completion.TrySetException(error);
+    }
+
+    private sealed class SharingRequest(string kind, string query, bool mine, string? cursor)
+    {
+        public string Kind { get; } = kind;
+        public string Query { get; } = query;
+        public bool Mine { get; } = mine;
+        public string? Cursor { get; } = cursor;
+        public bool CancelRequested { get; set; }
+        public TaskCompletionSource<SharedPage> Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
     private static Visibility JumpPill(bool conversation, bool following, bool follow, bool atEnd)
