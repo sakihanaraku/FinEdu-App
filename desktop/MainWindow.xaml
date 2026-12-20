@@ -127,6 +127,131 @@
                 </Setter.Value>
             </Setter>
         </Style>
+        <Style x:Key="ChatMenu" TargetType="ContextMenu">
+            <Setter Property="OverridesDefaultStyle" Value="True"/>
+            <Setter Property="SnapsToDevicePixels" Value="True"/>
+            <Setter Property="HasDropShadow" Value="False"/>
+            <Setter Property="Width" Value="288"/>
+            <Setter Property="FontFamily" Value="Microsoft YaHei UI"/>
+            <Setter Property="FontSize" Value="14"/>
+            <Setter Property="Foreground" Value="{StaticResource Ink}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ContextMenu">
+                        <Grid Margin="12">
+                            <Border x:Name="Surface" Background="White" CornerRadius="12"
+                                    BorderBrush="#D4E2E3" BorderThickness="1" Padding="6" SnapsToDevicePixels="True">
+                                <Border.Effect>
+                                    <DropShadowEffect Color="#0B2B30" BlurRadius="20" ShadowDepth="5"
+                                                      Direction="270" Opacity="0.18"/>
+                                </Border.Effect>
+                                <ScrollViewer x:Name="PART_ScrollViewer" Focusable="False"
+                                              VerticalScrollBarVisibility="Disabled" HorizontalScrollBarVisibility="Disabled">
+                                    <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Cycle" SnapsToDevicePixels="True"/>
+                                </ScrollViewer>
+                            </Border>
+                        </Grid>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="ChatMenuAction" TargetType="MenuItem">
+            <Setter Property="Foreground" Value="{StaticResource Ink}"/>
+            <Setter Property="FontSize" Value="14"/>
+            <Setter Property="FontWeight" Value="Normal"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="MenuItem">
+                        <Border x:Name="Row" Background="Transparent" CornerRadius="8" Padding="8,5" Margin="0,1"
+                                SnapsToDevicePixels="True">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <Border x:Name="IconTile" Width="28" Height="28" CornerRadius="8"
+                                        Background="#EDF6F4" VerticalAlignment="Center">
+                                    <TextBlock x:Name="IconGlyph" Text="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}}"
+                                               FontFamily="Segoe MDL2 Assets" FontSize="14" Foreground="{StaticResource Teal}"
+                                               HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                </Border>
+                                <ContentPresenter Grid.Column="1" ContentSource="Header" RecognizesAccessKey="True"
+                                                  Margin="10,0,8,0" VerticalAlignment="Center"
+                                                  TextElement.Foreground="{TemplateBinding Foreground}"
+                                                  TextElement.FontFamily="{TemplateBinding FontFamily}"
+                                                  TextElement.FontSize="{TemplateBinding FontSize}"
+                                                  TextElement.FontWeight="{TemplateBinding FontWeight}"/>
+                            </Grid>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="Row" Property="Opacity" Value="0.42"/>
+                                <Setter Property="Cursor" Value="Arrow"/>
+                            </Trigger>
+                            <Trigger Property="IsHighlighted" Value="True">
+                                <Setter TargetName="Row" Property="Background" Value="#E8F5F1"/>
+                                <Setter TargetName="IconTile" Property="Background" Value="#CDEBE3"/>
+                                <Setter TargetName="IconGlyph" Property="Foreground" Value="#005B54"/>
+                                <Setter Property="Foreground" Value="{StaticResource Teal}"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="ChatMenuNotice" TargetType="MenuItem">
+            <Setter Property="Foreground" Value="#7C531B"/>
+            <Setter Property="FontSize" Value="12.5"/>
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+            <Setter Property="Focusable" Value="False"/>
+            <Setter Property="Cursor" Value="Arrow"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="MenuItem">
+                        <Border x:Name="NoticeSurface" Background="#FFF7E8" BorderBrush="#F0DDBD" BorderThickness="1"
+                                CornerRadius="8" Padding="9,7" Margin="0,2" SnapsToDevicePixels="True">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <Border x:Name="NoticeBadge" Width="24" Height="24" CornerRadius="7"
+                                        Background="#FFE9C7" VerticalAlignment="Top">
+                                    <TextBlock x:Name="NoticeGlyph" Text="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}}"
+                                               FontFamily="Segoe MDL2 Assets" FontSize="12" Foreground="#9A6418"
+                                               HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                </Border>
+                                <ContentPresenter Grid.Column="1" ContentSource="Header" RecognizesAccessKey="True"
+                                                  Margin="8,1,0,0" VerticalAlignment="Center"
+                                                  TextElement.Foreground="{TemplateBinding Foreground}"
+                                                  TextElement.FontFamily="{TemplateBinding FontFamily}"
+                                                  TextElement.FontSize="{TemplateBinding FontSize}">
+                                    <ContentPresenter.Resources>
+                                        <Style TargetType="TextBlock">
+                                            <Setter Property="TextWrapping" Value="Wrap"/>
+                                            <Setter Property="LineHeight" Value="19"/>
+                                        </Style>
+                                    </ContentPresenter.Resources>
+                                </ContentPresenter>
+                            </Grid>
+                        </Border>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="ChatMenuDivider" TargetType="Separator">
+            <Setter Property="Focusable" Value="False"/>
+            <Setter Property="Margin" Value="8,4"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Separator">
+                        <Border Height="1" Background="#E3ECEC" SnapsToDevicePixels="True"/>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
     </Window.Resources>
     <Grid>
         <Grid.ColumnDefinitions><ColumnDefinition x:Name="SidebarColumn" Width="258"/><ColumnDefinition/></Grid.ColumnDefinitions>
@@ -510,21 +635,24 @@
                                 ToolTip="更多操作" AutomationProperties.Name="更多操作" Width="32" Height="32" Margin="0,0,8,0">
                             <Path Stroke="{StaticResource Ink}" StrokeThickness="1.6" Data="M0,7 H14 M7,0 V14" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
                             <Button.ContextMenu>
-                                <ContextMenu Placement="Top" Opened="ChatMenuOpened">
-                                    <MenuItem x:Name="AttachImageItem" Header="上传图片…" Click="PickImagesClick"
+                                <ContextMenu Placement="Top" Opened="ChatMenuOpened" Style="{StaticResource ChatMenu}">
+                                    <MenuItem x:Name="AttachImageItem" Style="{StaticResource ChatMenuAction}" Tag="&#xE91B;"
+                                              Header="上传图片…" Click="PickImagesClick"
                                               ToolTipService.ShowOnDisabled="True"
                                               AutomationProperties.AutomationId="AttachImageItem" AutomationProperties.Name="上传图片"/>
-                                    <MenuItem x:Name="AttachFileItem" Header="上传文件…" Click="PickFilesClick"
+                                    <MenuItem x:Name="AttachFileItem" Style="{StaticResource ChatMenuAction}" Tag="&#xE8A5;"
+                                              Header="上传文件…" Click="PickFilesClick"
                                               ToolTipService.ShowOnDisabled="True"
                                               AutomationProperties.AutomationId="AttachFileItem" AutomationProperties.Name="上传文件"/>
-                                    <MenuItem x:Name="AttachNoticeItem" IsEnabled="False" Visibility="Collapsed"
-                                              Foreground="#5B727B" FontSize="12"
+                                    <MenuItem x:Name="AttachNoticeItem" Style="{StaticResource ChatMenuNotice}" Tag="&#xE946;"
+                                              IsEnabled="False" Visibility="Collapsed"
                                               AutomationProperties.AutomationId="AttachNoticeItem" AutomationProperties.Name="多模态状态"/>
-                                    <Separator/>
-                                    <MenuItem Header="填入示例" Click="UseExample"/>
-                                    <MenuItem Header="清空输入" Click="ClearInput"/>
-                                    <Separator/>
-                                    <MenuItem Header="新建对话" Click="NewTask"/>
+                                    <Separator Style="{StaticResource ChatMenuDivider}"/>
+                                    <MenuItem Style="{StaticResource ChatMenuAction}" Tag="&#xE945;" Header="填入示例" Click="UseExample"/>
+                                    <MenuItem Style="{StaticResource ChatMenuAction}" Tag="&#xE894;" Header="清空输入" Click="ClearInput"/>
+                                    <Separator Style="{StaticResource ChatMenuDivider}"/>
+                                    <MenuItem Style="{StaticResource ChatMenuAction}" Tag="&#xE710;" Header="新建对话" Click="NewTask"
+                                              Foreground="{StaticResource Teal}" FontWeight="SemiBold"/>
                                 </ContextMenu>
                             </Button.ContextMenu>
                         </Button>

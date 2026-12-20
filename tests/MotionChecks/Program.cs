@@ -1862,7 +1862,172 @@ internal static class Program
             }
         });
 
+        Test("chat actions menu uses the rounded FinEdu style and keeps its actions", ChatActionsMenuUsesTheme);
+
         Test("sharing filters keep displayed results until their replacement arrives", SharingFiltersDoNotFlash);
+    }
+
+    private static void ChatActionsMenuUsesTheme()
+    {
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(window.Dispatcher));
+        var assembly = typeof(MainWindow).Assembly;
+        var service = (IDisposable)Activator.CreateInstance(assembly.GetType("FinEduApp.Backend")!, true)!;
+        var main = (MainWindow)Activator.CreateInstance(typeof(MainWindow), InstanceAny, null,
+            new object?[]
+            {
+                service,
+                Activator.CreateInstance(assembly.GetType("FinEduApp.Status")!, new object?[]
+                {
+                    false, false, false, null, null, null, false
+                })!
+            }, null)!;
+        try
+        {
+            main.Loaded -= (RoutedEventHandler)typeof(MainWindow).GetMethod("OnLoaded", InstanceAny | BindingFlags.DeclaredOnly)!
+                .CreateDelegate(typeof(RoutedEventHandler), main);
+            typeof(MainWindow).GetField("activeAccount", InstanceAny)!.SetValue(main, "student");
+            service.GetType().GetProperty("Username", InstanceAny)!.SetValue(service, "student");
+            main.WindowStartupLocation = WindowStartupLocation.Manual;
+            main.Left = window.Left;
+            main.Top = window.Top;
+            main.ShowActivated = main.ShowInTaskbar = false;
+            main.Opacity = .02;
+            main.Show();
+            Pump(400);
+            SetAnimation(true);
+
+            var button = (Button)main.FindName("ChatActions");
+            var menu = button.ContextMenu ?? throw new Exception("the + button should own its actions menu");
+            Assert(!menu.IsOpen && ReferenceEquals(menu.Style, main.FindResource("ChatMenu")),
+                "the + menu should use the dedicated ChatMenu style");
+            button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Pump(180);
+            Assert(menu.IsOpen && ReferenceEquals(menu.PlacementTarget, button),
+                "clicking + should still open its menu above the button");
+
+            var surface = (Border)menu.Template.FindName("Surface", menu);
+            Assert(surface.CornerRadius == new CornerRadius(12) &&
+                   ((SolidColorBrush)surface.Background).Color == Colors.White &&
+                   ((SolidColorBrush)surface.BorderBrush).Color == Color.FromRgb(0xD4, 0xE2, 0xE3),
+                "the menu should be a white rounded card with a soft teal outline");
+            var shadow = surface.Effect as System.Windows.Media.Effects.DropShadowEffect;
+            Assert(shadow != null && shadow.Color == Color.FromRgb(0x0B, 0x2B, 0x30) &&
+                   Math.Abs(shadow.BlurRadius - 20) < .01 && Math.Abs(shadow.ShadowDepth - 5) < .01 &&
+                   shadow.Direction == 270 && Math.Abs(shadow.Opacity - .18) < .001,
+                "the menu card should keep its soft downward shadow");
+
+            var image = (MenuItem)main.FindName("AttachImageItem");
+            var file = (MenuItem)main.FindName("AttachFileItem");
+            var notice = (MenuItem)main.FindName("AttachNoticeItem");
+            var example = menu.Items.OfType<MenuItem>().ElementAt(3);
+            var clear = menu.Items.OfType<MenuItem>().ElementAt(4);
+            var create = menu.Items.OfType<MenuItem>().ElementAt(5);
+            Assert(menu.Items.Count == 8 &&
+                   menu.Items.OfType<MenuItem>().Select(item => item.Header?.ToString()).SequenceEqual(new[]
+                   {
+                       "上传图片…", "上传文件…", "请先配置密钥并加载模型。", "填入示例", "清空输入", "新建对话"
+                   }),
+                "the restyled menu should retain every command and its dynamic notice");
+            Assert(ReferenceEquals(image.Style, main.FindResource("ChatMenuAction")) &&
+                   ReferenceEquals(file.Style, main.FindResource("ChatMenuAction")) &&
+                   ReferenceEquals(example.Style, main.FindResource("ChatMenuAction")) &&
+                   ReferenceEquals(clear.Style, main.FindResource("ChatMenuAction")) &&
+                   ReferenceEquals(create.Style, main.FindResource("ChatMenuAction")),
+                $"all five actions should use the rounded icon-row style: image={ReferenceEquals(image.Style, main.FindResource("ChatMenuAction"))} file={ReferenceEquals(file.Style, main.FindResource("ChatMenuAction"))} example={ReferenceEquals(example.Style, main.FindResource("ChatMenuAction"))} clear={ReferenceEquals(clear.Style, main.FindResource("ChatMenuAction"))} create={ReferenceEquals(create.Style, main.FindResource("ChatMenuAction"))}");
+            Assert((string)image.Tag == "\uE91B" && (string)file.Tag == "\uE8A5" &&
+                   (string)example.Tag == "\uE945" && (string)clear.Tag == "\uE894" &&
+                   (string)create.Tag == "\uE710",
+                "each action should keep its own fluent icon glyph");
+            Assert(AutomationProperties.GetAutomationId(image) == "AttachImageItem" &&
+                   AutomationProperties.GetName(image) == "上传图片" &&
+                   AutomationProperties.GetAutomationId(file) == "AttachFileItem" &&
+                   AutomationProperties.GetName(file) == "上传文件" &&
+                   AutomationProperties.GetAutomationId(notice) == "AttachNoticeItem" &&
+                   AutomationProperties.GetName(notice) == "请先配置密钥并加载模型。",
+                "the restyle should preserve attachment automation ids and names");
+            Assert(!image.IsEnabled && !file.IsEnabled && notice.Visibility == Visibility.Visible && !notice.IsEnabled,
+                "without a loaded model both uploads should stay disabled and explain why");
+
+            var noticeSurface = (Border)notice.Template.FindName("NoticeSurface", notice);
+            var noticeBadge = (Border)notice.Template.FindName("NoticeBadge", notice);
+            var noticeGlyph = (TextBlock)notice.Template.FindName("NoticeGlyph", notice);
+            Assert(noticeSurface.CornerRadius == new CornerRadius(8) && noticeSurface.Opacity > .99 &&
+                   ((SolidColorBrush)noticeSurface.Background).Color == Color.FromRgb(0xFF, 0xF7, 0xE8) &&
+                   ((SolidColorBrush)noticeSurface.BorderBrush).Color == Color.FromRgb(0xF0, 0xDD, 0xBD) &&
+                   ((SolidColorBrush)noticeBadge.Background).Color == Color.FromRgb(0xFF, 0xE9, 0xC7) &&
+                   ((SolidColorBrush)noticeGlyph.Foreground).Color == Color.FromRgb(0x9A, 0x64, 0x18) &&
+                   noticeGlyph.Text == "\uE946" && (string)notice.Tag == "\uE946",
+                "the disabled explanation should be a warm information card rather than a dim grey row");
+            Assert(!notice.Focusable && ((SolidColorBrush)notice.Foreground).Color == Color.FromRgb(0x7C, 0x53, 0x1B),
+                "the notice should stay non-focusable and readable");
+
+            var separators = menu.Items.OfType<Separator>().ToArray();
+            Assert(separators.Length == 2 && separators.All(separator =>
+                       ReferenceEquals(separator.Style, main.FindResource("ChatMenuDivider")) &&
+                       separator.Margin == new Thickness(8, 4, 8, 4) && !separator.Focusable),
+                "both command groups should be separated by the quiet themed dividers");
+            Assert(create.IsEnabled && create.FontWeight == FontWeights.SemiBold &&
+                   ((SolidColorBrush)create.Foreground).Color == Color.FromRgb(0, 0x6C, 0x63),
+                "the primary new-conversation action should remain teal and emphasized");
+
+            var row = (Border)image.Template.FindName("Row", image);
+            var tile = (Border)image.Template.FindName("IconTile", image);
+            var glyph = (TextBlock)image.Template.FindName("IconGlyph", image);
+            Assert(row.CornerRadius == new CornerRadius(8) && tile.Width == 28 && tile.Height == 28 &&
+                   tile.CornerRadius == new CornerRadius(8) &&
+                   ((SolidColorBrush)tile.Background).Color == Color.FromRgb(0xED, 0xF6, 0xF4),
+                "each action should have its rounded icon tile");
+            Near(row.Opacity, .42, .002, "disabled upload row opacity");
+
+            // A model that accepts only images should light up that row and keep the file row explained.
+            typeof(MainWindow).GetField("selectedModel", InstanceAny)!.SetValue(main,
+                new ModelInfo("ui-images", "Images", new[] { "low" }, "low", null, null, new ModelCapabilities(true)));
+            Invoke(main, "RefreshAttachmentMenu");
+            Pump(40);
+            Assert(image.IsEnabled && !file.IsEnabled && notice.Visibility != Visibility.Visible &&
+                   image.ToolTip == null && file.ToolTip?.ToString() == "当前模型不支持文件上传（以 API 回报能力为准）。",
+                "refreshing the themed menu should still enable supported uploads and explain unsupported ones");
+            Near(row.Opacity, 1, .002, "enabled upload row opacity");
+
+            // With both capabilities present the warm notice disappears and the rows are all live.
+            typeof(MainWindow).GetField("selectedModel", InstanceAny)!.SetValue(main,
+                new ModelInfo("ui-all", "All", new[] { "low" }, "low", null, null, new ModelCapabilities(true, true)));
+            Invoke(main, "RefreshAttachmentMenu");
+            Pump(40);
+            Assert(image.IsEnabled && file.IsEnabled && notice.Visibility != Visibility.Visible,
+                "a model with image and file support should enable both upload commands without a warning");
+
+            var highlighted = typeof(MenuItem).GetProperty("IsHighlighted", InstanceAny)
+                              ?? throw new Exception("MenuItem.IsHighlighted was not found");
+            highlighted.SetValue(image, true);
+            Pump(30);
+            row = (Border)image.Template.FindName("Row", image);
+            tile = (Border)image.Template.FindName("IconTile", image);
+            glyph = (TextBlock)image.Template.FindName("IconGlyph", image);
+            Assert(((SolidColorBrush)row.Background).Color == Color.FromRgb(0xE8, 0xF5, 0xF1) &&
+                   ((SolidColorBrush)tile.Background).Color == Color.FromRgb(0xCD, 0xEB, 0xE3) &&
+                   ((SolidColorBrush)glyph.Foreground).Color == Color.FromRgb(0x00, 0x5B, 0x54) &&
+                   ((SolidColorBrush)image.Foreground).Color == Color.FromRgb(0, 0x6C, 0x63),
+                "hover or keyboard highlighting should tint the row, icon tile, glyph and label");
+            highlighted.SetValue(image, false);
+            Pump(30);
+            Assert(((SolidColorBrush)row.Background).Color == Colors.Transparent &&
+                   ((SolidColorBrush)tile.Background).Color == Color.FromRgb(0xED, 0xF6, 0xF4) &&
+                   ((SolidColorBrush)glyph.Foreground).Color == Color.FromRgb(0, 0x6C, 0x63),
+                "leaving a row should restore its quiet treatment");
+
+            var prompt = (TextBox)main.FindName("Prompt");
+            prompt.Text = "尚未发送的草稿";
+            clear.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            Pump(40);
+            Assert(prompt.Text.Length == 0, "the themed clear command should still clear the composer");
+        }
+        finally
+        {
+            main.Close();
+            service.Dispose();
+            Pump(40);
+        }
     }
 
     private static void SharingFiltersDoNotFlash()
