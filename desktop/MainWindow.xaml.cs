@@ -511,9 +511,8 @@ public partial class MainWindow : Window
 
     /// <summary>
     /// Switches between the workspace, study room, archive and sharing pages on the shared
-    /// 240 ms page rhythm. The outgoing page is removed from layout immediately. The incoming
-    /// page stays fully opaque and only settles upward from a small offset; fading the whole
-    /// page would make the window background flash through on every switch.
+    /// 240 ms page rhythm. The outgoing page is removed from layout immediately, so the
+    /// incoming page only tweens opacity and a small translate; nothing is measured per frame.
     /// </summary>
     private void EnterPage(FrameworkElement page)
     {
@@ -533,8 +532,8 @@ public partial class MainWindow : Window
         }
         if (wasVisible) return;
         page.Visibility = Visibility.Visible;
-        if (!IsLoaded) return;
-        Motion.Rise(page, 8, Motion.Page);
+        if (!IsLoaded || !Motion.Enabled) return;
+        Motion.Enter(page, 10, Motion.Page);
     }
 
     private void ResetAccountView()
