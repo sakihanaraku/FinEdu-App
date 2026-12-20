@@ -77,6 +77,17 @@
                 <PasswordBox x:Name="Password" MaxLength="128" BorderThickness="0" Background="Transparent" Padding="11,0"
                              VerticalContentAlignment="Center" PasswordChar="●" AutomationProperties.Name="账户密码"/>
             </Border>
+            <StackPanel x:Name="LoginOptionsPanel" Margin="0,14,0,0">
+                <StackPanel Orientation="Horizontal">
+                    <CheckBox x:Name="RememberCheck" Content="记住登录信息" Checked="LoginOptionChanged" Unchecked="LoginOptionChanged" FontSize="13"
+                              AutomationProperties.AutomationId="RememberLogin" AutomationProperties.Name="记住登录信息"/>
+                    <CheckBox x:Name="AutoLoginCheck" Content="自动登录" Checked="LoginOptionChanged" Unchecked="LoginOptionChanged" Margin="22,0,0,0" FontSize="13"
+                              AutomationProperties.AutomationId="AutoLogin" AutomationProperties.Name="自动登录"
+                              ToolTip="下次打开 FinEdu 时自动登录已记住的账户"/>
+                </StackPanel>
+                <TextBlock Margin="0,7,0,0" FontSize="12" Foreground="{StaticResource Muted}" TextWrapping="Wrap"
+                           Text="登录信息只保存在本机，密码使用当前 Windows 账户加密。"/>
+            </StackPanel>
             <StackPanel x:Name="ConfirmPasswordPanel" Visibility="Collapsed">
                 <TextBlock x:Name="ConfirmPasswordLabel" Text="确认密码" Margin="0,18,0,7"/>
                 <Border Style="{StaticResource Field}">

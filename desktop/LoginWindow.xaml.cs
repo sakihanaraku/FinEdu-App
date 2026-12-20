@@ -1,8 +1,10 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.IO;
 using System.Net.Mail;
 using System.Runtime.InteropServices;
 using System.Security;
+using System.Security.Cryptography;
 using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Controls;
@@ -16,8 +18,10 @@ public partial class LoginWindow : Window
 {
     private readonly Backend service;
     private readonly CancellationToken lifetime;
+    private readonly LoginSettings loginSettings;
     private bool retryStartup;
     private bool registering;
+    private bool autoLoginPending;
     private string loginName = "";
     internal Status? SignedInStatus { get; private set; }
     private static readonly Regex UsernamePattern = new("^[\\p{L}\\p{N}_-]{1,32}$", RegexOptions.CultureInvariant);
@@ -57,7 +61,25 @@ public partial class LoginWindow : Window
         };
         this.service = service;
         this.lifetime = lifetime;
+        loginSettings = LoginSettings.Load();
         AccountBox.Text = current ?? "";
+        if (owner == null && loginSettings.HasSavedLogin)
+        {
+            using var savedPassword = loginSettings.ReadPassword();
+            if (savedPassword is { Length: > 0 })
+            {
+                AccountBox.Text = loginSettings.Username;
+                Password.Password = ToPlainText(savedPassword);
+                RememberCheck.IsChecked = true;
+                AutoLoginCheck.IsChecked = loginSettings.AutoLogin;
+                autoLoginPending = loginSettings.AutoLogin;
+            }
+            else
+            {
+                try { loginSettings.Clear(); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            }
+        }
         if (owner == null)
         {
             var meta = AppMeta.Load();
@@ -110,6 +132,7 @@ public partial class LoginWindow : Window
         Motion.Enter(AccountField, 6, 210, 88);
         Motion.Enter(PasswordLabel, 5, 205, 100);
         Motion.Enter(PasswordField, 6, 205, 112);
+        Motion.Enter(LoginOptionsPanel, 6, 205, 112);
         // Footer layer: actions rise, registration link fades in last (ends at 317 ms).
         Motion.Enter(Actions, 7, 215, 100);
         Motion.Enter(ToggleRegistration, 0, 205, 112);
@@ -126,7 +149,7 @@ public partial class LoginWindow : Window
         foreach (var element in new FrameworkElement[]
                  {
                      Brand, Description, Headline, Hint, AccountLabel, AccountField, PasswordLabel, PasswordField,
-                     Actions, ToggleRegistration, EmailPanel, ConfirmPasswordPanel, KeyPanel, Error,
+                     LoginOptionsPanel, Actions, ToggleRegistration, EmailPanel, ConfirmPasswordPanel, KeyPanel, Error,
                      RegistrationSuccess, LoginButton
                  })
             Settle(element);
@@ -301,8 +324,68 @@ public partial class LoginWindow : Window
         {
             if (lifetime.IsCancellationRequested) return;
             OfferRetry(ex is ServiceError ? ex.Message : "本地服务启动失败，请检查依赖后重试。");
+            LoginButton.IsEnabled = true;
+            return;
         }
         LoginButton.IsEnabled = true;
+        if (Owner == null && autoLoginPending)
+        {
+            autoLoginPending = false;
+            await TryAutoLoginAsync();
+        }
+    }
+
+    private async Task TryAutoLoginAsync()
+    {
+        using var password = loginSettings.ReadPassword();
+        if (loginSettings.Username.Length == 0 || password is not { Length: > 0 })
+        {
+            try { loginSettings.SetAutoLogin(false); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException) { }
+            AutoLoginCheck.IsChecked = false;
+            SetError("无法读取已保存的登录信息，请重新输入密码。");
+            Password.Focus();
+            return;
+        }
+        IsEnabled = false;
+        LoginButton.Content = "正在自动登录…";
+        try
+        {
+            AccountBox.Text = loginSettings.Username;
+            await service.LoginAuto(loginSettings.Username, password, lifetime);
+            if (Owner == null) SignedInStatus = await service.Status(lifetime);
+            IsEnabled = true;
+            DialogResult = true;
+        }
+        catch (Exception ex)
+        {
+            if (lifetime.IsCancellationRequested) return;
+            try { loginSettings.SetAutoLogin(false); }
+            catch (Exception saveError) when (saveError is IOException or UnauthorizedAccessException or InvalidOperationException) { }
+            AutoLoginCheck.IsChecked = false;
+            if (Owner == null && (ex is not ServiceError || service.Username != null))
+            {
+                autoLoginPending = true;
+                OfferRetry("无法确认登录结果，请重新连接本地服务。");
+            }
+            else
+                SetError(ex is ServiceError ? ex.Message : "自动登录失败，请重新输入密码。");
+        }
+        finally
+        {
+            IsEnabled = true;
+            if (!retryStartup) LoginButton.Content = "登录";
+            LoginButton.IsEnabled = true;
+            if (Error.Text.Length > 0) Password.Focus();
+        }
+    }
+
+    private void LoginOptionChanged(object sender, RoutedEventArgs e)
+    {
+        if (AutoLoginCheck.IsChecked == true && RememberCheck.IsChecked != true)
+            RememberCheck.IsChecked = true;
+        AutoLoginCheck.IsEnabled = RememberCheck.IsChecked == true;
+        if (RememberCheck.IsChecked != true) AutoLoginCheck.IsChecked = false;
     }
 
     private void OfferRetry(string message)
@@ -336,6 +419,8 @@ public partial class LoginWindow : Window
         EmailPanel.Visibility = registering ? Visibility.Visible : Visibility.Collapsed;
         ConfirmPasswordPanel.Visibility = registering ? Visibility.Visible : Visibility.Collapsed;
         KeyPanel.Visibility = registering ? Visibility.Visible : Visibility.Collapsed;
+        LoginOptionsPanel.Visibility = Owner == null && !registering ? Visibility.Visible : Visibility.Collapsed;
+        AutoLoginCheck.IsEnabled = RememberCheck.IsChecked == true && LoginOptionsPanel.Visibility == Visibility.Visible;
         Headline.Text = registering ? "注册学生账户" : (Owner == null ? "账户登录" : "切换账户");
         Hint.Text = registering ? "账户仅保存在本机，注册后用用户名登录。"
             : "自动检测服务连接；服务未响应时切换离线模式。";
@@ -343,7 +428,8 @@ public partial class LoginWindow : Window
         LoginButton.Content = registering ? "注册" : (retryStartup ? "重新连接" : "登录");
         ToggleRegistration.Content = registering ? "已有账户？返回登录" : "还没有账户？注册学生账户";
         var area = SystemParameters.WorkArea;
-        var height = Math.Min(registering ? 690 : 468, area.Height);
+        var loginHeight = Owner == null ? 528 : 468;
+        var height = Math.Min(registering ? 690 : loginHeight, area.Height);
         if (IsLoaded) Top = Math.Clamp(Top + (Height - height) / 2, area.Top, area.Bottom - height);
         Height = height;
         ContentScrollViewer.ScrollToTop();
@@ -371,6 +457,12 @@ public partial class LoginWindow : Window
         }
         finally { Marshal.ZeroFreeBSTR(ptr); }
     }
+    private static string ToPlainText(SecureString value)
+    {
+        var ptr = Marshal.SecureStringToBSTR(value);
+        try { return Marshal.PtrToStringUni(ptr) ?? ""; }
+        finally { Marshal.ZeroFreeBSTR(ptr); }
+    }
     private static bool LooksLikeEmail(string value)
     {
         if (string.IsNullOrWhiteSpace(value) || value.Length > 254) return false;
@@ -389,6 +481,22 @@ public partial class LoginWindow : Window
     {
         LogoutRequested = true;
         DialogResult = false;
+    }
+
+    private void SaveLoginChoice(string username, SecureString password)
+    {
+        if (Owner != null) return;
+        try
+        {
+            if (RememberCheck.IsChecked == true)
+                loginSettings.Save(username, password, AutoLoginCheck.IsChecked == true);
+            else
+                loginSettings.Clear();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException or ArgumentException or PlatformNotSupportedException)
+        {
+            // A local save failure must not turn a successful sign-in into a failed one.
+        }
     }
 
     private async void Submit(object sender, RoutedEventArgs e)
@@ -459,6 +567,7 @@ public partial class LoginWindow : Window
             if (!retryStartup) LoginButton.Content = "登录";
             if (Error.Text.Length > 0) Password.Focus();
         }
+        SaveLoginChoice(username, password);
         DialogResult = true;
     }
 }
