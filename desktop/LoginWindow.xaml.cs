@@ -8,6 +8,7 @@ using System.Security.Cryptography;
 using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 
@@ -19,9 +20,12 @@ public partial class LoginWindow : Window
     private readonly Backend service;
     private readonly CancellationToken lifetime;
     private readonly LoginSettings loginSettings;
+    private readonly LoginHistory loginHistory;
     private bool retryStartup;
     private bool registering;
     private bool autoLoginPending;
+    private bool updatingAccount;
+    private bool selectingHistoryAccount;
     private string loginName = "";
     internal Status? SignedInStatus { get; private set; }
     private static readonly Regex UsernamePattern = new("^[\\p{L}\\p{N}_-]{1,32}$", RegexOptions.CultureInvariant);
@@ -62,6 +66,7 @@ public partial class LoginWindow : Window
         this.service = service;
         this.lifetime = lifetime;
         loginSettings = LoginSettings.Load();
+        loginHistory = LoginHistory.Load();
         AccountBox.Text = current ?? "";
         if (owner == null && loginSettings.HasSavedLogin)
         {
@@ -351,8 +356,11 @@ public partial class LoginWindow : Window
         LoginButton.Content = "正在自动登录…";
         try
         {
-            AccountBox.Text = loginSettings.Username;
+            updatingAccount = true;
+            try { AccountBox.Text = loginSettings.Username; }
+            finally { updatingAccount = false; }
             await service.LoginAuto(loginSettings.Username, password, lifetime);
+            RememberAccount(loginSettings.Username);
             if (Owner == null) SignedInStatus = await service.Status(lifetime);
             IsEnabled = true;
             DialogResult = true;
@@ -388,6 +396,106 @@ public partial class LoginWindow : Window
         if (RememberCheck.IsChecked != true) AutoLoginCheck.IsChecked = false;
     }
 
+    private void RememberAccount(string username)
+    {
+        try { loginHistory.Add(username); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+    }
+
+    private void AccountTextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (updatingAccount || !IsLoaded || registering) return;
+        if (Password.Password.Length > 0) Password.Clear();
+        autoLoginPending = false;
+        if (AutoLoginCheck.IsChecked == true) AutoLoginCheck.IsChecked = false;
+        if (AccountBox.IsKeyboardFocusWithin) ShowAccountHistory(AccountBox.Text);
+    }
+
+    private void AccountBoxPreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Escape && AccountHistoryPopup.IsOpen)
+        {
+            AccountHistoryPopup.IsOpen = false;
+            e.Handled = true;
+            return;
+        }
+        if (e.Key == Key.Down && !registering && loginHistory.HasAccounts)
+        {
+            e.Handled = true;
+            ShowAccountHistory(AccountBox.Text);
+            if (AccountHistoryPopup.IsOpen) AccountHistoryList.Focus();
+        }
+    }
+
+    private void ToggleAccountHistory(object sender, RoutedEventArgs e)
+    {
+        if (registering || !loginHistory.HasAccounts) return;
+        if (AccountHistoryPopup.IsOpen)
+        {
+            AccountHistoryPopup.IsOpen = false;
+            return;
+        }
+        ShowAccountHistory("");
+        if (AccountHistoryPopup.IsOpen) AccountHistoryList.Focus();
+    }
+
+    private void ShowAccountHistory(string query)
+    {
+        if (registering || !loginHistory.HasAccounts)
+        {
+            AccountHistoryPopup.IsOpen = false;
+            return;
+        }
+        query = query.Trim();
+        var matches = loginHistory.Accounts
+            .Where(name => query.Length == 0 || name.Contains(query, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        if (matches.Count == 0)
+        {
+            AccountHistoryPopup.IsOpen = false;
+            return;
+        }
+        selectingHistoryAccount = true;
+        try
+        {
+            AccountHistoryList.ItemsSource = matches;
+            AccountHistoryList.SelectedItem = null;
+        }
+        finally
+        {
+            selectingHistoryAccount = false;
+        }
+        AccountHistoryPopup.PlacementTarget = AccountField;
+        AccountHistoryPopup.Width = AccountField.ActualWidth;
+        AccountHistoryPopup.IsOpen = true;
+    }
+
+    private void AccountHistorySelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (selectingHistoryAccount || AccountHistoryList.SelectedItem is not string username) return;
+        selectingHistoryAccount = true;
+        try { AccountHistoryList.SelectedItem = null; }
+        finally { selectingHistoryAccount = false; }
+        AccountHistoryPopup.IsOpen = false;
+        updatingAccount = true;
+        try { AccountBox.Text = username; }
+        finally { updatingAccount = false; }
+        Password.Clear();
+        autoLoginPending = false;
+        if (AutoLoginCheck.IsChecked == true) AutoLoginCheck.IsChecked = false;
+        ClearError();
+        ClearRegistrationSuccess();
+        Password.Focus();
+    }
+
+    private void AccountHistoryListPreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Escape) return;
+        AccountHistoryPopup.IsOpen = false;
+        AccountBox.Focus();
+        e.Handled = true;
+    }
+
     private void OfferRetry(string message)
     {
         service.Stop();
@@ -406,8 +514,11 @@ public partial class LoginWindow : Window
         ConfirmPassword.Clear();
         EmailBox.Clear();
         RegistrationKeyBox.Clear();
+        AccountHistoryPopup.IsOpen = false;
         registering = !registering;
-        AccountBox.Text = registering ? "" : loginName;
+        updatingAccount = true;
+        try { AccountBox.Text = registering ? "" : loginName; }
+        finally { updatingAccount = false; }
         ClearError();
         ClearRegistrationSuccess();
         UpdateRegistrationUi();
@@ -421,6 +532,8 @@ public partial class LoginWindow : Window
         KeyPanel.Visibility = registering ? Visibility.Visible : Visibility.Collapsed;
         LoginOptionsPanel.Visibility = Owner == null && !registering ? Visibility.Visible : Visibility.Collapsed;
         AutoLoginCheck.IsEnabled = RememberCheck.IsChecked == true && LoginOptionsPanel.Visibility == Visibility.Visible;
+        AccountHistoryButton.Visibility = !registering && loginHistory.HasAccounts ? Visibility.Visible : Visibility.Collapsed;
+        if (registering) AccountHistoryPopup.IsOpen = false;
         Headline.Text = registering ? "注册学生账户" : (Owner == null ? "账户登录" : "切换账户");
         Hint.Text = registering ? "账户仅保存在本机，注册后用用户名登录。"
             : "自动检测服务连接；服务未响应时切换离线模式。";
@@ -531,7 +644,9 @@ public partial class LoginWindow : Window
                 registering = false;
                 EmailBox.Clear();
                 RegistrationKeyBox.Clear();
-                AccountBox.Text = username;
+                updatingAccount = true;
+                try { AccountBox.Text = username; }
+                finally { updatingAccount = false; }
                 UpdateRegistrationUi();
                 ShowRegistrationSuccess("注册成功，请输入密码登录。");
                 Password.Focus();
@@ -567,6 +682,7 @@ public partial class LoginWindow : Window
             if (!retryStartup) LoginButton.Content = "登录";
             if (Error.Text.Length > 0) Password.Focus();
         }
+        RememberAccount(username);
         SaveLoginChoice(username, password);
         DialogResult = true;
     }

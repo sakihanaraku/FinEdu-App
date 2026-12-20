@@ -62,9 +62,58 @@
             <TextBlock x:Name="Hint" Text="自动检测服务连接；服务未响应时切换离线模式。" Margin="0,6,0,16" Foreground="{StaticResource Muted}" TextWrapping="Wrap"/>
             <TextBlock x:Name="AccountLabel" Text="账户名" Margin="0,0,0,7"/>
             <Border x:Name="AccountField" Style="{StaticResource Field}">
-                <TextBox x:Name="AccountBox" MaxLength="32" BorderThickness="0" Background="Transparent" Padding="11,0"
-                         VerticalContentAlignment="Center" AutomationProperties.Name="账户名"/>
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBox x:Name="AccountBox" Grid.Column="0" MaxLength="32" BorderThickness="0" Background="Transparent" Padding="11,0"
+                             VerticalContentAlignment="Center" AutomationProperties.Name="账户名"
+                             TextChanged="AccountTextChanged" PreviewKeyDown="AccountBoxPreviewKeyDown"/>
+                    <Button x:Name="AccountHistoryButton" Grid.Column="1" Width="36" Background="Transparent" BorderThickness="0"
+                            Click="ToggleAccountHistory" Visibility="Collapsed" Focusable="False" Cursor="Hand"
+                            ToolTip="选择历史账户" AutomationProperties.AutomationId="AccountHistoryButton"
+                            AutomationProperties.Name="选择历史账户">
+                        <Path Data="M0,0 L5,5 L10,0" Stroke="#607A7D" StrokeThickness="2" StrokeStartLineCap="Round"
+                              StrokeEndLineCap="Round" StrokeLineJoin="Round" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                    </Button>
+                </Grid>
             </Border>
+            <Popup x:Name="AccountHistoryPopup" PlacementTarget="{Binding ElementName=AccountField}" Placement="Bottom"
+                   StaysOpen="False" AllowsTransparency="True" PopupAnimation="None">
+                <Border Background="White" BorderBrush="#C5D4D5" BorderThickness="1" CornerRadius="8" Margin="0,4,0,0"
+                        MaxHeight="220" Padding="4">
+                    <ListBox x:Name="AccountHistoryList" BorderThickness="0" Background="Transparent" MaxHeight="212"
+                             AutomationProperties.AutomationId="AccountHistoryList" AutomationProperties.Name="历史账户列表"
+                             SelectionChanged="AccountHistorySelectionChanged" PreviewKeyDown="AccountHistoryListPreviewKeyDown"
+                             ScrollViewer.VerticalScrollBarVisibility="Auto">
+                        <ListBox.ItemContainerStyle>
+                            <Style TargetType="ListBoxItem">
+                                <Setter Property="Padding" Value="10,8"/>
+                                <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                                <Setter Property="Cursor" Value="Hand"/>
+                                <Setter Property="Template">
+                                    <Setter.Value>
+                                        <ControlTemplate TargetType="ListBoxItem">
+                                            <Border x:Name="ItemBorder" Background="Transparent" CornerRadius="6" Padding="{TemplateBinding Padding}">
+                                                <ContentPresenter/>
+                                            </Border>
+                                            <ControlTemplate.Triggers>
+                                                <Trigger Property="IsMouseOver" Value="True">
+                                                    <Setter TargetName="ItemBorder" Property="Background" Value="#E8F3F1"/>
+                                                </Trigger>
+                                                <Trigger Property="IsSelected" Value="True">
+                                                    <Setter TargetName="ItemBorder" Property="Background" Value="#D5EEE8"/>
+                                                </Trigger>
+                                            </ControlTemplate.Triggers>
+                                        </ControlTemplate>
+                                    </Setter.Value>
+                                </Setter>
+                            </Style>
+                        </ListBox.ItemContainerStyle>
+                    </ListBox>
+                </Border>
+            </Popup>
             <StackPanel x:Name="EmailPanel" Visibility="Collapsed">
                 <TextBlock x:Name="EmailLabel" Text="邮箱" Margin="0,18,0,7"/>
                 <Border Style="{StaticResource Field}">
