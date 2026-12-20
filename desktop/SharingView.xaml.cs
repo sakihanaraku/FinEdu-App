@@ -46,7 +46,7 @@ public partial class SharingView : UserControl
         api = service;
         session = CancellationTokenSource.CreateLinkedTokenSource(lifetime);
         ContentArea.IsEnabled = true;
-        Visibility = Visibility.Visible;
+        // MainWindow.EnterPage reveals the page so it can run the shared entrance transition.
         ReloadList();
     }
 

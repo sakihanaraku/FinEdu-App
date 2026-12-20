@@ -1622,6 +1622,118 @@ internal static class Program
             Assert(pair.Send.Visibility == Visibility.Visible && pair.Stop.Visibility == Visibility.Collapsed,
                 "handoff visuals should settle on send after the burst");
         });
+
+        Test("settings pages share one vertical scroll area and reset to the top", () =>
+        {
+            var assembly = typeof(MainWindow).Assembly;
+            var service = (IDisposable)Activator.CreateInstance(assembly.GetType("FinEduApp.Backend")!, true)!;
+            var settings = (SettingsWindow)Activator.CreateInstance(typeof(SettingsWindow), InstanceAny, null,
+                new object?[]
+                {
+                    service,
+                    Activator.CreateInstance(assembly.GetType("FinEduApp.Status")!, new object?[]
+                    {
+                        false, false, false, null, null, null, false
+                    })!,
+                    CancellationToken.None
+                }, null)!;
+            try
+            {
+                settings.WindowStartupLocation = WindowStartupLocation.Manual;
+                settings.Left = window.Left;
+                settings.Top = window.Top;
+                settings.ShowActivated = settings.ShowInTaskbar = false;
+                settings.Opacity = .02;
+                settings.Height = settings.MinHeight;
+                settings.Show();
+                Pump(400);
+
+                var nav = (ListBox)settings.FindName("Nav");
+                var scroll = (ScrollViewer?)settings.FindName("PageScroll") ?? throw new Exception("settings have no shared page viewport");
+                var page = (ContentControl?)settings.FindName("Page") ?? throw new Exception("settings have no page host");
+                Assert(nav.Items.Count == 4, "settings should still list all four pages");
+                var keys = (UserControl)page.Content;
+                Assert(keys.Content is StackPanel, "key settings should not own a nested page scroll viewer");
+                Assert(scroll.ScrollableHeight > 0, "key settings should overflow the short window");
+                Wheel(scroll, -120);
+                Pump(80);
+                Assert(scroll.VerticalOffset > 0, "wheel should scroll the key settings");
+
+                nav.SelectedIndex = 1;
+                Pump(380);
+                Near(scroll.VerticalOffset, 0, .01, "suggestion page starts at the top");
+                nav.SelectedIndex = 2;
+                Pump(380);
+                Assert(page.Content is StackPanel, "inference settings should use only the shared page viewport");
+                Near(scroll.VerticalOffset, 0, .01, "inference page starts at the top");
+
+                nav.SelectedIndex = 3;
+                Pump(380);
+                Assert(scroll.ScrollableHeight > 0, "about page should be reachable inside the settings viewport");
+                Wheel(scroll, -120);
+                Pump(80);
+                Assert(scroll.VerticalOffset > 0, "wheel should scroll the about page");
+                nav.SelectedIndex = 0;
+                Pump(380);
+                Near(scroll.VerticalOffset, 0, .01, "returning to key settings resets its scroll position");
+            }
+            finally
+            {
+                settings.Close();
+                service.Dispose();
+                Pump(40);
+            }
+        });
+
+        Test("sharing page uses the shared entrance motion", () =>
+        {
+            SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(window.Dispatcher));
+            var assembly = typeof(MainWindow).Assembly;
+            var service = (IDisposable)Activator.CreateInstance(assembly.GetType("FinEduApp.Backend")!, true)!;
+            var main = (MainWindow)Activator.CreateInstance(typeof(MainWindow), InstanceAny, null,
+                new object?[]
+                {
+                    service,
+                    Activator.CreateInstance(assembly.GetType("FinEduApp.Status")!, new object?[]
+                    {
+                        false, false, false, null, null, null, false
+                    })!
+                }, null)!;
+            try
+            {
+                // Use the real navigation path without starting the login/backend lifecycle.
+                main.Loaded -= (RoutedEventHandler)typeof(MainWindow).GetMethod("OnLoaded", InstanceAny | BindingFlags.DeclaredOnly)!
+                    .CreateDelegate(typeof(RoutedEventHandler), main);
+                typeof(MainWindow).GetField("activeAccount", InstanceAny)!.SetValue(main, "student");
+                service.GetType().GetProperty("Username", InstanceAny)!.SetValue(service, "student");
+                main.WindowStartupLocation = WindowStartupLocation.Manual;
+                main.Left = window.Left;
+                main.Top = window.Top;
+                main.ShowActivated = main.ShowInTaskbar = false;
+                main.Opacity = .02;
+                main.Show();
+                Pump(400);
+                SetAnimation(true);
+
+                var sharing = (SharingView)main.FindName("Sharing");
+                Assert(sharing.Visibility != Visibility.Visible, "sharing should start outside the workspace");
+                Invoke(main, "ShowSharing", main, new RoutedEventArgs());
+                Assert(sharing.Visibility == Visibility.Visible, "sharing should open from the sidebar");
+                Assert(sharing.HasAnimatedProperties && sharing.RenderTransform is TranslateTransform,
+                    "opening sharing should animate opacity and its own offset");
+                Pump(400);
+                Near(sharing.Opacity, 1, .001, "sharing entrance opacity");
+                Near(((TranslateTransform)sharing.RenderTransform).Y, 0, .01, "sharing entrance offset");
+                var contentArea = (FrameworkElement)sharing.FindName("ContentArea");
+                Assert(contentArea.IsEnabled, "sharing should finish its initial load without locking the page");
+            }
+            finally
+            {
+                main.Close();
+                service.Dispose();
+                Pump(40);
+            }
+        });
     }
 
     private static Visibility JumpPill(bool conversation, bool following, bool follow, bool atEnd)

@@ -64,6 +64,7 @@ public partial class SettingsWindow : Window
             "inference" => CreateInferencePage(),
             _ => aboutPage ??= CreateAboutPage()
         };
+        PageScroll.ScrollToTop();
         if (IsLoaded) Motion.Enter(Page, 8, Motion.Page);
     }
 
@@ -118,7 +119,7 @@ public partial class SettingsWindow : Window
             : "尚无运行记录。离线提问后，可在这里查看实际使用的引擎。");
         AutomationProperties.SetAutomationId(actual, "InferenceProfile");
         panel.Children.Add(actual);
-        return new ScrollViewer { Content = panel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        return panel;
     }
 
     private FrameworkElement CreateSuggestionPage()

@@ -95,8 +95,14 @@
                 </Grid.RowDefinitions>
                 <TextBlock x:Name="PageTitle" Margin="30,22,30,0" FontSize="22" FontWeight="Bold"
                            AutomationProperties.AutomationId="SettingsPageTitle"/>
-                <ContentControl x:Name="Page" Grid.Row="1" Margin="30,18,30,28" Focusable="False"
-                                AutomationProperties.AutomationId="SettingsPage"/>
+                <local:ReadingScrollViewer x:Name="PageScroll" Grid.Row="1" Margin="30,18,30,28"
+                                           VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                                           Focusable="False" PanningMode="VerticalOnly"
+                                           AutomationProperties.AutomationId="SettingsPageScroll">
+                    <ContentControl x:Name="Page" Margin="0,0,8,0" Focusable="False"
+                                    HorizontalContentAlignment="Left" VerticalContentAlignment="Top"
+                                    AutomationProperties.AutomationId="SettingsPage"/>
+                </local:ReadingScrollViewer>
             </Grid>
         </Grid>
     </DockPanel>
