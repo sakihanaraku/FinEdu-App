@@ -3,6 +3,7 @@ using System.IO;
 using System.Reflection;
 using System.Text;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Documents;
@@ -1730,6 +1731,132 @@ internal static class Program
             finally
             {
                 main.Close();
+                service.Dispose();
+                Pump(40);
+            }
+        });
+
+        Test("inference engine picker has a consistent closed and open style", () =>
+        {
+            var assembly = typeof(MainWindow).Assembly;
+            var service = (IDisposable)Activator.CreateInstance(assembly.GetType("FinEduApp.Backend")!, true)!;
+            var temporaryRoot = Path.Combine(AppContext.BaseDirectory, "MotionChecks-engine-" + Guid.NewGuid().ToString("N"));
+            var serviceType = service.GetType();
+            serviceType.GetProperty("Username", InstanceAny)!.SetValue(service, "student");
+            serviceType.GetProperty("AccountRoot", InstanceAny)!.SetValue(service, temporaryRoot);
+            var settings = (SettingsWindow)Activator.CreateInstance(typeof(SettingsWindow), InstanceAny, null,
+                new object?[]
+                {
+                    service,
+                    Activator.CreateInstance(assembly.GetType("FinEduApp.Status")!, new object?[]
+                    {
+                        false, false, false, null, null, null, false
+                    })!,
+                    CancellationToken.None
+                }, null)!;
+            try
+            {
+                settings.WindowStartupLocation = WindowStartupLocation.Manual;
+                settings.Left = window.Left;
+                settings.Top = window.Top;
+                settings.ShowActivated = settings.ShowInTaskbar = false;
+                settings.Opacity = .02;
+                settings.Show();
+                Pump(400);
+
+                var nav = (ListBox)settings.FindName("Nav");
+                var page = (ContentControl)settings.FindName("Page");
+                nav.SelectedIndex = 2;
+                Pump(380);
+                var panel = (StackPanel)page.Content;
+                var picker = panel.Children.OfType<ComboBox>().Single();
+                Assert(ReferenceEquals(picker.Style, settings.FindResource("EnginePicker")),
+                    "the engine setting should use the dedicated rounded picker style");
+                Assert(AutomationProperties.GetAutomationId(picker) == "InferenceEngine",
+                    "styling should preserve the inference picker automation id");
+                Assert(AutomationProperties.GetName(picker) == "离线问答引擎",
+                    "styling should preserve the inference picker accessible name");
+                Assert(picker.Items.Count == 4 && picker.SelectedIndex == 0,
+                    "the picker should keep all four engines with the saved engine selected");
+                Assert(picker.ActualWidth >= 320 && Math.Abs(picker.ActualHeight - 46) < .1,
+                    $"the styled picker should be at least 320 by 46, got {picker.ActualWidth:0.#} by {picker.ActualHeight:0.#}");
+
+                var surface = (Border)picker.Template.FindName("Surface", picker);
+                var badge = (Border)picker.Template.FindName("ArrowBadge", picker);
+                var chevron = (System.Windows.Shapes.Path)picker.Template.FindName("Chevron", picker);
+                var toggle = (ToggleButton)picker.Template.FindName("DropDownToggle", picker);
+                var popup = (Popup)picker.Template.FindName("PART_Popup", picker);
+                Assert(surface.CornerRadius == new CornerRadius(10) &&
+                       ((SolidColorBrush)surface.BorderBrush).Color == Color.FromRgb(0xC9, 0xD8, 0xDA),
+                    "the closed picker should have a rounded soft-teal outline");
+                Assert(((SolidColorBrush)badge.Background).Color == Color.FromRgb(0xE2, 0xF1, 0xEE) &&
+                       ((SolidColorBrush)chevron.Stroke).Color == Color.FromRgb(0, 0x6C, 0x63),
+                    "the closed picker should show its teal chevron badge");
+                Assert(Math.Abs(((RotateTransform)chevron.RenderTransform).Angle) < .01,
+                    "the closed picker chevron should point down");
+
+                toggle.IsChecked = true;
+                Pump(140);
+                Assert(picker.IsDropDownOpen && popup.IsOpen,
+                    "clicking the picker surface should open its dropdown");
+                Assert(((SolidColorBrush)surface.Background).Color == Colors.White &&
+                       ((SolidColorBrush)surface.BorderBrush).Color == Color.FromRgb(0, 0x6C, 0x63) &&
+                       ((SolidColorBrush)badge.Background).Color == Color.FromRgb(0, 0x6C, 0x63) &&
+                       ((SolidColorBrush)chevron.Stroke).Color == Colors.White,
+                    "the open picker should use the focused white and teal treatment");
+                Assert(Math.Abs(((RotateTransform)chevron.RenderTransform).Angle - 180) < .01,
+                    "the open picker chevron should point up");
+
+                var first = (ComboBoxItem)picker.ItemContainerGenerator.ContainerFromIndex(0);
+                var second = (ComboBoxItem)picker.ItemContainerGenerator.ContainerFromIndex(1);
+                Assert(first != null && second != null && ReferenceEquals(first.Style, settings.FindResource("EngineOption")),
+                    "the dropdown should generate styled option rows");
+                var firstRow = (Border)first!.Template.FindName("Row", first);
+                var firstCheck = (System.Windows.Shapes.Path)first.Template.FindName("Check", first);
+                var secondRow = (Border)second!.Template.FindName("Row", second);
+                var secondCheck = (System.Windows.Shapes.Path)second.Template.FindName("Check", second);
+                Assert(first.IsSelected && firstRow.CornerRadius == new CornerRadius(8) &&
+                       ((SolidColorBrush)firstRow.Background).Color == Color.FromRgb(0xE2, 0xF2, 0xEE) &&
+                       firstCheck.Visibility == Visibility.Visible,
+                    "the current engine should be marked with a rounded mint row and check mark");
+                Assert(!second.IsSelected && secondCheck.Visibility != Visibility.Visible &&
+                       ((SolidColorBrush)secondRow.Background).Color == Colors.Transparent,
+                    "unselected engines should remain quiet until hovered or selected");
+
+                toggle.IsChecked = false;
+                Pump(100);
+                Assert(!picker.IsDropDownOpen && !popup.IsOpen,
+                    "clicking the picker again should close its dropdown");
+                Assert(Math.Abs(((RotateTransform)chevron.RenderTransform).Angle) < .01 &&
+                       ((SolidColorBrush)chevron.Stroke).Color == Color.FromRgb(0, 0x6C, 0x63),
+                    "closing the picker should restore its down chevron");
+
+                try
+                {
+                    picker.SelectedIndex = 3;
+                    Pump(40);
+                    Assert(picker.SelectedIndex == 3,
+                        $"choosing a styled option should stay selected, got index {picker.SelectedIndex}");
+                    var engine = (string?)serviceType.GetProperty("Engine", InstanceAny)!.GetValue(service);
+                    Assert(engine == "cpu",
+                        $"choosing a styled option should still apply the engine immediately, got {engine ?? "null"}");
+                    var savedEngine = Path.Combine(temporaryRoot, "inference-student.txt");
+                    Assert(File.Exists(savedEngine),
+                        "choosing a styled option should still persist the engine to the account directory");
+                    Assert(File.ReadAllText(savedEngine) == "cpu",
+                        $"the saved engine should be cpu, got {File.ReadAllText(savedEngine)}");
+                    var detailText = panel.Children.OfType<TextBlock>().ElementAt(2).Text;
+                    Assert(detailText == "仅使用处理器推理，为其他应用保留显存。",
+                        $"choosing a styled option should still explain the engine immediately, got {detailText}");
+                }
+                finally
+                {
+                    if (Directory.Exists(temporaryRoot)) Directory.Delete(temporaryRoot, true);
+                }
+            }
+            finally
+            {
+                settings.Close();
                 service.Dispose();
                 Pump(40);
             }

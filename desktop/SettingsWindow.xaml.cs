@@ -83,8 +83,9 @@ public partial class SettingsWindow : Window
         var picker = new ComboBox
         {
             ItemsSource = new[] { "自动（推荐）", "CUDA · NVIDIA 显卡", "Vulkan · 兼容显卡", "CPU · 处理器" },
-            SelectedIndex = Array.IndexOf(options, service.Engine), MinWidth = 260,
-            HorizontalAlignment = HorizontalAlignment.Left, Padding = new Thickness(10, 7, 10, 7)
+            SelectedIndex = Array.IndexOf(options, service.Engine),
+            Style = (Style)FindResource("EnginePicker"),
+            HorizontalAlignment = HorizontalAlignment.Left
         };
         AutomationProperties.SetAutomationId(picker, "InferenceEngine");
         AutomationProperties.SetName(picker, "离线问答引擎");
