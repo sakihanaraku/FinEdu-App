@@ -1743,7 +1743,7 @@ internal static class Program
                 var nav = (ListBox)settings.FindName("Nav");
                 var scroll = (ScrollViewer?)settings.FindName("PageScroll") ?? throw new Exception("settings have no shared page viewport");
                 var page = (ContentControl?)settings.FindName("Page") ?? throw new Exception("settings have no page host");
-                Assert(nav.Items.Count == 4, "settings should still list all four pages");
+                Assert(nav.Items.Count == 5, "settings should still list all five pages");
                 var keys = (UserControl)page.Content;
                 Assert(keys.Content is StackPanel, "key settings should not own a nested page scroll viewer");
                 Assert(scroll.ScrollableHeight > 0, "key settings should overflow the short window");
@@ -1760,6 +1760,11 @@ internal static class Program
                 Near(scroll.VerticalOffset, 0, .01, "inference page starts at the top");
 
                 nav.SelectedIndex = 3;
+                Pump(380);
+                Assert(page.Content is StackPanel, "general settings should use only the shared page viewport");
+                Near(scroll.VerticalOffset, 0, .01, "general page starts at the top");
+
+                nav.SelectedIndex = 4;
                 Pump(380);
                 Assert(scroll.ScrollableHeight > 0, "about page should be reachable inside the settings viewport");
                 Wheel(scroll, -120);

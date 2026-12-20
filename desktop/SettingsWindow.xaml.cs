@@ -17,6 +17,7 @@ public partial class SettingsWindow : Window
         new("密钥设置", "\uE72E", "keys"),
         new("智能输入建议", "\uE945", "suggestion"),
         new("推理设置", "\uE950", "inference"),
+        new("通用设置", "\uE713", "general"),
         new("关于 FinEdu", "\uE946", "about")
     ];
 
@@ -25,6 +26,7 @@ public partial class SettingsWindow : Window
     private readonly CancellationToken lifetime;
     private KeySettings? keyPage;
     private FrameworkElement? aboutPage;
+    private FrameworkElement? generalPage;
     private FrameworkElement? suggestionPage;
     private CheckBox? suggestionToggle;
     private TextBlock? suggestionSaved;
@@ -43,7 +45,7 @@ public partial class SettingsWindow : Window
         this.lifetime = lifetime;
         initial = status;
         Current = status;
-        Nav.ItemsSource = service.Offline ? Pages.Where(p => p.Key == "inference").ToArray() : Pages;
+        Nav.ItemsSource = service.Offline ? Pages.Where(p => p.Key is "inference" or "general").ToArray() : Pages;
         Nav.SelectedIndex = 0;
         initialized = true;
         Select((NavPage)Nav.SelectedItem);
@@ -62,6 +64,7 @@ public partial class SettingsWindow : Window
             "keys" => keyPage ??= CreateKeyPage(),
             "suggestion" => suggestionPage ??= CreateSuggestionPage(),
             "inference" => CreateInferencePage(),
+            "general" => generalPage ??= CreateGeneralPage(),
             _ => aboutPage ??= CreateAboutPage()
         };
         PageScroll.ScrollToTop();
@@ -216,6 +219,105 @@ public partial class SettingsWindow : Window
         var view = new KeySettings(service, Current, lifetime);
         view.StatusChanged += status => Current = status;
         return view;
+    }
+
+    private FrameworkElement CreateGeneralPage()
+    {
+        var ink = (Brush)FindResource("Ink");
+        var muted = (Brush)FindResource("Muted");
+        var teal = (Brush)FindResource("Teal");
+        var line = (Brush)FindResource("Line");
+        var errorBrush = new SolidColorBrush(Color.FromRgb(0xAB, 0x39, 0x1F));
+        var panel = new StackPanel { MaxWidth = 480, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top };
+        var title = new TextBlock { Text = "通用设置", FontSize = 19, FontWeight = FontWeights.Bold, Foreground = ink };
+        AutomationProperties.SetAutomationId(title, "GeneralPageTitle");
+        panel.Children.Add(title);
+        panel.Children.Add(new TextBlock
+        {
+            Text = "管理登录与启动选项。设置只保存在本机。",
+            Margin = new Thickness(0, 8, 0, 14), Foreground = muted, FontSize = 13, TextWrapping = TextWrapping.Wrap
+        });
+
+        var settings = LoginSettings.Load();
+        var hasSavedLogin = settings.HasSavedLogin;
+        if (hasSavedLogin)
+        {
+            using var savedPassword = settings.ReadPassword();
+            hasSavedLogin = savedPassword is { Length: > 0 };
+        }
+        var info = new TextBlock
+        {
+            Text = hasSavedLogin
+                ? $"已记住的账号：{settings.Username}。密码使用当前 Windows 账户加密保存在本机。"
+                : "尚未记住登录信息。请先在登录页勾选「记住登录信息」并登录。",
+            Margin = new Thickness(0, 0, 0, 14), Foreground = muted, FontSize = 13, TextWrapping = TextWrapping.Wrap
+        };
+        AutomationProperties.SetAutomationId(info, "RememberedLoginInfo");
+        panel.Children.Add(info);
+
+        var toggle = new CheckBox
+        {
+            IsChecked = hasSavedLogin && settings.AutoLogin,
+            IsEnabled = hasSavedLogin,
+            Style = (Style)FindResource("Switch"),
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        AutomationProperties.SetAutomationId(toggle, "GeneralAutoLogin");
+        AutomationProperties.SetName(toggle, "自动登录");
+        AutomationProperties.SetHelpText(toggle, "下次打开 FinEdu 时自动使用已记住的账号和密码登录。");
+        var status = new TextBlock
+        {
+            Text = hasSavedLogin ? (settings.AutoLogin ? "下次启动将自动登录。" : "下次启动不会自动登录。") : "",
+            MinHeight = 17, Margin = new Thickness(2, 8, 0, 0), FontSize = 12, Foreground = teal
+        };
+        AutomationProperties.SetAutomationId(status, "GeneralAutoLoginStatus");
+
+        var updating = false;
+        void Toggled(object? sender, RoutedEventArgs e)
+        {
+            if (updating) return;
+            var enabled = toggle.IsChecked == true;
+            try
+            {
+                settings.SetAutoLogin(enabled);
+                status.Foreground = teal;
+                status.Text = enabled ? "已开启自动登录。" : "已关闭自动登录。";
+                Motion.Appear(status, Motion.Feedback);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
+            {
+                updating = true;
+                toggle.IsChecked = !enabled;
+                updating = false;
+                status.Foreground = errorBrush;
+                status.Text = "保存失败，已保留原设置。";
+                Motion.Appear(status, Motion.Feedback);
+            }
+        }
+        toggle.Checked += Toggled;
+        toggle.Unchecked += Toggled;
+
+        var row = new Grid();
+        row.ColumnDefinitions.Add(new ColumnDefinition());
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var label = new StackPanel();
+        label.Children.Add(new TextBlock { Text = "自动登录", FontWeight = FontWeights.SemiBold, FontSize = 13, Foreground = ink });
+        label.Children.Add(new TextBlock
+        {
+            Text = "下次打开 FinEdu 时自动使用已记住的账号和密码登录。关闭后仍会保留已记住的登录信息。",
+            Margin = new Thickness(0, 5, 16, 0), FontSize = 12, Foreground = muted, TextWrapping = TextWrapping.Wrap
+        });
+        row.Children.Add(label);
+        row.Children.Add(toggle);
+        Grid.SetColumn(toggle, 1);
+        panel.Children.Add(new Border
+        {
+            Background = new SolidColorBrush(Color.FromRgb(0xF3, 0xF6, 0xF6)),
+            BorderBrush = line, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(10),
+            Padding = new Thickness(14, 12, 14, 12), Child = row
+        });
+        panel.Children.Add(status);
+        return panel;
     }
 
     private FrameworkElement CreateAboutPage()
