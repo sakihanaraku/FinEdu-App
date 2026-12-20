@@ -1281,8 +1281,11 @@ public partial class MainWindow : Window
             bool weekly = due.Weekly != default;
             var title = weekly ? StudyReminders.Week(due.Weekly) + " 学习周报" : $"{due.Daily:MM/dd} 复习提醒";
             var body = weekly ? StudyReminders.Weekly(data, due.Weekly) : StudyReminders.Review(data, due.Daily);
+            var tag = weekly
+                ? data.Reports.Any(r => r.Week == StudyReminders.Week(due.Weekly)) ? "已归档周报" : "本机统计摘要"
+                : "错题复习";
             var action = StudyReviewDialog.Ask(this, title, "内容来自本机学习档案。点击「去讨论」仅填入问题，不会自动发送。",
-                body, "去讨论", "标为已读");
+                body, "去讨论", "标为已读", tag, weekly ? "\uE8A5" : "\uE7C3");
             if (action == null || !ReferenceEquals(state, reminders) || !ActiveStudent) return;
             var updated = weekly ? state with { WeeklyRead = due.Weekly } : state with { DailyRead = due.Daily };
             updated.Save(accountRoot);

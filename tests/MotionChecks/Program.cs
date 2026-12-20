@@ -1827,6 +1827,124 @@ internal static class Program
             }
         });
 
+        Test("study reminder dialog renders the local summary and the archived report", () =>
+        {
+            void ShowOffscreen(Window dialog)
+            {
+                dialog.WindowStartupLocation = WindowStartupLocation.Manual;
+                dialog.Left = window.Left;
+                dialog.Top = window.Top;
+                dialog.ShowActivated = dialog.ShowInTaskbar = false;
+                dialog.Show();
+                Pump(400);
+                // The entrance animation sets the opacity to 1 on Loaded; dim the dialog only
+                // after it settled so the harness never flashes it on screen.
+                dialog.Opacity = .02;
+                Pump(20);
+            }
+
+            // The local weekly summary is plain text: fact rows and a closing hint.
+            var summary = new StudyReviewDialog(window, "2026-W51 学习周报",
+                "内容来自本机学习档案。点击「去讨论」仅填入问题，不会自动发送。",
+                "2026-W51 · 本机周报摘要（尚未归档）\n\n任务完成：0 / 0\n暂无任务评分\n本周错题：0 道\n\n可与教练复盘后，确认保存正式周报。",
+                "去讨论", "标为已读", "本机统计摘要", "\uE8A5");
+            try
+            {
+                ShowOffscreen(summary);
+                var plain = (ScrollViewer)summary.FindName("PlainScroll");
+                var markdown = (MarkdownView)summary.FindName("MarkdownBody");
+                Assert(plain.Visibility == Visibility.Visible, "the local summary should use the structured plain layout");
+                Assert(markdown.Visibility == Visibility.Collapsed, "the local summary must not open the markdown renderer");
+                var body = (StackPanel)summary.FindName("PlainBody");
+                Assert(body.Children.Count >= 3, $"the summary should split into heading, facts and a hint, got {body.Children.Count}");
+                Assert(((TextBlock)summary.FindName("TagText")).Text == "本机统计摘要",
+                    "the source tag should name where the report came from");
+                var accept = (Button)summary.FindName("AcceptButton");
+                var decline = (Button)summary.FindName("DeclineButton");
+                Assert((string)accept.GetValue(AutomationProperties.AutomationIdProperty) == "StudyReminderAccept",
+                    "the discuss button needs its own automation id");
+                Assert((string)decline.GetValue(AutomationProperties.AutomationIdProperty) == "StudyReminderDecline",
+                    "the read button needs its own automation id");
+                Assert((string)accept.Content == "去讨论" && (string)decline.Content == "标为已读",
+                    "the reminder actions should keep their labels");
+            }
+            finally
+            {
+                summary.Close();
+                Pump(40);
+            }
+
+            // A mistake line starts with a number sign, but it is not Markdown: it stays in the
+            // plain layout as one entry block per mistake.
+            var mistakes = new StudyReviewDialog(window, "12/20 复习提醒",
+                "内容来自本机学习档案。点击「去讨论」仅填入问题，不会自动发送。",
+                "共 2 道到期错题。先回忆解法，再核对答案。\n\n" +
+                "#12 · 二次函数 · 2026-12-20\n求 f(x)=x²-4x+3 的顶点坐标。\n\n" +
+                "#13 · 数列 · 2026-12-21\n等差数列前 n 项和的通项公式。",
+                "去讨论", "标为已读", "错题复习", "\uE7C3");
+            try
+            {
+                ShowOffscreen(mistakes);
+                Assert(((ScrollViewer)mistakes.FindName("PlainScroll")).Visibility == Visibility.Visible,
+                    "a mistake entry should stay in the plain layout");
+                Assert(((MarkdownView)mistakes.FindName("MarkdownBody")).Visibility == Visibility.Collapsed,
+                    "a numbered mistake is not a markdown document");
+                Assert(((StackPanel)mistakes.FindName("PlainBody")).Children.Count == 3,
+                    "the review should render a lead line and one entry block per mistake");
+            }
+            finally
+            {
+                mistakes.Close();
+                Pump(40);
+            }
+
+            // An archived weekly report is Markdown and uses the shared renderer.
+            var archived = new StudyReviewDialog(window, "2026-W51 学习周报",
+                "内容来自本机学习档案。点击「去讨论」仅填入问题，不会自动发送。",
+                "# 2026-W51 学习周报\n\n## 本周概览\n\n- 任务完成：3 / 4\n- 本周错题：2 道\n",
+                "去讨论", "标为已读", "已归档周报", "\uE8A5");
+            try
+            {
+                ShowOffscreen(archived);
+                var markdown = (MarkdownView)archived.FindName("MarkdownBody");
+                Assert(markdown.Visibility == Visibility.Visible, "an archived report should use the markdown renderer");
+                Assert(((ScrollViewer)archived.FindName("PlainScroll")).Visibility == Visibility.Collapsed,
+                    "the markdown report must not also render the plain layout");
+                Assert(markdown.Text.Contains("## 本周概览"), "the archived markdown should reach the renderer");
+            }
+            finally
+            {
+                archived.Close();
+                Pump(40);
+            }
+        });
+
+        Test("study reminder dialog dismisses on escape without answering", () =>
+        {
+            var dialog = new StudyReviewDialog(window, "2026-W51 学习周报", "内容来自本机学习档案。",
+                "任务完成：0 / 0", "去讨论", "标为已读", "本机统计摘要", "\uE8A5");
+            try
+            {
+                dialog.WindowStartupLocation = WindowStartupLocation.Manual;
+                dialog.Left = window.Left;
+                dialog.Top = window.Top;
+                dialog.ShowActivated = dialog.ShowInTaskbar = false;
+                dialog.Show();
+                Pump(200);
+                var choice = typeof(StudyReviewDialog).GetField("choice", InstanceAny)!;
+                Assert(choice.GetValue(dialog) == null, "a fresh reminder has no answer yet");
+                dialog.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(dialog), 0, Key.Escape)
+                    { RoutedEvent = UIElement.PreviewKeyDownEvent });
+                Pump(60);
+                Assert(choice.GetValue(dialog) == null, "escape should dismiss the reminder without an answer");
+            }
+            finally
+            {
+                if (dialog.IsVisible) dialog.Close();
+                Pump(40);
+            }
+        });
+
         Test("inference engine picker has a consistent closed and open style", () =>
         {
             var assembly = typeof(MainWindow).Assembly;
