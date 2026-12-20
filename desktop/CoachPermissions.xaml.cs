@@ -11,7 +11,11 @@ public partial class CoachPermissions : UserControl
     internal event Action<CoachAccess>? Changed;
     internal event Action? Dismissed;
 
-    public CoachPermissions() => InitializeComponent();
+    public CoachPermissions()
+    {
+        InitializeComponent();
+        Motion.OnShow(Details);
+    }
 
     internal void Open(CoachAccess access)
     {

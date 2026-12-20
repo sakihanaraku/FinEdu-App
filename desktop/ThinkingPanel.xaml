@@ -39,7 +39,8 @@
                            VerticalAlignment="Center" Margin="5,2,0,0" Foreground="{StaticResource Muted}"/>
             </StackPanel>
         </Button>
-        <Border x:Name="Body" Visibility="Collapsed" CornerRadius="10" Padding="13,11" Margin="0,7,0,0"
+        <Grid x:Name="RevealHost" ClipToBounds="True" Visibility="Collapsed">
+        <Border x:Name="Body" VerticalAlignment="Top" CornerRadius="10" Padding="13,11" Margin="0,7,0,0"
                 Background="#F4F8F8" BorderBrush="{StaticResource Line}" BorderThickness="1">
             <ScrollViewer x:Name="Scroller" MaxHeight="220" Focusable="False"
                           AutomationProperties.AutomationId="ThinkingBody"
@@ -48,5 +49,6 @@
                 <TextBlock x:Name="BodyText" TextWrapping="Wrap" FontSize="13" LineHeight="21" Foreground="#4A6169"/>
             </ScrollViewer>
         </Border>
+        </Grid>
     </StackPanel>
 </UserControl>

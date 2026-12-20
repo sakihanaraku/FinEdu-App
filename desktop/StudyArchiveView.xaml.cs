@@ -51,6 +51,12 @@ public partial class StudyArchiveView : UserControl
     public StudyArchiveView()
     {
         InitializeComponent();
+        SkillBody.Progressive = ProfileBody.Progressive = PlanBody.Progressive = ReportBody.Progressive = true;
+        Motion.OnShow(LoadingPanel, ErrorPanel);
+        Motion.ObserveText(ArchiveStatus, _ =>
+        {
+            if (ArchiveStatus.Text.Length > 0 && IsLoaded) Motion.Enter(ArchiveStatus, 3, Motion.Reveal);
+        });
         tabButtons["skill"] = TabSkill;
         tabButtons["profile"] = TabProfile;
         tabButtons["plan"] = TabPlan;
@@ -77,6 +83,7 @@ public partial class StudyArchiveView : UserControl
         exporting = false;
         HideReportPreview();
         ErrorPanel.Visibility = Visibility.Collapsed;
+        SkillPage.Visibility = Visibility.Collapsed;
         ContentScroll.Visibility = Visibility.Collapsed;
         LoadingPanel.Visibility = Visibility.Visible;
         ArchiveStatus.Text = "";
@@ -108,6 +115,7 @@ public partial class StudyArchiveView : UserControl
         HideReportPreview();
         LoadingPanel.Visibility = Visibility.Collapsed;
         ErrorPanel.Visibility = Visibility.Collapsed;
+        SkillPage.Visibility = Visibility.Collapsed;
         ContentScroll.Visibility = Visibility.Collapsed;
         ArchiveErrorDetail.Text = "";
         ArchiveStatus.Text = "";
@@ -158,13 +166,14 @@ public partial class StudyArchiveView : UserControl
         foreach (var button in tabButtons.Values) button.IsEnabled = false;
         LoadingPanel.Visibility = Visibility.Visible;
         ErrorPanel.Visibility = Visibility.Collapsed;
+        SkillPage.Visibility = Visibility.Collapsed;
         ContentScroll.Visibility = Visibility.Collapsed;
         try
         {
             var data = await backend.StudyArchive(token);
             if (version != loadVersion || token.IsCancellationRequested || !Current) return;
             snapshot = data ?? throw new ServiceError("学习档案返回为空。");
-            RenderAll();
+            renderedTabs.Clear();
             ShowTab(initial ? DefaultTab(snapshot) : activeTab);
             LoadingPanel.Visibility = Visibility.Collapsed;
             ErrorPanel.Visibility = Visibility.Collapsed;
@@ -198,6 +207,7 @@ public partial class StudyArchiveView : UserControl
     {
         HideReportPreview();
         LoadingPanel.Visibility = Visibility.Collapsed;
+        SkillPage.Visibility = Visibility.Collapsed;
         ContentScroll.Visibility = Visibility.Collapsed;
         ErrorPanel.Visibility = Visibility.Visible;
         ArchiveErrorDetail.Text = detail ?? "";
@@ -312,14 +322,27 @@ public partial class StudyArchiveView : UserControl
     private void ShowTab(string key)
     {
         if (!tabButtons.ContainsKey(key)) key = "profile";
+        var previous = activeTab;
         HideReportPreview();
         activeTab = key;
+        if (snapshot != null && renderedTabs.Add(key)) RenderTab(key, snapshot);
         SkillPage.Visibility = key == "skill" ? Visibility.Visible : Visibility.Collapsed;
+        if (key == "skill") SkillBody.ScrollToHome();
         ProfilePage.Visibility = key == "profile" ? Visibility.Visible : Visibility.Collapsed;
         PlanPage.Visibility = key == "plan" ? Visibility.Visible : Visibility.Collapsed;
         ProgressPage.Visibility = key == "progress" ? Visibility.Visible : Visibility.Collapsed;
         MistakesPage.Visibility = key == "mistakes" ? Visibility.Visible : Visibility.Collapsed;
         ReportsPage.Visibility = key == "reports" ? Visibility.Visible : Visibility.Collapsed;
+        FrameworkElement? page = key switch
+        {
+            "skill" => SkillPage,
+            "profile" => ProfilePage,
+            "plan" => PlanPage,
+            "progress" => ProgressPage,
+            "mistakes" => MistakesPage,
+            "reports" => ReportsPage,
+            _ => null
+        };
         foreach (var pair in tabButtons)
         {
             var active = pair.Key == key;
@@ -329,30 +352,33 @@ public partial class StudyArchiveView : UserControl
         }
         ContentScroll.ScrollToVerticalOffset(0);
         ContentScroll.ScrollToHorizontalOffset(0);
+        if (IsLoaded && previous != key && page != null) Motion.Enter(page, 8, Motion.Page);
     }
 
     // ---------------------------------------------------------------- render
 
-    private void RenderAll()
+    // Build only visited tabs, once per snapshot. Refresh invalidates every tab.
+    private readonly HashSet<string> renderedTabs = [];
+
+    private void RenderTab(string key, StudyArchiveSnapshot data)
     {
-        var data = snapshot!;
+        switch (key)
+        {
+            case "skill": SkillBody.Text = data.Skill?.Markdown ?? ""; break;
+            case "profile": RenderText(ProfileBody, ProfileEmpty, data.Profile); break;
+            case "plan": RenderText(PlanBody, PlanEmpty, data.Plan); break;
+            case "progress": RenderProgress(data.Progress); break;
+            case "mistakes": RenderMistakes(data.Mistakes); break;
+            case "reports": RenderReports(data.Reports); break;
+        }
 
-        var skill = data.Skill?.Markdown ?? "";
-        SkillBody.Text = skill;
-
-        var profile = data.Profile ?? "";
-        ProfileBody.Text = profile;
-        ProfileBody.Visibility = string.IsNullOrWhiteSpace(profile) ? Visibility.Collapsed : Visibility.Visible;
-        ProfileEmpty.Visibility = string.IsNullOrWhiteSpace(profile) ? Visibility.Visible : Visibility.Collapsed;
-
-        var plan = data.Plan ?? "";
-        PlanBody.Text = plan;
-        PlanBody.Visibility = string.IsNullOrWhiteSpace(plan) ? Visibility.Collapsed : Visibility.Visible;
-        PlanEmpty.Visibility = string.IsNullOrWhiteSpace(plan) ? Visibility.Visible : Visibility.Collapsed;
-
-        RenderProgress(data.Progress);
-        RenderMistakes(data.Mistakes);
-        RenderReports(data.Reports);
+        static void RenderText(MarkdownView body, TextBlock empty, string? text)
+        {
+            var missing = string.IsNullOrWhiteSpace(text);
+            body.Text = text ?? "";
+            body.Visibility = missing ? Visibility.Collapsed : Visibility.Visible;
+            empty.Visibility = missing ? Visibility.Visible : Visibility.Collapsed;
+        }
     }
 
     private void RenderProgress(StudyProgress? progress)

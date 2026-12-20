@@ -33,7 +33,51 @@ internal sealed class DeliveryPackage
 /// </summary>
 internal static class DeliveryBuilder
 {
-    public static DeliveryPackage Build(string prompt, string answer, string jobId, string accountRoot)
+    // WPF pagination needs an STA. A single dispatcher serializes exports and reuses
+    // font/renderer resources without ever blocking the window's dispatcher.
+    private static readonly Lazy<Task<System.Windows.Threading.Dispatcher>> Worker = new(() => StartWorker("FinEdu document export"));
+
+    internal static Task<System.Windows.Threading.Dispatcher> StartWorker(string name)
+    {
+        var ready = new TaskCompletionSource<System.Windows.Threading.Dispatcher>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        var thread = new Thread(() =>
+        {
+            var dispatcher = System.Windows.Threading.Dispatcher.CurrentDispatcher;
+            ready.SetResult(dispatcher);
+            System.Windows.Threading.Dispatcher.Run();
+        }) { IsBackground = true, Name = name };
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        return ready.Task;
+    }
+
+    internal static async Task WarmUpAsync()
+    {
+        try
+        {
+            var dispatcher = await Worker.Value.ConfigureAwait(false);
+            await dispatcher.InvokeAsync(() =>
+            {
+                var sample = MarkdownRenderer.Parse("## 示例\n\n公式 $\\frac{x^2}{\\sqrt{x+1}}$\n\n- **提示**");
+                var doc = MarkdownRenderer.BuildDocument(sample, MarkdownTheme.Light, 15, false);
+                var paginator = ((System.Windows.Documents.IDocumentPaginatorSource)doc).DocumentPaginator;
+                paginator.PageSize = new System.Windows.Size(640, 800);
+                using var page = paginator.GetPage(0);
+            }).Task.ConfigureAwait(false);
+        }
+        catch (Exception ex) { Debug.WriteLine($"Document warm-up skipped: {ex.Message}"); }
+    }
+
+    public static async Task<DeliveryPackage> BuildAsync(string prompt, string answer, string jobId,
+        string accountRoot, CancellationToken cancellation)
+    {
+        var dispatcher = await Worker.Value.ConfigureAwait(false);
+        return await dispatcher.InvokeAsync(() => Build(prompt, answer, jobId, accountRoot),
+            System.Windows.Threading.DispatcherPriority.Normal, cancellation).Task.ConfigureAwait(false);
+    }
+
+    private static DeliveryPackage Build(string prompt, string answer, string jobId, string accountRoot)
     {
         var title = Title(prompt);
         var baseName = BaseName(title);

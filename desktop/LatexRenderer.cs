@@ -408,13 +408,15 @@ internal static class LatexNormalizer
         s = RowSpacingRegex.Replace(s, @"\\");
         s = DropArgCommandRegex.Replace(s, "");
         s = DropNoArgCommandRegex.Replace(s, " ");
-        s = RewriteEnvironments(s);
+        if (s.Contains(@"\begin{")) s = RewriteEnvironments(s);
         foreach (var (pattern, replacement) in SimpleCommandMaps)
             s = pattern.Replace(s, replacement);
         s = RewriteFontCommands(s);
         s = RewriteBareUnicodeAndCjk(s);
         return s.Trim();
     }
+
+    private static readonly Regex BeginEnvironment = new(@"\\begin\{([A-Za-z*]+)\}");
 
     private static string RewriteEnvironments(string input)
     {
@@ -434,8 +436,7 @@ internal static class LatexNormalizer
 
     private static (int Start, int End, string Env, string Body)? FindInnermostEnvironment(string s)
     {
-        var beginRegex = new Regex(@"\\begin\{([A-Za-z*]+)\}");
-        var matches = beginRegex.Matches(s);
+        var matches = BeginEnvironment.Matches(s);
         for (var idx = matches.Count - 1; idx >= 0; idx--)
         {
             var m = matches[idx];
@@ -639,9 +640,39 @@ internal static class LatexRenderer
     private const int MaxCacheEntries = 256;
     private const string TextFontName = "Microsoft YaHei UI";
 
-    private readonly record struct CacheKey(string Source, bool Display, int FontTenths, uint Argb);
+    internal readonly record struct CacheKey(string Source, bool Display, int FontTenths, uint Argb);
     private static readonly Dictionary<CacheKey, RenderedFormula?> Cache = [];
     private static readonly Queue<CacheKey> CacheOrder = new();
+
+    // Keep each batch alive even when another document evicts entries from the shared cache.
+    [ThreadStatic] private static Batch? activeBatch;
+    [ThreadStatic] internal static int DrawCount;
+
+    internal sealed class Batch
+    {
+        private readonly Dictionary<CacheKey, RenderedFormula?> images = new();
+
+        internal void Prepare(string source, bool display, double size, Brush brush)
+        {
+            var key = Key(source, display, size, brush);
+            if (images.ContainsKey(key)) return;
+            TryRender(source, display, size, brush, out var image);
+            images[key] = image;
+        }
+
+        internal void Apply(Action append)
+        {
+            var previous = activeBatch;
+            activeBatch = this;
+            try { append(); }
+            finally { activeBatch = previous; }
+        }
+
+        internal bool Find(CacheKey key, out RenderedFormula? image) => images.TryGetValue(key, out image);
+    }
+
+    private static CacheKey Key(string source, bool display, double size, Brush brush) =>
+        new(source, display, (int)Math.Round(size * 10), BrushArgb(brush));
 
     public static bool TryRender(
         string rawLatex,
@@ -653,15 +684,23 @@ internal static class LatexRenderer
         rendered = null;
         if (string.IsNullOrWhiteSpace(rawLatex) || rawLatex.Length > MaxFormulaChars) return false;
 
-        var key = new CacheKey(rawLatex, displayMode, (int)Math.Round(fontSize * 10), BrushArgb(foreground));
-        if (Cache.TryGetValue(key, out var cached))
+        var key = Key(rawLatex, displayMode, fontSize, foreground);
+        if (activeBatch != null && activeBatch.Find(key, out rendered)) return rendered != null;
+        // Only frozen images cross dispatchers. Never hold the cache lock while drawing.
+        lock (Cache)
         {
-            rendered = cached;
-            return cached != null;
+            if (Cache.TryGetValue(key, out var cached))
+            {
+                rendered = cached;
+                return cached != null;
+            }
         }
-
+        DrawCount++;
         rendered = RenderCore(rawLatex, displayMode, fontSize, foreground);
-        Store(key, rendered);
+        lock (Cache)
+        {
+            if (!Cache.ContainsKey(key)) Store(key, rendered);
+        }
         return rendered != null;
     }
 

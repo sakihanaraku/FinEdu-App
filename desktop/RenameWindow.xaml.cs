@@ -9,6 +9,7 @@ public partial class RenameWindow : Window
     internal RenameWindow(string current)
     {
         InitializeComponent();
+        Motion.RevealWindow(this);
         NameBox.Text = current;
         Loaded += (_, _) => { NameBox.Focus(); NameBox.SelectAll(); };
     }
@@ -19,6 +20,7 @@ public partial class RenameWindow : Window
         if (title.Length == 0)
         {
             Error.Text = "名称不能为空。";
+            Motion.Enter(Error, 3, Motion.Reveal);
             return;
         }
         NewTitle = title;

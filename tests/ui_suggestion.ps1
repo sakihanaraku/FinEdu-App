@@ -1,20 +1,22 @@
-# Smart input suggestion (ghost text) UI smoke. Run after a Release build, with FinEdu closed.
+﻿# Smart input suggestion (ghost text) UI smoke. Run after a Release build, with FinEdu closed.
 # Starts the real Release client against tests/suggestion_mock.py in an isolated sandbox:
 # no network, no real key, isolated LOCALAPPDATA, screenshots written to -EvidenceDir.
 using namespace System.Windows.Automation
-param([string]$EvidenceDir)
+param([string]$EvidenceDir, [switch]$SubmissionCheck,
+      [ValidateSet('Release','Verified')][string]$Configuration = 'Release')
 
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms, System.Drawing
 
 $repo = Split-Path $PSScriptRoot
-$exe = Join-Path $repo 'desktop\bin\Release\net8.0-windows\FinEduApp.exe'
+$exe = Join-Path $repo "desktop\bin\$Configuration\net8.0-windows\FinEduApp.exe"
 if (!(Test-Path $exe)) { throw 'Release build missing: run dotnet build desktop\FinEduApp.csproj -c Release first.' }
 # Never disturb a FinEdu the user started from this checkout.
 $repoBin = (Join-Path $repo 'desktop\bin').TrimEnd('\') + '\'
 $running = @(Get-Process FinEduApp -ErrorAction SilentlyContinue | Where-Object {
     $_.Path -and $_.Path.StartsWith($repoBin, [System.StringComparison]::OrdinalIgnoreCase) })
-if ($running.Count -gt 0) { throw 'Close the FinEdu instance started from this checkout before testing.' }
+# SubmissionCheck uses only process-scoped UIA, no global keyboard or mouse events.
+if (!$SubmissionCheck -and $running.Count -gt 0) { throw 'Close the FinEdu instance started from this checkout before testing.' }
 
 $base = Join-Path (Split-Path $repo) ('.finedu-suggest-tmp\ui-' + [guid]::NewGuid().ToString('N'))
 $data = New-Item -ItemType Directory -Force -Path (Join-Path $base 'data')
@@ -62,6 +64,7 @@ function Get-AppWindows {
     $filter = [AndCondition]::new(
         [PropertyCondition]::new([AutomationElement]::ProcessIdProperty, $app.Id),
         [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::Window))
+    if ($SubmissionCheck) { return @([AutomationElement]::RootElement.FindAll([TreeScope]::Children, $filter)) }
     return @([AutomationElement]::RootElement.FindAll([TreeScope]::Descendants, $filter))
 }
 
@@ -242,10 +245,89 @@ function Wait-Idle {
     $null = Wait-For { !(Is-Shown ChatStop) -and !(Is-Shown Stop) } 'job finished' 40
 }
 
+function Test-Submission([string]$modeName, [bool]$chat, [string]$question, [switch]$Cancel) {
+    $root = Get-Root
+    $buttons = @($root.FindAll([TreeScope]::Descendants, [PropertyCondition]::new(
+        [AutomationElement]::ControlTypeProperty, [ControlType]::RadioButton)) | Where-Object { $_.Current.BoundingRectangle.Width -gt 0 })
+    $mode = $buttons | Where-Object { $_.Current.Name -eq $modeName } | Select-Object -First 1
+    if (!$mode) { throw "Missing mode: $modeName, visible: $(($buttons | ForEach-Object {$_.Current.Name}) -join ',')" }
+    $mode.GetCurrentPattern([SelectionItemPattern]::Pattern).Select()
+    Start-Sleep -Milliseconds 380
+    $run = Find-Control Run
+    $rect = $run.Current.BoundingRectangle
+    $slot = (Find-Control SendStopSlot)
+    $width = $rect.Width
+    if ($slot) { $width = [Math]::Min($width, $slot.Current.BoundingRectangle.Width) }
+    Write-Output "$modeName button width=$width name=$($run.Current.Name)"
+    if ($chat) {
+        if ($width -lt 30 -or $width -gt 55) { throw 'Incorrect chat action size' }
+    } elseif ($width -lt 95 -or $run.Current.Name -notlike '*提交任务*') {
+        throw "Task button is clipped in $modeName"
+    }
+    $before = (Find-Control History).FindAll([TreeScope]::Children, [PropertyCondition]::new(
+        [AutomationElement]::ControlTypeProperty, [ControlType]::ListItem)).Count
+    Submit-Turn $question
+    $null = Wait-For { (Is-Shown StudyAccept) -or (Is-Shown ResultStatus) } "$modeName submitted" 12
+    if (Is-Shown StudyAccept) { Click StudyAccept }
+    if ($Cancel) {
+        $null = Wait-For { Is-Shown ChatStop } 'cancel action' 10
+        Click ChatStop
+    }
+    $expected = if ($Cancel) { '已取消' } else { '已完成' }
+    $null = Wait-For { (Find-Control ResultStatus).Current.Name -eq $expected } "$modeName $expected" 18
+    $after = (Find-Control History).FindAll([TreeScope]::Children, [PropertyCondition]::new(
+        [AutomationElement]::ControlTypeProperty, [ControlType]::ListItem)).Count
+    if ($after -lt 1 -or !$app.Responding) { throw "No history or unresponsive after $modeName" }
+    if (!$Cancel -and !(Find-Control Copy).Current.IsEnabled) { throw "Missing result for $modeName" }
+    if ($modeName -eq '练习生成') {
+        $null = Wait-For { (Is-Shown DeliveryOpen_markdown) -and (Is-Shown DeliveryOpen_docx) -and
+            (Is-Shown DeliveryOpen_png_1) } 'background delivery of all three formats' 15
+    }
+    Write-Output "PASS $modeName $expected history=$before->$after"
+}
+
 try {
     $app = Start-TestApp
     $root = Wait-For { $w = Get-Root; if ($w -and $w.Current.Name) { $w } } 'login window'
     $null = Wait-For { (Find-Control LoginButton).Current.IsEnabled } 'local backend'
+    if ($SubmissionCheck) {
+        Sign-In student student
+        $root = Wait-For { $w = Get-Root; if ($w -and $w.FindFirst([TreeScope]::Descendants,[PropertyCondition]::new([AutomationElement]::AutomationIdProperty,'Prompt'))) { $w } } 'student main window'
+        $null = Wait-For { (Find-Control Account).Current.Name -like '*student*' } 'student session'
+        Click StudyArchiveButton
+        $null = Wait-For { (Find-Control ArchiveTab_skill).Current.IsEnabled } 'archive ready'
+        Click ArchiveTab_skill
+        $null = Wait-For { (Find-Control SkillBody).Current.Name -like '*批改 Rubric*' } 'methodology body'
+        Click SidebarToggle
+        Start-Sleep -Milliseconds 420
+        Click SidebarToggle
+        Start-Sleep -Milliseconds 420
+        Click ArchiveTab_profile
+        Click ArchiveTab_skill
+        $null = Wait-For { Is-Shown SkillBody } 'reopen methodology'
+        Click StudyArchiveClose
+        $null = Wait-For { Is-Shown Prompt } 'return from archive'
+        Write-Output 'PASS archive, methodology, sidebar, reopen'
+        Test-Submission '练习生成' $false 'Generate a quiz on fractions'
+        Test-Submission '作业点评' $false 'Review this answer 2+2=4'
+        Test-Submission '学习教练' $true 'Explain fractions'
+        Test-Submission '学习教练' $true 'Give another example'
+        Test-Submission '学习教练' $true 'SLOWTASK test cancellation' -Cancel
+        Test-Submission '练习生成' $false 'Generate a second quiz'
+        Click Account
+        $null = Wait-For { Find-Control Password } 'switch account'
+        Sign-In teacher teacher
+        $root = Wait-For { $w = Get-Root; if ($w -and $w.Current.Name -and !(Find-Control Password)) { $w } } 'teacher main window'
+        $null = Wait-For { (Find-Control Account).Current.Name -like '*teacher*' } 'teacher session'
+        Test-Submission '备课讨论' $true 'Discuss lesson ideas'
+        Test-Submission '备课设计' $false 'Design a lesson'
+        Test-Submission '练习生成' $false 'Generate a teacher quiz'
+        Test-Submission '作业点评' $false 'Review the answer 2+2=4'
+        $null = $app.CloseMainWindow()
+        if (!$app.WaitForExit(10000)) { throw 'Test instance did not exit cleanly' }
+        'Submission UI smoke passed.'
+        return
+    }
     Sign-In teacher teacher
     $root = Wait-For { $w = Get-Root; if ($w -and $w.Current.Name -and !(Find-Control Password)) { $w } } 'main window'
     $null = Wait-For { (Find-Control Account).Current.Name -like '*teacher*' } 'teacher session'

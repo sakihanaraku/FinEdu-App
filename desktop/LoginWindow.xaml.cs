@@ -5,6 +5,9 @@ using System.Runtime.InteropServices;
 using System.Security;
 using System.Text.RegularExpressions;
 using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Media.Animation;
 
 namespace FinEduApp;
 
@@ -20,9 +23,38 @@ public partial class LoginWindow : Window
     private static readonly Regex UsernamePattern = new("^[\\p{L}\\p{N}_-]{1,32}$", RegexOptions.CultureInvariant);
     internal bool LogoutRequested { get; private set; }
 
+    // ---- Motion: only opacity and translate transforms move, so no frame triggers layout. -----
+    private const double NudgeDistance = 3, CopyDip = .74;
+    private readonly TranslateTransform formOffset = new();
+    private readonly TranslateTransform errorOffset = new();
+    private bool entrancePlayed;
+    private int nudgeVersion, copyVersion;
+
     internal LoginWindow(Backend service, CancellationToken lifetime, MainWindow? owner = null, string? current = null)
     {
         InitializeComponent();
+        Error.RenderTransform = errorOffset;
+        FormPanel.RenderTransform = formOffset;
+        Motion.OnShow(EmailPanel, ConfirmPasswordPanel, KeyPanel);
+        Motion.AnimationSettingChanged += OnMotionSettingChanged;
+        // The existing busy copy on the primary button is the only status indicator here. Settle
+        // it when it changes; the button's own disabled surface is eased by the shared Motion hook.
+        var loginCopy = DependencyPropertyDescriptor.FromProperty(ContentControl.ContentProperty, typeof(ContentControl));
+        void OnLoginCopyChanged(object? sender, EventArgs e) => SettleLoginCopy();
+        loginCopy.AddValueChanged(LoginButton, OnLoginCopyChanged);
+        Closed += (_, _) =>
+        {
+            Motion.AnimationSettingChanged -= OnMotionSettingChanged;
+            loginCopy.RemoveValueChanged(LoginButton, OnLoginCopyChanged);
+            StopMotion();
+        };
+        Loaded += (_, _) =>
+        {
+            // Once per window instance: re-activating the dialog never replays the entrance.
+            if (entrancePlayed) return;
+            entrancePlayed = true;
+            PlayEntrance();
+        };
         this.service = service;
         this.lifetime = lifetime;
         AccountBox.Text = current ?? "";
@@ -61,9 +93,200 @@ public partial class LoginWindow : Window
         };
     }
 
-    private async Task StartServiceAsync()
+    /// <summary>
+    /// Stagger three logical layers: brand, then form fields, then footer actions. The last layer
+    /// ends at 112 + 205 = 317 ms. Only opacity and small vertical offsets move, never layout.
+    /// Motion.Enter starts from the on-screen value, so a repeat call resumes without jumping.
+    /// </summary>
+    private void PlayEntrance()
+    {
+        // Brand layer.
+        Motion.Enter(Brand, 9, Motion.Page);
+        Motion.Enter(Description, 7, Motion.Page, 28);
+        // Form layer: heading, hint, then each sign-in field in turn.
+        Motion.Enter(Headline, 8, 220, 52);
+        Motion.Enter(Hint, 6, 220, 64);
+        Motion.Enter(AccountLabel, 5, 210, 76);
+        Motion.Enter(AccountField, 6, 210, 88);
+        Motion.Enter(PasswordLabel, 5, 205, 100);
+        Motion.Enter(PasswordField, 6, 205, 112);
+        // Footer layer: actions rise, registration link fades in last (ends at 317 ms).
+        Motion.Enter(Actions, 7, 215, 100);
+        Motion.Enter(ToggleRegistration, 0, 205, 112);
+    }
+
+    private void OnMotionSettingChanged(object? sender, EventArgs e)
+    {
+        if (!Motion.Enabled) StopMotion();
+    }
+
+    /// <summary>Detach every local clock and put the dialog back in its resting visual state.</summary>
+    private void StopMotion()
+    {
+        foreach (var element in new FrameworkElement[]
+                 {
+                     Brand, Description, Headline, Hint, AccountLabel, AccountField, PasswordLabel, PasswordField,
+                     Actions, ToggleRegistration, EmailPanel, ConfirmPasswordPanel, KeyPanel, Error,
+                     RegistrationSuccess, LoginButton
+                 })
+            Settle(element);
+        StopNudge();
+        copyVersion++;
+        LoginButton.BeginAnimation(UIElement.OpacityProperty, null);
+        LoginButton.Opacity = 1;
+    }
+
+    private static void Settle(FrameworkElement element)
+    {
+        element.BeginAnimation(UIElement.OpacityProperty, null);
+        element.Opacity = 1;
+        if (element.RenderTransform is TranslateTransform { IsFrozen: false } offset)
+        {
+            offset.BeginAnimation(TranslateTransform.YProperty, null);
+            offset.Y = 0;
+        }
+    }
+
+    /// <summary>
+    /// Show a failure. Every caller is a submit or a service/operation failure, never a field's
+    /// text change, so typing cannot replay the feedback. A fresh message is revealed from empty
+    /// and the form receives a short damped nudge; when motion is off both simply snap in.
+    /// </summary>
+    private void SetError(string message)
+    {
+        if (message.Length == 0) { ClearError(); return; }
+        var fresh = Error.Text.Length == 0;
+        Error.Text = message;
+        if (!Motion.Enabled || !IsLoaded)
+        {
+            StopErrorReveal();
+            StopNudge();
+            return;
+        }
+        if (fresh) Motion.Enter(Error, 4, Motion.Reveal);
+        NudgeForm();
+    }
+
+    /// <summary>
+    /// Clear the message and stop its reveal. A running nudge is left to finish its 260 ms tail so
+    /// a quick re-submit continues the motion from wherever the form is, and no new shake starts.
+    /// </summary>
+    private void ClearError()
     {
         Error.Text = "";
+        StopErrorReveal();
+    }
+
+    private void ClearRegistrationSuccess()
+    {
+        RegistrationSuccess.BeginAnimation(UIElement.OpacityProperty, null);
+        RegistrationSuccess.Opacity = 1;
+        if (RegistrationSuccess.RenderTransform is TranslateTransform { IsFrozen: false } offset)
+        {
+            offset.BeginAnimation(TranslateTransform.YProperty, null);
+            offset.Y = 0;
+        }
+        RegistrationSuccess.Text = "";
+    }
+
+    private void ShowRegistrationSuccess(string message)
+    {
+        RegistrationSuccess.Text = message;
+        if (Motion.Enabled && IsLoaded) Motion.Enter(RegistrationSuccess, 3, Motion.Reveal);
+    }
+
+    private void StopErrorReveal()
+    {
+        Error.BeginAnimation(UIElement.OpacityProperty, null);
+        Error.Opacity = 1;
+        errorOffset.BeginAnimation(TranslateTransform.YProperty, null);
+        errorOffset.Y = 0;
+    }
+
+    private void StopNudge()
+    {
+        nudgeVersion++;
+        formOffset.BeginAnimation(TranslateTransform.XProperty, null);
+        formOffset.X = 0;
+    }
+
+    /// <summary>A damped horizontal nudge (3 DIP, 260 ms) of the form only; the brand stays still.</summary>
+    private void NudgeForm()
+    {
+        if (!Motion.Enabled || !IsLoaded) return;
+        var version = ++nudgeVersion;
+        // Re-entrant: the first frame is wherever the form is now, so a failure arriving mid-nudge
+        // continues from the current offset instead of jumping back to the origin.
+        var from = formOffset.X;
+        var nudge = new DoubleAnimationUsingKeyFrames
+        {
+            Duration = new Duration(TimeSpan.FromMilliseconds(260)),
+            FillBehavior = FillBehavior.Stop
+        };
+        nudge.KeyFrames.Add(new DiscreteDoubleKeyFrame(from, KeyTime.FromTimeSpan(TimeSpan.Zero)));
+        nudge.KeyFrames.Add(NudgeFrame(-NudgeDistance, 60, EasingMode.EaseInOut));
+        nudge.KeyFrames.Add(NudgeFrame(NudgeDistance * .68, 120, EasingMode.EaseInOut));
+        nudge.KeyFrames.Add(NudgeFrame(-NudgeDistance * .36, 180, EasingMode.EaseInOut));
+        nudge.KeyFrames.Add(NudgeFrame(NudgeDistance * .14, 225, EasingMode.EaseInOut));
+        nudge.KeyFrames.Add(NudgeFrame(0, 260, EasingMode.EaseOut));
+        nudge.Completed += (_, _) =>
+        {
+            if (version != nudgeVersion) return;
+            formOffset.BeginAnimation(TranslateTransform.XProperty, null);
+            formOffset.X = 0;
+        };
+        formOffset.BeginAnimation(TranslateTransform.XProperty, nudge);
+    }
+
+    private static EasingDoubleKeyFrame NudgeFrame(double value, int ms, EasingMode mode) =>
+        new(value, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(ms)))
+        {
+            EasingFunction = new CubicEase { EasingMode = mode }
+        };
+
+    /// <summary>
+    /// The primary button's disabled surface (shared Motion hook) plus its existing busy copy are
+    /// the whole loading language of this dialog: no percentages, spinners or timers. When the
+    /// copy changes, acknowledge it with a short, shallow dip that starts from the current opacity
+    /// and eases back to rest, so entering and leaving a busy state never hard-cuts the label.
+    /// </summary>
+    private void SettleLoginCopy()
+    {
+        if (LoginButton.Content is not string { Length: > 0 } || !IsLoaded) return;
+        var version = ++copyVersion;
+        if (!Motion.Enabled)
+        {
+            LoginButton.BeginAnimation(UIElement.OpacityProperty, null);
+            LoginButton.Opacity = 1;
+            return;
+        }
+        var from = LoginButton.Opacity;
+        var dip = Math.Min(from, CopyDip);
+        var settle = new DoubleAnimationUsingKeyFrames
+        {
+            Duration = new Duration(TimeSpan.FromMilliseconds(200)),
+            FillBehavior = FillBehavior.Stop
+        };
+        settle.KeyFrames.Add(new DiscreteDoubleKeyFrame(from, KeyTime.FromTimeSpan(TimeSpan.Zero)));
+        settle.KeyFrames.Add(new EasingDoubleKeyFrame(dip, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(55)))
+        {
+            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseInOut }
+        });
+        settle.KeyFrames.Add(new EasingDoubleKeyFrame(1, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(200)))
+        {
+            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
+        });
+        settle.Completed += (_, _) =>
+        {
+            if (version != copyVersion) return;
+            LoginButton.BeginAnimation(UIElement.OpacityProperty, null);
+        };
+        LoginButton.BeginAnimation(UIElement.OpacityProperty, settle);
+    }
+
+    private async Task StartServiceAsync()
+    {
+        ClearError();
         LoginButton.IsEnabled = false;
         LoginButton.Content = "正在连接本地服务…";
         try
@@ -86,7 +309,7 @@ public partial class LoginWindow : Window
     {
         service.Stop();
         Password.Clear();
-        Error.Text = message;
+        SetError(message);
         retryStartup = true;
         ToggleRegistration.IsEnabled = false;
         LoginButton.Content = "重新连接";
@@ -102,8 +325,8 @@ public partial class LoginWindow : Window
         RegistrationKeyBox.Clear();
         registering = !registering;
         AccountBox.Text = registering ? "" : loginName;
-        Error.Text = "";
-        RegistrationSuccess.Text = "";
+        ClearError();
+        ClearRegistrationSuccess();
         UpdateRegistrationUi();
         if (AccountBox.Text.Length == 0) AccountBox.Focus(); else Password.Focus();
     }
@@ -131,7 +354,7 @@ public partial class LoginWindow : Window
         try { Process.Start(new ProcessStartInfo("https://platform.deepseek.com/") { UseShellExecute = true }); }
         catch (Exception ex) when (ex is Win32Exception or InvalidOperationException)
         {
-            Error.Text = "无法打开浏览器，请手动访问 platform.deepseek.com 获取密钥。";
+            SetError("无法打开浏览器，请手动访问 platform.deepseek.com 获取密钥。");
         }
     }
 
@@ -175,20 +398,20 @@ public partial class LoginWindow : Window
             await StartServiceAsync();
             return;
         }
-        Error.Text = "";
-        RegistrationSuccess.Text = "";
+        ClearError();
+        ClearRegistrationSuccess();
         var username = AccountBox.Text.Trim();
-        if (username.Length == 0) { Error.Text = "请输入账户名。"; AccountBox.Focus(); return; }
-        if (!ValidUsername(username)) { Error.Text = registering ? "账户名需为 1–32 位字母、汉字、数字、下划线或短横线。" : "请输入有效账户名。"; AccountBox.Focus(); return; }
-        if (registering && !LooksLikeEmail(EmailBox.Text.Trim())) { Error.Text = "请输入有效邮箱。"; EmailBox.Focus(); return; }
+        if (username.Length == 0) { SetError("请输入账户名。"); AccountBox.Focus(); return; }
+        if (!ValidUsername(username)) { SetError(registering ? "账户名需为 1–32 位字母、汉字、数字、下划线或短横线。" : "请输入有效账户名。"); AccountBox.Focus(); return; }
+        if (registering && !LooksLikeEmail(EmailBox.Text.Trim())) { SetError("请输入有效邮箱。"); EmailBox.Focus(); return; }
         using var password = Password.SecurePassword;
-        if (password.Length == 0) { Error.Text = "请输入密码。"; Password.Focus(); return; }
+        if (password.Length == 0) { SetError("请输入密码。"); Password.Focus(); return; }
         if (registering)
         {
             using var confirm = ConfirmPassword.SecurePassword;
-            if (!ValidPassword(password)) { Error.Text = "密码长度需为 1–128 位且不能全为空白。"; Password.Focus(); return; }
-            if (confirm.Length == 0) { Error.Text = "请再次输入密码。"; ConfirmPassword.Focus(); return; }
-            if (!Backend.PasswordsMatch(password, confirm)) { Error.Text = "两次输入的密码不一致。"; ConfirmPassword.Focus(); return; }
+            if (!ValidPassword(password)) { SetError("密码长度需为 1–128 位且不能全为空白。"); Password.Focus(); return; }
+            if (confirm.Length == 0) { SetError("请再次输入密码。"); ConfirmPassword.Focus(); return; }
+            if (!Backend.PasswordsMatch(password, confirm)) { SetError("两次输入的密码不一致。"); ConfirmPassword.Focus(); return; }
             Password.Clear();
             ConfirmPassword.Clear();
             IsEnabled = false;
@@ -202,10 +425,10 @@ public partial class LoginWindow : Window
                 RegistrationKeyBox.Clear();
                 AccountBox.Text = username;
                 UpdateRegistrationUi();
-                RegistrationSuccess.Text = "注册成功，请输入密码登录。";
+                ShowRegistrationSuccess("注册成功，请输入密码登录。");
                 Password.Focus();
             }
-            catch (Exception ex) { Error.Text = ex is ServiceError ? ex.Message : "注册失败，请稍后重试。"; }
+            catch (Exception ex) { SetError(ex is ServiceError ? ex.Message : "注册失败，请稍后重试。"); }
             finally
             {
                 IsEnabled = true;
@@ -227,7 +450,7 @@ public partial class LoginWindow : Window
             if (Owner == null && (ex is not ServiceError || service.Username != null))
                 OfferRetry("无法确认登录结果，请重新连接本地服务。");
             else
-                Error.Text = ex is ServiceError ? ex.Message : "无法确认登录结果，请检查本地服务。";
+                SetError(ex is ServiceError ? ex.Message : "无法确认登录结果，请检查本地服务。");
             return;
         }
         finally

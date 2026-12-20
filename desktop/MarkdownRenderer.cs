@@ -174,7 +174,7 @@ internal static class MarkdownRenderer
     }
 
     public static FlowDocument BuildDocument(
-        MarkdownDocument doc,
+        IEnumerable<MdBlock> doc,
         MarkdownTheme theme,
         double fontSize,
         bool compact)
@@ -200,9 +200,9 @@ internal static class MarkdownRenderer
         return flow;
     }
 
-    private static void AppendBlocks(
+    internal static void AppendBlocks(
         BlockCollection target,
-        ContainerBlock container,
+        IEnumerable<MdBlock> container,
         MarkdownTheme theme,
         double fontSize,
         bool compact,
@@ -257,15 +257,53 @@ internal static class MarkdownRenderer
         }
     }
 
+    // Preview must not queue behind Word/PNG pagination on the export dispatcher.
+    private static readonly Lazy<Task<System.Windows.Threading.Dispatcher>> Preview =
+        new(() => DeliveryBuilder.StartWorker("FinEdu math preview"));
+
+    internal static async Task<LatexRenderer.Batch> PrepareAsync(IEnumerable<MdBlock> blocks,
+        MarkdownTheme theme, double size, CancellationToken token)
+    {
+        var worker = await Preview.Value.ConfigureAwait(false);
+        var batch = new LatexRenderer.Batch();
+        void Visit(IEnumerable<MdBlock> nodes, double fontSize)
+        {
+            foreach (var node in nodes)
+            {
+                token.ThrowIfCancellationRequested();
+                if (node is MathBlock display)
+                    batch.Prepare(ExtractLines(display).Trim(), true, fontSize, theme.Text);
+                else if (node is ContainerBlock nested)
+                    Visit(nested, node is MdTable ? fontSize - 0.5 : fontSize);
+                else if (node is LeafBlock { Inline: { } inline })
+                {
+                    var actual = node is HeadingBlock h ? HeadingSize(h.Level, fontSize) : fontSize;
+                    foreach (var math in inline.Descendants().OfType<MathInline>())
+                    {
+                        token.ThrowIfCancellationRequested();
+                        batch.Prepare(math.Content.ToString().Trim(), math.DelimiterCount >= 2, actual, theme.Text);
+                    }
+                }
+            }
+        }
+        await worker.InvokeAsync(() => Visit(blocks, size),
+            System.Windows.Threading.DispatcherPriority.Normal, token).Task.ConfigureAwait(false);
+        return batch;
+    }
+
+    private static double HeadingSize(int level, double size) =>
+        size + (level switch { 1 => 5.5, 2 => 3, 3 => 1, 4 => 0, _ => -0.5 });
+
     private static Paragraph RenderHeading(HeadingBlock heading, MarkdownTheme theme, double fontSize, bool compact)
     {
-        var (size, weight, top, bottom, color) = heading.Level switch
+        var size = HeadingSize(heading.Level, fontSize);
+        var (weight, top, bottom, color) = heading.Level switch
         {
-            1 => (fontSize + 5.5, FontWeights.Bold, compact ? 10.0 : 14.0, 8.0, theme.Text),
-            2 => (fontSize + 3.0, FontWeights.Bold, compact ? 9.0 : 12.0, 6.0, theme.Text),
-            3 => (fontSize + 1.0, FontWeights.SemiBold, compact ? 8.0 : 10.0, 5.0, theme.Accent),
-            4 => (fontSize, FontWeights.SemiBold, 7.0, 4.0, theme.Text),
-            _ => (fontSize - 0.5, FontWeights.SemiBold, 6.0, 4.0, theme.Muted),
+            1 => (FontWeights.Bold, compact ? 10.0 : 14.0, 8.0, theme.Text),
+            2 => (FontWeights.Bold, compact ? 9.0 : 12.0, 6.0, theme.Text),
+            3 => (FontWeights.SemiBold, compact ? 8.0 : 10.0, 5.0, theme.Accent),
+            4 => (FontWeights.SemiBold, 7.0, 4.0, theme.Text),
+            _ => (FontWeights.SemiBold, 6.0, 4.0, theme.Muted),
         };
 
         var p = new Paragraph

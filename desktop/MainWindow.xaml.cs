@@ -20,6 +20,8 @@ internal record Mode(string Code, string Name, string Question, string Example, 
 
 internal sealed class ChatMessage(string role, string text, string state = "normal", string attachments = "") : INotifyPropertyChanged
 {
+    // Only bubbles created for the live turn float in; restored / revisited history is still.
+    internal bool Fresh { get; set; }
     private string content = text;
     private string reasoning = "";
     private string status = state;
@@ -60,6 +62,7 @@ internal sealed class Entry(Mode mode, string prompt, string? owner) : INotifyPr
     public bool Dropped { get; set; }
     /// <summary>Local files produced for a completed quiz job ("text + file delivery").</summary>
     public DeliveryPackage? Delivery { get; set; }
+    public bool Exporting { get; set; }
     public string Title => !string.IsNullOrWhiteSpace(customTitle) ? customTitle! : Prompt.ReplaceLineEndings(" ");
     public string Caption { get; } = $"{mode.DisplayName(owner)} · {DateTime.Now:HH:mm}";
     public JobInfo Info => info;
@@ -188,6 +191,14 @@ public partial class MainWindow : Window
     private readonly ApiMultimodalGateway onlineMultimodal = new();
     private readonly OfflineLocalMultimodalGateway offlineMultimodal = new();
     private bool uploadingAttachments;
+    private readonly HashSet<PendingAttachment> freshAttachments = [];
+    private int attachmentFlipVersion;
+    private readonly SolidColorBrush composerBorderBrush = new(Color.FromRgb(0xDC, 0xE5, 0xE6));
+    private readonly ComposerFrameMotion composerFrame;
+    private readonly ChatActionHandoff chatAction;
+    private readonly HashSet<StackPanel> waitingAnimations = [];
+    private int scrollRequest;
+    private bool followConversation = true;
     /// <summary>Offline sessions use the reserved local-model gateway; online uses API-reported capabilities.</summary>
     private IMultimodalGateway Multimodal => service.Offline ? offlineMultimodal : onlineMultimodal;
 
@@ -205,7 +216,19 @@ public partial class MainWindow : Window
         this.service = service;
         this.status = status;
         InitializeComponent();
+        _ = DeliveryBuilder.WarmUpAsync();
+        Answer.Progressive = true;
+        Answer.RememberRecent = true;
         AttachmentList.ItemsSource = pendingAttachments;
+        composerFrame = new ComposerFrameMotion(ComposerFrameLayer, ComposerFrame, Composer);
+        chatAction = new ChatActionHandoff(Run, ChatStop, SendStopSlot);
+        ComposerFrame.BorderBrush = composerBorderBrush;
+        AnimateComposerBorder(false, animate: false);
+        Composer.IsKeyboardFocusWithinChanged += (_, e) => AnimateComposerBorder((bool)e.NewValue);
+        Motion.AnimationSettingChanged += OnMotionSettingChanged;
+        Activated += (_, _) => RefreshWaitingAnimations();
+        Deactivated += (_, _) => RefreshWaitingAnimations();
+        StateChanged += (_, _) => RefreshWaitingAnimations();
         suggestionSettings = SuggestionSettings.Load();
         Prompt.AddHandler(TextCompositionManager.PreviewTextInputStartEvent,
             new TextCompositionEventHandler(SuggestionCompositionStarted), true);
@@ -249,6 +272,9 @@ public partial class MainWindow : Window
         };
         ModelSelector.WorkflowRequested += () => Workflow.Visibility = Visibility.Visible;
         Workflow.StopRequested += StopJob;
+        // Workspace/archive/sharing pages use EnterPage's shared 240 ms page rhythm instead.
+        Motion.OnShow(Workflow, DeliveryPanel, PermissionCard, PermissionMenu, JumpToLatest, StudyNotice);
+        Run.IsEnabledChanged += (_, e) => { if ((bool)e.NewValue) Motion.Enter(Run, 0, Motion.Feedback); };
         History.PreviewMouseLeftButtonDown += (_, _) => ShowTasks();
         foreach (var button in new[] { NewTaskButton, SharingButton, Account, Settings })
         {
@@ -256,6 +282,15 @@ public partial class MainWindow : Window
             button.MouseEnter += SidebarButtonHover;
             button.MouseLeave += SidebarButtonHover;
         }
+        foreach (var element in new FrameworkElement[] { BrandDetails, HistoryHeader, ApiDetails, AccountName })
+            element.RenderTransform = sidebarDetailOffset;
+        foreach (var element in new FrameworkElement[] { NewTaskText, SettingsText, SharingLabel, StudyDetails })
+            element.RenderTransform = sidebarTextOffset;
+        foreach (var element in new FrameworkElement[] { NewTaskGlyph, SettingsGlyph, StudyGlyph })
+            element.RenderTransform = sidebarIconOffset;
+        LayoutSidebar(1);
+        History.AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler(HistoryScrolled));
+        HistoryArea.SizeChanged += (_, _) => QueueHistoryGlow(false);
         service.Exited += OnBackendExited;
         ModelSelector.ModelPicked += PickModel;
         ModelSelector.EffortPicked += PickEffort;
@@ -265,6 +300,7 @@ public partial class MainWindow : Window
         TutorMode.IsChecked = true;
         ApplyAccountModes();
         UpdateComposer();
+        AnimateComposerBorder(Composer.IsKeyboardFocusWithin, IsLoaded && Motion.Enabled);
         Render();
         RenderModelMenu();
         RefreshInput();
@@ -434,6 +470,7 @@ public partial class MainWindow : Window
         UpdateComposer();
         Render();
         RefreshInput();
+        QueueHistoryGlow(false);
     }
 
     /// <summary>Shows the signed-in account as a built-in user avatar plus the account name.</summary>
@@ -452,8 +489,8 @@ public partial class MainWindow : Window
         if (!AccountCurrent) return;
         if (Sharing.IsVisible) { ShowTasks(); return; }
         Archive.Close();
-        Archive.Visibility = Study.Visibility = TaskArea.Visibility = Visibility.Collapsed;
         Sharing.Open(service, lifetime.Token);
+        EnterPage(Sharing);
     }
 
     private void ShowStudy(object sender, RoutedEventArgs e)
@@ -461,23 +498,47 @@ public partial class MainWindow : Window
         if (!ActiveStudent) return;
         Sharing.Close();
         Archive.Close();
-        Archive.Visibility = Visibility.Collapsed;
-        TaskArea.Visibility = Visibility.Collapsed;
-        Study.Visibility = Visibility.Visible;
         Study.Refresh(reloadMemories: true);
+        EnterPage(Study);
     }
 
     private void ShowTasks()
     {
         Sharing.Close();
         Archive.Close();
-        Archive.Visibility = Visibility.Collapsed;
-        Study.Visibility = Visibility.Collapsed;
-        TaskArea.Visibility = Visibility.Visible;
+        EnterPage(TaskArea);
+    }
+
+    /// <summary>
+    /// Switches between the workspace, study room, archive and sharing pages on the shared
+    /// 240 ms page rhythm. The outgoing page is removed from layout immediately, so the
+    /// incoming page only tweens opacity and a small translate; nothing is measured per frame.
+    /// </summary>
+    private void EnterPage(FrameworkElement page)
+    {
+        // Clicking an already active page (e.g. ShowTasks on every history selection) must not
+        // replay its entrance or restart a reveal that is still in flight.
+        var wasVisible = page.Visibility == Visibility.Visible;
+        foreach (var candidate in new FrameworkElement[] { TaskArea, Study, Archive, Sharing })
+        {
+            if (ReferenceEquals(candidate, page) || candidate.Visibility != Visibility.Visible) continue;
+            candidate.BeginAnimation(UIElement.OpacityProperty, null);
+            if (candidate.RenderTransform is TranslateTransform { IsFrozen: false } offset)
+            {
+                offset.BeginAnimation(TranslateTransform.YProperty, null);
+                offset.Y = 0;
+            }
+            candidate.Visibility = Visibility.Collapsed;
+        }
+        if (wasVisible) return;
+        page.Visibility = Visibility.Visible;
+        if (!IsLoaded || !Motion.Enabled) return;
+        Motion.Enter(page, 10, Motion.Page);
     }
 
     private void ResetAccountView()
     {
+        Answer.ClearRecent();
         ClearAllSuggestions();
         ResetPermissions();
         History.SelectedItem = null;
@@ -826,7 +887,9 @@ public partial class MainWindow : Window
     private const double SidebarExpandedWidth = 258;
     private const double SidebarCollapsedWidth = 76;
     private bool sidebarCollapsed;
-    private double newTaskHeight, accountHeight, settingsHeight;
+    private readonly TranslateTransform sidebarDetailOffset = new();
+    private readonly TranslateTransform sidebarTextOffset = new();
+    private readonly TranslateTransform sidebarIconOffset = new();
 
     // A single reversible animation drives both layout and content, so the handle
     // and the rail stay together even if a second click interrupts the first.
@@ -837,58 +900,53 @@ public partial class MainWindow : Window
     private void ToggleSidebar(object sender, RoutedEventArgs e)
     {
         var from = (double)GetValue(SidebarProgressProperty);
-        if (from == 1)
-        {
-            newTaskHeight = NewTaskButton.ActualHeight;
-            accountHeight = Account.ActualHeight;
-            settingsHeight = Settings.ActualHeight;
-        }
         sidebarCollapsed = !sidebarCollapsed;
+        RefreshReminder();
         var label = sidebarCollapsed ? "展开侧栏" : "收起侧栏";
         SidebarToggle.ToolTip = label;
         AutomationProperties.SetName(SidebarToggle, label);
         var target = sidebarCollapsed ? 0d : 1d;
-        var slide = SystemParameters.ClientAreaAnimation ? Transition(from, target) : null;
+        var slide = Motion.Enabled ? Motion.Tween(from, target, Motion.Sidebar) : null;
         BeginAnimation(SidebarProgressProperty, slide);
         SetValue(SidebarProgressProperty, target);
     }
 
     private void LayoutSidebar(double progress)
     {
-        RefreshReminder();
-        double Lerp(double start, double end) => start + (end - start) * progress;
-        SidebarColumn.Width = new GridLength(Lerp(SidebarCollapsedWidth, SidebarExpandedWidth));
-        SidebarGlyphFlip.ScaleX = Lerp(-1, 1);
-        var inset = Lerp(16, 20);
-        HeaderStack.Margin = new Thickness(inset, 26, inset, 0);
-        BrandRow.Margin = new Thickness(Lerp(3, 0), 0, 0, 0);
-        SidebarFooter.Margin = new Thickness(inset, 20, inset, Lerp(16, 24));
-        NewTaskButton.Margin = new Thickness(0, Lerp(18, 28), 0, Lerp(18, 10));
-        SharingButton.Height = Lerp(44, 40);
-        SharingButton.Margin = new Thickness(0, 0, 0, Lerp(18, 16));
-        NewTaskButton.Height = Lerp(44, newTaskHeight);
-        Account.Height = Lerp(44, accountHeight);
-        Settings.Height = Lerp(44, settingsHeight);
-        NewTaskButton.Padding = Settings.Padding = default;
-        Account.Padding = new Thickness(Lerp(8, 10), 0, 0, 0);
+        progress = Motion.Clamp01(progress);
+        // Keep the wider reading surface throughout the transition. Moving its visual
+        // avoids reformatting every paragraph, table and formula on every frame.
+        var rail = Motion.Lerp(SidebarCollapsedWidth, SidebarExpandedWidth, progress);
+        var insetLeft = progress >= 1 ? SidebarExpandedWidth : SidebarCollapsedWidth;
+        if (WorkspaceHost.Margin.Left != insetLeft)
+            WorkspaceHost.Margin = new Thickness(insetLeft, 0, 0, 0);
+        WorkspaceOffset.X = rail - insetLeft;
+        SidebarColumn.Width = new GridLength(rail);
+        SidebarGlyphFlip.ScaleX = Motion.Lerp(-1, 1, progress);
+        var inset = Motion.Lerp(16, 20, progress);
+        SidebarFooter.Margin = new Thickness(inset, 20, inset, 24);
 
-        // Hide long labels before the column becomes narrow enough to wrap them.
-        var detail = Math.Clamp((progress - 0.55) / 0.45, 0, 1);
-        BrandDetails.Opacity = HistoryHeader.Opacity = HistoryArea.Opacity = ApiDetails.Opacity = AccountName.Opacity = detail;
+        // Expand: icons leave, then labels and details arrive. Collapse: labels leave first and
+        // icons return last. The reverse simply walks the same progress backwards.
+        var detail = Motion.Stagger(progress, .44, .34);
+        var text = Motion.Stagger(progress, .48, .30);
+        var icon = 1 - Motion.Stagger(progress, .12, .30);
+        var open = progress > .42;
+        var visibility = open ? Visibility.Visible : Visibility.Collapsed;
         BrandDetails.Visibility = HistoryHeader.Visibility = HistoryArea.Visibility = ApiDetails.Visibility =
-            AccountName.Visibility = detail > 0 ? Visibility.Visible : Visibility.Collapsed;
-        var text = Math.Clamp((progress - 0.4) / 0.3, 0, 1);
-        var icon = Math.Clamp((0.4 - progress) / 0.3, 0, 1);
-        NewTaskText.Opacity = SettingsText.Opacity = text;
-        NewTaskGlyph.Opacity = SettingsGlyph.Opacity = icon;
-        NewTaskText.Visibility = SettingsText.Visibility = text > 0 ? Visibility.Visible : Visibility.Collapsed;
-        NewTaskGlyph.Visibility = SettingsGlyph.Visibility = icon > 0 ? Visibility.Visible : Visibility.Collapsed;
-        StudyDetails.Visibility = NewTaskText.Visibility;
-        SharingLabel.Visibility = NewTaskText.Visibility;
-        SharingLabel.Opacity = text;
-        StudyDetails.Opacity = text;
-        StudyGlyph.Visibility = NewTaskGlyph.Visibility;
-        StudyGlyph.Opacity = icon;
+            AccountName.Visibility = visibility;
+        NewTaskText.Visibility = SettingsText.Visibility = SharingLabel.Visibility = StudyDetails.Visibility = visibility;
+        NewTaskGlyph.Visibility = SettingsGlyph.Visibility = StudyGlyph.Visibility =
+            progress < .43 ? Visibility.Visible : Visibility.Collapsed;
+
+        BrandDetails.Opacity = HistoryHeader.Opacity = HistoryArea.Opacity = ApiDetails.Opacity = AccountName.Opacity = detail;
+        NewTaskText.Opacity = SettingsText.Opacity = SharingLabel.Opacity = StudyDetails.Opacity = text;
+        NewTaskGlyph.Opacity = SettingsGlyph.Opacity = StudyGlyph.Opacity = icon;
+        // An invisible history must not keep keyboard or mouse focus while the rail is folded.
+        HistoryArea.IsHitTestVisible = detail > .85;
+        sidebarDetailOffset.X = Motion.Lerp(-5, 0, detail);
+        sidebarTextOffset.X = Motion.Lerp(-7, 0, text);
+        sidebarIconOffset.X = Motion.Lerp(-6, 0, icon);
     }
 
     private static void SidebarButtonHover(object sender, MouseEventArgs e)
@@ -901,10 +959,162 @@ public partial class MainWindow : Window
         offset.Y = y;
     }
 
-    private void HistoryRowSelected(object sender, RoutedEventArgs e)
+    // ---- History highlight: one persistent pill slides between rows. -----------------------
+    // The rows themselves stay transparent, so there is no per-row selection visual to fade in
+    // or out; only this Border moves, and it always starts from its current on-screen geometry.
+    private bool historyGlowVisible, historyGlowQueued, historyGlowAnimatePending;
+    private int historyMotionVersion;
+
+    // ---- History rows: FLIP backfill for insert/delete/evict, soft reveal for new/renamed. ----
+    // Rows are measured only at the moment the collection changes; per-frame work is a single
+    // translate tween on the few realized containers, never a layout pass.
+
+    private Dictionary<Entry, double> CaptureHistoryRows()
     {
-        if (SystemParameters.ClientAreaAnimation && sender is ListBoxItem row)
-            row.BeginAnimation(OpacityProperty, Transition(0.55, 1));
+        var positions = new Dictionary<Entry, double>();
+        if (!History.IsVisible || History.ActualHeight < 1) return positions;
+        foreach (var entry in entries)
+        {
+            if (History.ItemContainerGenerator.ContainerFromItem(entry) is not ListBoxItem item ||
+                !item.IsVisible || item.ActualHeight < 1) continue;
+            positions[entry] = item.TranslatePoint(new Point(0, 0), History).Y;
+        }
+        return positions;
+    }
+
+    private void QueueHistoryMotion(Dictionary<Entry, double>? before = null, Entry? added = null, Entry? renamed = null)
+    {
+        if (before is not { Count: > 0 } && added == null && renamed == null) return;
+        var animate = Motion.Enabled;
+        var version = ++historyMotionVersion;
+        Dispatcher.BeginInvoke(new Action(() =>
+        {
+            if (version != historyMotionVersion) return;
+            if (!animate || !Motion.Enabled) return;
+            if (before != null)
+            {
+                foreach (var pair in before)
+                {
+                    if (!entries.Contains(pair.Key)) continue;
+                    if (History.ItemContainerGenerator.ContainerFromItem(pair.Key) is not ListBoxItem item ||
+                        !item.IsVisible || item.ActualHeight < 1) continue;
+                    if (item.RenderTransform is not TranslateTransform { IsFrozen: false } offset)
+                    {
+                        offset = new TranslateTransform();
+                        item.RenderTransform = offset;
+                    }
+                    var y = item.TranslatePoint(new Point(0, 0), History).Y;
+                    var current = offset.Y;
+                    // Start from the row's on-screen position, not its old layout slot, so an
+                    // in-flight shift reverses cleanly when entries change twice quickly.
+                    var from = pair.Value + current - y;
+                    offset.Y = 0;
+                    offset.BeginAnimation(TranslateTransform.YProperty,
+                        Math.Abs(from) is > .5 and <= 160 ? Motion.Tween(from, 0, Motion.HistorySlide) : null);
+                }
+            }
+            if (added != null && entries.Contains(added) &&
+                History.ItemContainerGenerator.ContainerFromItem(added) is ListBoxItem addedItem &&
+                addedItem.IsVisible)
+            {
+                if (addedItem.RenderTransform is not TranslateTransform { IsFrozen: false })
+                    addedItem.RenderTransform = new TranslateTransform();
+                Motion.Enter(addedItem, 7, Motion.Reveal);
+            }
+            if (renamed != null && entries.Contains(renamed) &&
+                History.ItemContainerGenerator.ContainerFromItem(renamed) is ListBoxItem renamedItem &&
+                renamedItem.IsVisible)
+            {
+                if (renamedItem.RenderTransform is not TranslateTransform { IsFrozen: false })
+                    renamedItem.RenderTransform = new TranslateTransform();
+                Motion.Enter(renamedItem, 3, Motion.Reveal);
+            }
+        }), DispatcherPriority.Loaded);
+    }
+
+    private void QueueHistoryGlow(bool animate)
+    {
+        if (animate) historyGlowAnimatePending = true;
+        if (historyGlowQueued) return;
+        historyGlowQueued = true;
+        Dispatcher.BeginInvoke(new Action(() =>
+        {
+            historyGlowQueued = false;
+            var animateNow = historyGlowAnimatePending;
+            historyGlowAnimatePending = false;
+            SyncHistoryGlow(animateNow);
+        }), DispatcherPriority.Loaded);
+    }
+
+    private void SyncHistoryGlow(bool animate)
+    {
+        if (Selected is not { } entry ||
+            History.ItemContainerGenerator.ContainerFromItem(entry) is not ListBoxItem container ||
+            container.Template?.FindName("Row", container) is not FrameworkElement row ||
+            !row.IsVisible || row.ActualHeight < 1 || row.ActualWidth < 1 ||
+            HistoryOverlay.ActualHeight < 1)
+        {
+            HideHistoryGlow();
+            return;
+        }
+        var origin = row.TranslatePoint(new Point(0, 0), HistoryOverlay);
+        var top = Math.Max(0, origin.Y);
+        var bottom = Math.Min(HistoryOverlay.ActualHeight, origin.Y + row.ActualHeight);
+        if (bottom - top < 1) { HideHistoryGlow(); return; }
+        var bounds = new Rect(origin.X, top, row.ActualWidth, bottom - top);
+        if (!animate || !Motion.Enabled)
+        {
+            HistoryGlow.BeginAnimation(FrameworkElement.WidthProperty, null);
+            HistoryGlow.BeginAnimation(FrameworkElement.HeightProperty, null);
+            HistoryGlowOffset.BeginAnimation(TranslateTransform.XProperty, null);
+            HistoryGlowOffset.BeginAnimation(TranslateTransform.YProperty, null);
+            HistoryGlow.Width = bounds.Width;
+            HistoryGlow.Height = bounds.Height;
+            HistoryGlowOffset.X = bounds.X;
+            HistoryGlowOffset.Y = bounds.Y;
+            if (!historyGlowVisible)
+            {
+                historyGlowVisible = true;
+                HistoryGlow.Visibility = Visibility.Visible;
+            }
+            return;
+        }
+        if (!historyGlowVisible)
+        {
+            historyGlowVisible = true;
+            HistoryGlow.Width = bounds.Width;
+            HistoryGlow.Height = bounds.Height;
+            HistoryGlowOffset.X = bounds.X;
+            HistoryGlowOffset.Y = bounds.Y;
+            HistoryGlow.Visibility = Visibility.Visible;
+            HistoryGlow.Opacity = 1;
+            Motion.Enter(HistoryGlow, 0, Motion.HistorySlide);
+            return;
+        }
+        Motion.Move(HistoryGlow, FrameworkElement.WidthProperty, bounds.Width, Motion.HistorySlide);
+        Motion.Move(HistoryGlow, FrameworkElement.HeightProperty, bounds.Height, Motion.HistorySlide);
+        Motion.Move(HistoryGlowOffset, TranslateTransform.XProperty, bounds.X, Motion.HistorySlide);
+        Motion.Move(HistoryGlowOffset, TranslateTransform.YProperty, bounds.Y, Motion.HistorySlide);
+    }
+
+    private void HideHistoryGlow()
+    {
+        if (!historyGlowVisible && HistoryGlow.Visibility != Visibility.Visible) return;
+        historyGlowVisible = false;
+        HistoryGlow.BeginAnimation(UIElement.OpacityProperty, null);
+        HistoryGlow.BeginAnimation(FrameworkElement.WidthProperty, null);
+        HistoryGlow.BeginAnimation(FrameworkElement.HeightProperty, null);
+        HistoryGlowOffset.BeginAnimation(TranslateTransform.XProperty, null);
+        HistoryGlowOffset.BeginAnimation(TranslateTransform.YProperty, null);
+        HistoryGlow.Visibility = Visibility.Collapsed;
+        HistoryGlow.Opacity = 1;
+    }
+
+    private void HistoryScrolled(object sender, ScrollChangedEventArgs e)
+    {
+        if (e.VerticalChange == 0 && e.HorizontalChange == 0 && e.ViewportHeightChange == 0 &&
+            e.ViewportWidthChange == 0 && e.ExtentHeightChange == 0) return;
+        QueueHistoryGlow(false);
     }
 
     private void ModeChanged(object sender, RoutedEventArgs e)
@@ -929,18 +1139,38 @@ public partial class MainWindow : Window
         RefreshInput();
         if (!IsLoaded || previous == index) return;
 
-        var animate = SystemParameters.ClientAreaAnimation;
-        PositionModeAccent(animate);
+        Motion.Enter(ResultArea, 9, Motion.Page);
+        var animate = Motion.Enabled;
+        PositionModeAccent(animate, Motion.Page);
         modeTextOffset.BeginAnimation(TranslateTransform.XProperty,
-            animate ? Transition(12 * Math.Sign(index - previous), 0) : null);
-        var fade = animate ? Transition(0.25, 1) : null;
+            animate ? Transition(12 * Math.Sign(index - previous), 0, Motion.Page) : null);
+        var fade = animate ? Transition(0.2, 1, Motion.Page) : null;
         Question.BeginAnimation(OpacityProperty, fade);
         Hint.BeginAnimation(OpacityProperty, fade);
     }
 
     private void ModesResized(object sender, SizeChangedEventArgs e) => PositionModeAccent(false);
 
-    private void PositionModeAccent(bool animate)
+    private Color ComposerBaseColor => TutorMode.IsChecked == true || CoachMode.IsChecked == true
+        ? Color.FromRgb(0xC8, 0xDB, 0xD9)
+        : Color.FromRgb(0xDC, 0xE5, 0xE6);
+
+    private void AnimateComposerBorder(bool focused, bool animate = true)
+    {
+        var to = focused ? Color.FromRgb(0x55, 0xA9, 0x9D) : ComposerBaseColor;
+        var from = composerBorderBrush.Color;
+        composerBorderBrush.BeginAnimation(SolidColorBrush.ColorProperty, null);
+        composerBorderBrush.Color = to;
+        if (!animate || !Motion.Enabled || from == to) return;
+        var fade = new ColorAnimation(from, to, TimeSpan.FromMilliseconds(Motion.Feedback))
+        {
+            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
+            FillBehavior = FillBehavior.Stop
+        };
+        composerBorderBrush.BeginAnimation(SolidColorBrush.ColorProperty, fade);
+    }
+
+    private void PositionModeAccent(bool animate, int ms = Motion.Reveal)
     {
         if (Modes.Visibility != Visibility.Visible) return;
         var button = (RadioButton)Modes.Children[Array.IndexOf(Options, mode)];
@@ -950,15 +1180,11 @@ public partial class MainWindow : Window
         // Start from the visible position even if the previous slide is still running.
         var from = AccentOffset.X;
         AccentOffset.X = target;
-        AccentOffset.BeginAnimation(TranslateTransform.XProperty, animate ? Transition(from, target) : null);
+        AccentOffset.BeginAnimation(TranslateTransform.XProperty, animate ? Transition(from, target, ms) : null);
     }
 
-    private static DoubleAnimation Transition(double from, double to) =>
-        new(from, to, TimeSpan.FromMilliseconds(200))
-        {
-            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
-            FillBehavior = FillBehavior.Stop
-        };
+    private static DoubleAnimation Transition(double from, double to, int ms = Motion.Reveal) =>
+        Motion.Tween(from, to, ms);
 
     private void NewTask(object sender, RoutedEventArgs e)
     {
@@ -1003,11 +1229,9 @@ public partial class MainWindow : Window
         Sharing.Close();
         try
         {
-            TaskArea.Visibility = Visibility.Collapsed;
-            Study.Visibility = Visibility.Collapsed;
-            Archive.Visibility = Visibility.Visible;
             Archive.SetReminder(reminders?.Enabled == true);
             Archive.Open(service, lifetime.Token);
+            EnterPage(Archive);
         }
         catch (Exception ex)
         {
@@ -1140,6 +1364,8 @@ public partial class MainWindow : Window
         var availability = Multimodal.Availability(selectedModel, AccountCurrent);
         if (kind == MultimodalKind.Image && !availability.Images) { ShowAttachmentHint(availability.ImageReason); return; }
         if (kind == MultimodalKind.File && !availability.Files) { ShowAttachmentHint(availability.FileReason); return; }
+        var before = CaptureAttachmentLayout();
+        var added = false;
         foreach (var file in files)
         {
             if (pendingAttachments.Count >= MaxAttachments)
@@ -1158,7 +1384,10 @@ public partial class MainWindow : Window
                         MessageBoxButton.OK, MessageBoxImage.Warning);
                     continue;
                 }
-                pendingAttachments.Add(new PendingAttachment(info.Name, kind, File.ReadAllBytes(file)));
+                var attachment = new PendingAttachment(info.Name, kind, File.ReadAllBytes(file));
+                freshAttachments.Add(attachment);
+                pendingAttachments.Add(attachment);
+                added = true;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
@@ -1166,26 +1395,82 @@ public partial class MainWindow : Window
                     MessageBoxButton.OK, MessageBoxImage.Warning);
             }
         }
-        if (pendingAttachments.Count > 0 && pendingSend != null) CancelSend();
-        RefreshAttachmentUI();
+        if (added && pendingSend != null) CancelSend();
+        RefreshAttachmentUI(added ? before : null);
         RefreshInput();
         Prompt.Focus();
     }
 
     private void RemoveAttachmentClick(object sender, RoutedEventArgs e)
     {
-        if (sender is not Button { Tag: PendingAttachment attachment } || !pendingAttachments.Remove(attachment)) return;
+        if (sender is not Button { Tag: PendingAttachment attachment }) return;
+        var before = CaptureAttachmentLayout();
+        if (!pendingAttachments.Remove(attachment)) return;
+        freshAttachments.Remove(attachment);
         DiscardRemoteAttachment(attachment);
         if (pendingSend != null) CancelSend();
-        RefreshAttachmentUI();
+        RefreshAttachmentUI(before);
         RefreshInput();
         Prompt.Focus();
     }
 
-    private void RefreshAttachmentUI()
+    private Dictionary<PendingAttachment, Rect> CaptureAttachmentLayout()
     {
-        if (AttachmentBar != null)
-            AttachmentBar.Visibility = pendingAttachments.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        var positions = new Dictionary<PendingAttachment, Rect>();
+        if (AttachmentBar is not { IsVisible: true }) return positions;
+        foreach (var item in pendingAttachments)
+        {
+            if (AttachmentList.ItemContainerGenerator.ContainerFromItem(item) is not FrameworkElement container) continue;
+            if (container.ActualWidth <= 0 || !container.IsVisible) continue;
+            var origin = container.TranslatePoint(new Point(0, 0), AttachmentList);
+            positions[item] = new Rect(origin.X, origin.Y, container.ActualWidth, container.ActualHeight);
+        }
+        return positions;
+    }
+
+    private void RefreshAttachmentUI(Dictionary<PendingAttachment, Rect>? before = null)
+    {
+        if (AttachmentBar == null) return;
+        var total = pendingAttachments.Count;
+        var uploaded = pendingAttachments.Count(x => x.RemoteId is { Length: > 0 });
+        AttachmentBar.Visibility = total > 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (total == 0)
+        {
+            freshAttachments.Clear();
+            attachmentFlipVersion++;
+            AttachmentLabel.Text = "";
+            AttachmentLabel.Visibility = Visibility.Collapsed;
+            return;
+        }
+        AttachmentLabel.Text = uploadingAttachments
+            ? (uploaded > 0 ? $"正在上传附件 {uploaded}/{total}" : $"正在上传 {total} 个附件")
+            : uploaded > 0 && uploaded < total ? $"附件 {total} 个 · 已上传 {uploaded} 个" : $"附件 {total} 个";
+        AttachmentLabel.Visibility = Visibility.Visible;
+        if (before is { Count: > 0 }) QueueAttachmentFlip(before);
+    }
+
+    private void QueueAttachmentFlip(Dictionary<PendingAttachment, Rect> before)
+    {
+        var version = ++attachmentFlipVersion;
+        Dispatcher.BeginInvoke(new Action(() =>
+        {
+            if (version != attachmentFlipVersion) return;
+            var after = CaptureAttachmentLayout();
+            var animate = Motion.Enabled && IsLoaded && IsVisible && WindowState != WindowState.Minimized;
+            foreach (var (item, old) in before)
+            {
+                if (!after.TryGetValue(item, out var now) || !pendingAttachments.Contains(item)) continue;
+                var dx = old.X - now.X;
+                var dy = old.Y - now.Y;
+                if (Math.Abs(dx) < .5 && Math.Abs(dy) < .5) continue;
+                if (!animate) continue;
+                if (AttachmentList.ItemContainerGenerator.ContainerFromItem(item) is not FrameworkElement container) continue;
+                var slide = new TranslateTransform(dx, dy);
+                container.RenderTransform = slide;
+                slide.BeginAnimation(TranslateTransform.XProperty, Motion.Tween(dx, 0, Motion.Reveal));
+                slide.BeginAnimation(TranslateTransform.YProperty, Motion.Tween(dy, 0, Motion.Reveal));
+            }
+        }), DispatcherPriority.Loaded);
     }
 
     private void DiscardRemoteAttachment(PendingAttachment attachment)
@@ -1202,6 +1487,7 @@ public partial class MainWindow : Window
         if (pendingAttachments.Count == 0) return;
         foreach (var attachment in pendingAttachments.ToList()) DiscardRemoteAttachment(attachment);
         pendingAttachments.Clear();
+        freshAttachments.Clear();
         RefreshAttachmentUI();
     }
 
@@ -1210,23 +1496,26 @@ public partial class MainWindow : Window
         if (pendingAttachments.Count == 0) return;
         var availability = Multimodal.Availability(selectedModel, AccountCurrent);
         var removed = false;
+        var before = CaptureAttachmentLayout();
         foreach (var attachment in pendingAttachments.ToList())
         {
             if ((attachment.Kind == MultimodalKind.Image && !availability.Images) ||
                 (attachment.Kind == MultimodalKind.File && !availability.Files))
             {
                 pendingAttachments.Remove(attachment);
+                freshAttachments.Remove(attachment);
                 DiscardRemoteAttachment(attachment);
                 removed = true;
             }
         }
-        if (removed) RefreshAttachmentUI();
+        if (removed) RefreshAttachmentUI(before);
     }
 
     private async Task<string[]?> UploadPendingAttachmentsAsync(CancellationToken ct)
     {
         if (pendingAttachments.Count == 0) return [];
         uploadingAttachments = true;
+        RefreshAttachmentUI();
         RefreshInput();
         try
         {
@@ -1236,6 +1525,7 @@ public partial class MainWindow : Window
                 if (attachment.RemoteId is { Length: > 0 }) continue;
                 var info = await gateway.UploadAsync(service, attachment.Name, attachment.Data, attachment.Kind, ct);
                 attachment.RemoteId = info.Id;
+                RefreshAttachmentUI();
             }
             return pendingAttachments.Where(x => x.RemoteId is { Length: > 0 }).Select(x => x.RemoteId!).ToArray();
         }
@@ -1255,6 +1545,7 @@ public partial class MainWindow : Window
         finally
         {
             uploadingAttachments = false;
+            RefreshAttachmentUI();
             RefreshInput();
         }
     }
@@ -1357,7 +1648,13 @@ public partial class MainWindow : Window
         if (Run.IsEnabled) Submit(sender, e);
     }
 
-    private void Submit(object sender, RoutedEventArgs e) => StartSubmission();
+    private void Submit(object sender, RoutedEventArgs e)
+    {
+        // During the send→stop handoff the arrow is fading out and must not start a second task;
+        // the shared gate keeps Ctrl+Enter on the existing Run.IsEnabled path.
+        if (!chatAction.SendActive) return;
+        StartSubmission();
+    }
 
     private async void StartSubmission(SendRequest? consent = null)
     {
@@ -1402,7 +1699,8 @@ public partial class MainWindow : Window
             if (uploaded == null || ct.IsCancellationRequested || !AccountCurrent) return;
             if (selectedModel?.Id != model.Id || Prompt.Text.Trim() != promptText) return;
             attachmentIds = uploaded;
-            attachmentSummary = string.Join("\n", pendingAttachments.Select(x => x.Summary));
+            var sent = pendingAttachments.Where(x => x.RemoteId is { Length: > 0 }).ToList();
+            attachmentSummary = sent.Count == 0 ? "" : $"已上传 {sent.Count} 个附件\n" + string.Join("\n", sent.Select(x => x.Summary));
         }
         else attachmentIds = [];
         Entry entry;
@@ -1413,11 +1711,13 @@ public partial class MainWindow : Window
         else
         {
             entry = new Entry(mode, promptText, activeAccount) { Local = service.Offline, AutoDelegate = workflow, Access = Access };
+            var historyBefore = CaptureHistoryRows();
             entries.Insert(0, entry);
             if (entries.Count(x => x.Owner == activeAccount) > MaxEntries)
                 entries.Remove(entries.Last(x => x.Owner == activeAccount && !x.Active));
             History.SelectedItem = entry;
             History.ScrollIntoView(entry);
+            QueueHistoryMotion(historyBefore, added: entry);
         }
 
         if (entry.IsConversation)
@@ -1425,16 +1725,18 @@ public partial class MainWindow : Window
             entry.AutoWriteThisTurn = coach && entry.Access.HasFlag(CoachAccess.Write);
             if (followUp) entry.BeginTurn();
             UpdateSuggestionView(animate: false, immediate: true);
-            var userMessage = followUp || entry.Messages.Count == 0
-                ? new ChatMessage("user", promptText, attachments: attachmentSummary)
+            var freshUser = followUp || entry.Messages.Count == 0;
+            var userMessage = freshUser
+                ? new ChatMessage("user", promptText, attachments: attachmentSummary) { Fresh = true }
                 : entry.Messages[0];
             if (!entry.Messages.Contains(userMessage)) entry.Messages.Add(userMessage);
-            var pending = new ChatMessage("assistant", "正在思考…", "pending");
+            var pending = new ChatMessage("assistant", "正在思考…", "pending") { Fresh = true };
             entry.Messages.Add(pending);
             entry.Pending = pending;
             entry.PendingUser = userMessage;
             Prompt.Clear();
             Prompt.Focus();
+            followConversation = true;
             Render();
             ScrollConversationToEnd();
         }
@@ -1502,6 +1804,8 @@ public partial class MainWindow : Window
     {
         var wasActive = entry.Active;
         bool firstSnapshot = entry.Info.State == "sending";
+        // A poll may return exactly the same text. Follow actual size changes in
+        // ConversationScrolled instead of submitting another end-scroll on every poll.
         entry.Update(info);
         if (entry.Local && entry.Active && entry.Pending is { } local && info.Answer.Length > 0)
             local.Text = info.Answer;
@@ -1531,6 +1835,8 @@ public partial class MainWindow : Window
         if (entry.Mode.Code == "quiz" && !entry.IsConversation) EnsureDelivery(entry);
         if (entry.IsConversation && entry.Pending is { } pending && !entry.Active)
         {
+            // Final markdown and the action row may change the height after Active clears.
+            if (ReferenceEquals(Selected, entry) && followConversation) ScrollConversationToEnd();
             var state = entry.Info.State;
             if (state == "completed")
             {
@@ -1555,7 +1861,6 @@ public partial class MainWindow : Window
             entry.PendingUser = null;
             if (ReferenceEquals(Selected, entry))
             {
-                if (AtConversationEnd) ScrollConversationToEnd();
                 RefreshInput();
             }
         }
@@ -1596,23 +1901,60 @@ public partial class MainWindow : Window
         UpdateComposer();
         Render();
         RefreshInput();
+        QueueHistoryGlow(Selected != null);
     }
 
     private void ScrollConversationToEnd()
     {
+        followConversation = true;
+        JumpToLatest.Visibility = Visibility.Collapsed;
+        var request = ++scrollRequest;
         Dispatcher.BeginInvoke(new Action(() =>
         {
-            ConversationScroll.UpdateLayout();
-            ConversationScroll.ScrollToEnd();
-        }), DispatcherPriority.Background);
+            if (request == scrollRequest && ConversationScroll.IsVisible) ConversationScroll.ScrollToEnd();
+        }), DispatcherPriority.Loaded);
     }
 
     private bool AtConversationEnd => ConversationScroll.ScrollableHeight - ConversationScroll.VerticalOffset < 32;
 
+    // Flow: only the reader scrolling away from the tail (with follow cancelled) should surface the
+    // jump pill. While a queued tail scroll is still pending, followConversation stays true and the
+    // pill must not flash; reaching the end or jumping back hides it.
+    private static bool ShouldOfferJumpToLatest(bool following, bool followConversation, bool atConversationEnd) =>
+        following && !followConversation && !atConversationEnd;
+
+    // Used by Render as well: switching conversations pins follow=true and must hide an old pill
+    // synchronously, without waiting for a ScrollChanged that may never come on a short transcript.
+    internal static Visibility JumpPillVisibility(bool conversation, bool following, bool followConversation, bool atConversationEnd) =>
+        conversation && ShouldOfferJumpToLatest(following, followConversation, atConversationEnd)
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+
     private void ConversationScrolled(object sender, ScrollChangedEventArgs e)
     {
         if (e.OriginalSource != ConversationScroll) return;
-        JumpToLatest.Visibility = Following && !AtConversationEnd ? Visibility.Visible : Visibility.Collapsed;
+        if (e.VerticalChange < -0.5 && e.ExtentHeightChange >= -0.01)
+        {
+            // The reader moved up on their own: cancel a queued tail scroll and stop chasing the stream.
+            followConversation = false;
+            scrollRequest++;
+        }
+        else if (e.VerticalChange > 0 && AtConversationEnd)
+        {
+            followConversation = true;
+        }
+        if (Following && followConversation && e.ExtentHeightChange > 0 &&
+            ConversationScroll.ScrollableHeight - ConversationScroll.VerticalOffset > 0.5)
+            ScrollConversationToEnd();
+        // Extent growth fires ScrollChanged before the queued tail scroll runs; only offer the
+        // jump pill once the reader has actually left the tail and follow was cancelled.
+        JumpToLatest.Visibility = JumpPillVisibility(Following, Following, followConversation, AtConversationEnd);
+    }
+
+    private void ConversationWheel(object? sender, EventArgs e)
+    {
+        followConversation = false;
+        scrollRequest++;
     }
 
     private void JumpToLatestClick(object sender, RoutedEventArgs e) => ScrollConversationToEnd();
@@ -1635,9 +1977,8 @@ public partial class MainWindow : Window
         ResultStatus.Text = item?.Label ?? "";
         bool canStop = item?.Info.State is "queued" or "running";
         Stop.Visibility = !conversation && canStop ? Visibility.Visible : Visibility.Collapsed;
-        ChatStop.Visibility = conversation && canStop ? Visibility.Visible : Visibility.Collapsed;
-        Run.Visibility = conversation && canStop ? Visibility.Collapsed : Visibility.Visible;
-        if (!conversation) JumpToLatest.Visibility = Visibility.Collapsed;
+        chatAction.Sync(conversation, canStop);
+        JumpToLatest.Visibility = JumpPillVisibility(conversation, Following, followConversation, AtConversationEnd);
         Copy.Content = conversation ? "复制对话" : "复制结果";
         ConversationScroll.Visibility = conversation ? Visibility.Visible : Visibility.Collapsed;
         var source = conversation ? item!.Messages : null;
@@ -1658,7 +1999,9 @@ public partial class MainWindow : Window
             ? Visibility.Visible
             : Visibility.Collapsed;
         var delivery = isQuiz ? item?.Delivery : null;
-        var deliveryVisible = delivery != null && (delivery.Files.Count > 0 || !string.IsNullOrEmpty(delivery.Error));
+        var exporting = isQuiz && item?.Exporting == true;
+        DeliveryHint.Text = exporting ? "正在后台生成文档和图片…" : "Markdown 在应用内打开 · Word / 图片用系统默认程序打开";
+        var deliveryVisible = exporting || (delivery != null && (delivery.Files.Count > 0 || !string.IsNullOrEmpty(delivery.Error)));
         DeliveryPanel.Visibility = deliveryVisible ? Visibility.Visible : Visibility.Collapsed;
         if (!ReferenceEquals(DeliveryList.ItemsSource, delivery?.Files)) DeliveryList.ItemsSource = delivery?.Files;
         DeliveryError.Text = delivery?.Error ?? "";
@@ -1668,7 +2011,8 @@ public partial class MainWindow : Window
         var isFailed = item?.Info.State == "failed";
         var text = item == null ? "" : isFailed ? item.Info.Error : item.Info.Answer;
         Answer.IsError = isFailed;
-        Answer.PlainMode = isFailed;
+        // Streaming task snapshots are incomplete Markdown; format only the final answer.
+        Answer.PlainMode = isFailed || item is { Active: true };
         if (Answer.Text != text) Answer.Text = text;
         Empty.Visibility = text.Length > 0 ? Visibility.Collapsed : Visibility.Visible;
         EmptyText.Text = activeAccount == null
@@ -1682,7 +2026,7 @@ public partial class MainWindow : Window
 
     private async void StopJob(object sender, RoutedEventArgs e)
     {
-        if (Selected is not { Active: true } item || !Owns(item)) return;
+        if (Selected is not { Active: true } item || !Owns(item) || !chatAction.TryBeginStop(item)) return;
         var id = item.Info.Id;
         try
         {
@@ -1690,6 +2034,100 @@ public partial class MainWindow : Window
             if (item.Info.Id == id) ApplyUpdate(item, result);
         }
         catch (Exception) { if (!lifetime.IsCancellationRequested && Owns(item)) MessageBox.Show(this, "未能确认取消，请重试。"); }
+        finally { chatAction.EndStop(item); }
+    }
+
+    private void AnimateWaiting(StackPanel panel)
+    {
+        // Dots breathe only while this bubble is really waiting and the window can be seen.
+        var active = panel.IsVisible && panel.IsLoaded && Motion.Enabled && IsActive &&
+                     WindowState != WindowState.Minimized;
+        for (int i = 1; i < panel.Children.Count; i++)
+        {
+            var dot = panel.Children[i];
+            if (!active)
+            {
+                dot.BeginAnimation(OpacityProperty, null);
+                continue;
+            }
+            var pulse = Motion.Tween(.3, 1, 450, (i - 1) * 130);
+            pulse.AutoReverse = true;
+            pulse.RepeatBehavior = RepeatBehavior.Forever;
+            dot.BeginAnimation(OpacityProperty, pulse);
+        }
+    }
+
+    private void RefreshWaitingAnimations()
+    {
+        foreach (var panel in waitingAnimations.ToList())
+        {
+            if (!panel.IsLoaded)
+            {
+                waitingAnimations.Remove(panel);
+                continue;
+            }
+            AnimateWaiting(panel);
+        }
+    }
+
+    private void OnMotionSettingChanged(object? sender, EventArgs e)
+    {
+        if (!IsLoaded) return;
+        RefreshWaitingAnimations();
+        composerFrame.Snap();
+        chatAction.Settle();
+        AnimateComposerBorder(Composer.IsKeyboardFocusWithin, animate: false);
+    }
+
+    private void WaitingLoaded(object sender, RoutedEventArgs e)
+    {
+        var panel = (StackPanel)sender;
+        waitingAnimations.Add(panel);
+        panel.IsVisibleChanged -= WaitingVisibilityChanged;
+        panel.IsVisibleChanged += WaitingVisibilityChanged;
+        panel.Unloaded -= WaitingUnloaded;
+        panel.Unloaded += WaitingUnloaded;
+        AnimateWaiting(panel);
+    }
+
+    private void WaitingUnloaded(object sender, RoutedEventArgs e)
+    {
+        if (sender is not StackPanel panel) return;
+        waitingAnimations.Remove(panel);
+        panel.IsVisibleChanged -= WaitingVisibilityChanged;
+        panel.Unloaded -= WaitingUnloaded;
+        for (int i = 1; i < panel.Children.Count; i++) panel.Children[i].BeginAnimation(OpacityProperty, null);
+    }
+
+    private void WaitingVisibilityChanged(object sender, DependencyPropertyChangedEventArgs e) =>
+        AnimateWaiting((StackPanel)sender);
+
+    private void BubbleLoaded(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Border { DataContext: ChatMessage { Fresh: true } message } bubble) return;
+        message.Fresh = false;
+        Motion.Enter(bubble, message.Role == "user" ? 9 : 4);
+    }
+
+    private void ActionsLoaded(object sender, RoutedEventArgs e)
+    {
+        var actions = (StackPanel)sender;
+        actions.IsVisibleChanged -= ActionsVisible;
+        if (!actions.IsVisible) actions.IsVisibleChanged += ActionsVisible;
+    }
+
+    private static void ActionsVisible(object sender, DependencyPropertyChangedEventArgs e)
+    {
+        if (!(bool)e.NewValue) return;
+        var actions = (StackPanel)sender;
+        actions.IsVisibleChanged -= ActionsVisible;
+        Motion.Enter(actions, 4);
+    }
+
+    private void AttachmentLoaded(object sender, RoutedEventArgs e)
+    {
+        if (sender is Border { DataContext: PendingAttachment attachment } border && freshAttachments.Remove(attachment))
+            Motion.Enter(border, 5);
     }
 
     private void CopyAnswer(object sender, RoutedEventArgs e)
@@ -1708,7 +2146,7 @@ public partial class MainWindow : Window
     private void CopyText(string text)
     {
         if (text.Length == 0) return;
-        try { Clipboard.SetText(text); ResultStatus.Text = "已复制"; }
+        try { Clipboard.SetText(text); ResultStatus.Text = "✓ 已复制"; Motion.Enter(ResultStatus, 3); }
         catch (COMException) { ResultStatus.Text = "剪贴板忙，请重试"; }
     }
 
@@ -1718,16 +2156,28 @@ public partial class MainWindow : Window
 
     private void EnsureDelivery(Entry entry)
     {
-        if (!Owns(entry) || entry.Delivery != null || entry.IsConversation || entry.Mode.Code != "quiz" || entry.Dropped) return;
+        if (!Owns(entry) || entry.Exporting || entry.Delivery != null || entry.Mode.Code != "quiz" || entry.Dropped) return;
         if (entry.Info.State != "completed" || string.IsNullOrWhiteSpace(entry.Info.Answer)) return;
+        entry.Exporting = true;
+        _ = ExportDeliveryAsync(entry);
+    }
+
+    private async Task ExportDeliveryAsync(Entry entry)
+    {
+        var token = lifetime.Token;
         try
         {
-            entry.Delivery = DeliveryBuilder.Build(entry.Prompt, entry.Info.Answer, entry.Info.Id, service.AccountRoot);
+            entry.Delivery = await DeliveryBuilder.BuildAsync(entry.Prompt, entry.Info.Answer, entry.Info.Id,
+                service.AccountRoot, token);
         }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
         catch (Exception ex)
         {
             entry.Delivery = new DeliveryPackage { Error = "文件交付生成失败：" + ex.Message };
         }
+        finally { entry.Exporting = false; }
+        if (!token.IsCancellationRequested && !entry.Dropped && ReferenceEquals(Selected, entry) && Owns(entry))
+            Render();
     }
 
     private void OpenDeliveryFile(object sender, RoutedEventArgs e)
@@ -1795,6 +2245,7 @@ public partial class MainWindow : Window
         if (dialog.ShowDialog() != true) return;
         entry.Rename(dialog.NewTitle);
         Render();
+        QueueHistoryMotion(renamed: entry);
     }
 
     private void MenuCopy(object sender, RoutedEventArgs e)
@@ -1803,7 +2254,7 @@ public partial class MainWindow : Window
         menuEntry = null;
         var text = entry.IsConversation ? BuildTranscript(entry) : BuildSingleTranscript(entry);
         if (text.Length == 0) return;
-        try { Clipboard.SetText(text); ResultStatus.Text = "已复制"; }
+        try { Clipboard.SetText(text); ResultStatus.Text = "✓ 已复制"; Motion.Enter(ResultStatus, 3); }
         catch (COMException) { ResultStatus.Text = "剪贴板忙，请重试"; }
     }
 
@@ -1852,7 +2303,9 @@ public partial class MainWindow : Window
             try { entry.Update(await service.Cancel(entry.Info.Id, lifetime.Token)); } catch { }
         }
         var index = History.Items.IndexOf(entry);
+        var historyBefore = CaptureHistoryRows();
         entries.Remove(entry);
+        QueueHistoryMotion(historyBefore);
         if (index < 0 || !Owns(entry)) return;
         if (History.SelectedItem == null && History.HasItems)
             History.SelectedIndex = Math.Min(index, History.Items.Count - 1);
@@ -2081,6 +2534,10 @@ public partial class MainWindow : Window
 
     private void OnClosed(object? sender, EventArgs e)
     {
+        Motion.AnimationSettingChanged -= OnMotionSettingChanged;
+        foreach (var panel in waitingAnimations.ToList())
+            for (int i = 1; i < panel.Children.Count; i++) panel.Children[i].BeginAnimation(OpacityProperty, null);
+        waitingAnimations.Clear();
         Sharing.Close();
         reminderTimer.Stop();
         offlineTimer.Stop();

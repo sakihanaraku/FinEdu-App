@@ -27,6 +27,9 @@ public partial class SettingsWindow : Window
     private FrameworkElement? aboutPage;
     private FrameworkElement? suggestionPage;
     private CheckBox? suggestionToggle;
+    private TextBlock? suggestionSaved;
+    private Brush? suggestionOkBrush;
+    private Brush? suggestionErrorBrush;
     private bool initialized;
     internal Status Current { get; private set; }
     internal bool Changed => Current != initial;
@@ -35,6 +38,7 @@ public partial class SettingsWindow : Window
     internal SettingsWindow(Backend service, Status status, CancellationToken lifetime)
     {
         InitializeComponent();
+        Motion.RevealWindow(this);
         this.service = service;
         this.lifetime = lifetime;
         initial = status;
@@ -60,6 +64,7 @@ public partial class SettingsWindow : Window
             "inference" => CreateInferencePage(),
             _ => aboutPage ??= CreateAboutPage()
         };
+        if (IsLoaded) Motion.Enter(Page, 8, Motion.Page);
     }
 
     private FrameworkElement CreateInferencePage()
@@ -144,6 +149,14 @@ public partial class SettingsWindow : Window
         toggle.Unchecked += SuggestionToggled;
         suggestionToggle = toggle;
 
+        suggestionOkBrush = (Brush)FindResource("Teal");
+        suggestionErrorBrush = new SolidColorBrush(Color.FromRgb(0xAB, 0x39, 0x1F));
+        suggestionSaved = new TextBlock
+        {
+            Text = "", MinHeight = 17, Margin = new Thickness(2, 8, 0, 0), FontSize = 12, Foreground = suggestionOkBrush
+        };
+        AutomationProperties.SetAutomationId(suggestionSaved, "SuggestionSaved");
+
         var row = new Grid();
         row.ColumnDefinitions.Add(new ColumnDefinition());
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -164,6 +177,7 @@ public partial class SettingsWindow : Window
             BorderBrush = line, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(10),
             Padding = new Thickness(14, 12, 14, 12), Child = row
         });
+        panel.Children.Add(suggestionSaved);
         return panel;
     }
 
@@ -171,9 +185,24 @@ public partial class SettingsWindow : Window
     {
         if (suggestionToggle == null) return;
         var enabled = suggestionToggle.IsChecked == true;
-        try { new SuggestionSettings(enabled).Save(); }
+        try
+        {
+            new SuggestionSettings(enabled).Save();
+            if (suggestionSaved != null)
+            {
+                suggestionSaved.Foreground = suggestionOkBrush!;
+                suggestionSaved.Text = enabled ? "已开启并保存。" : "已关闭并保存。";
+                Motion.Appear(suggestionSaved, Motion.Feedback);
+            }
+        }
         catch (Exception)
         {
+            if (suggestionSaved != null)
+            {
+                suggestionSaved.Foreground = suggestionErrorBrush!;
+                suggestionSaved.Text = "保存失败，未更改设置。";
+                Motion.Appear(suggestionSaved, Motion.Feedback);
+            }
             MessageBox.Show(this, "无法保存智能输入建议设置，请检查本机数据目录。", "设置",
                 MessageBoxButton.OK, MessageBoxImage.Warning);
         }

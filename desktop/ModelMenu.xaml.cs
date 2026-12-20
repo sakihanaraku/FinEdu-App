@@ -3,6 +3,7 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Threading;
 
 namespace FinEduApp;
@@ -58,13 +59,42 @@ public partial class ModelMenu : UserControl
     private bool busy;
     private bool canRefresh;
     private Window? owner;
+    private bool closing;
+    private int menuMotionVersion;
 
     public ModelMenu()
     {
         InitializeComponent();
         Menu.PlacementTarget = Pill;
         EffortControl.EffortChosen += key => EffortPicked?.Invoke(key);
-        Loaded += (_, _) => HookWindow();
+        Loaded += (_, _) =>
+        {
+            HookWindow();
+            Motion.AnimationSettingChanged -= OnMotionSettingChanged;
+            Motion.AnimationSettingChanged += OnMotionSettingChanged;
+        };
+        Unloaded += (_, _) => Motion.AnimationSettingChanged -= OnMotionSettingChanged;
+    }
+
+    private void OnMotionSettingChanged(object? sender, EventArgs e)
+    {
+        if (Motion.Enabled || !Menu.IsOpen) return;
+        // Turning Windows animations off while the menu is closing must finish the close now;
+        // while it is open, settle the surface back to its resting opacity and scale.
+        if (closing)
+        {
+            FinishClose();
+            return;
+        }
+        menuMotionVersion++;
+        Surface.BeginAnimation(OpacityProperty, null);
+        Surface.Opacity = 1;
+        if (Surface.RenderTransform is ScaleTransform scale)
+        {
+            scale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
+            scale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+            scale.ScaleX = scale.ScaleY = 1;
+        }
     }
 
     internal void SetState(ModelInfo[] newModels, ModelInfo? newSelected, string newEffort,
@@ -194,9 +224,18 @@ public partial class ModelMenu : UserControl
 
     private void PillClick(object sender, RoutedEventArgs e)
     {
-        if (Menu.IsOpen) { Menu.IsOpen = false; return; }
+        if (Menu.IsOpen)
+        {
+            if (closing) Reopen();
+            else Close();
+            return;
+        }
+        closing = false;
+        menuMotionVersion++;
         ShowView(MainView);
         PositionMenu();
+        // The surface itself runs the open/close tween so both directions share one 150–170 ms rhythm.
+        Menu.PopupAnimation = System.Windows.Controls.Primitives.PopupAnimation.None;
         Menu.IsOpen = true;
     }
 
@@ -217,7 +256,7 @@ public partial class ModelMenu : UserControl
         // Mouse presses inside the popup are tunneled through the owner window as well; keep
         // the popup open so its rows and buttons can handle the click.
         if (IsWithinMenu(e.OriginalSource as DependencyObject)) return;
-        Menu.IsOpen = false;
+        Close();
     }
 
     private bool IsWithinMenu(DependencyObject? source)
@@ -231,12 +270,12 @@ public partial class ModelMenu : UserControl
 
     private void WindowDeactivated(object? sender, EventArgs e)
     {
-        if (Menu.IsOpen) Menu.IsOpen = false;
+        if (Menu.IsOpen) Close(animate: false);
     }
 
     private void WindowMoved(object? sender, EventArgs e)
     {
-        if (Menu.IsOpen) Menu.IsOpen = false;
+        if (Menu.IsOpen) Close(animate: false);
     }
 
     private void OpenModels(object sender, RoutedEventArgs e)
@@ -289,6 +328,19 @@ public partial class ModelMenu : UserControl
 
     private void MenuOpened(object? sender, EventArgs e)
     {
+        closing = false;
+        var version = ++menuMotionVersion;
+        Surface.BeginAnimation(OpacityProperty, null);
+        Surface.Opacity = 1;
+        var scale = new ScaleTransform(1, 1);
+        Surface.RenderTransformOrigin = new Point(.85, 1);
+        Surface.RenderTransform = scale;
+        if (Motion.Enabled)
+        {
+            Surface.BeginAnimation(OpacityProperty, Motion.Tween(0, 1, Motion.Menu));
+            scale.BeginAnimation(ScaleTransform.ScaleXProperty, Motion.Tween(.965, 1, Motion.Menu));
+            scale.BeginAnimation(ScaleTransform.ScaleYProperty, Motion.Tween(.965, 1, Motion.Menu));
+        }
         Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(() =>
         {
             if (MainView.Visibility == Visibility.Visible && ModelRow.IsEnabled) ModelRow.Focus();
@@ -320,6 +372,7 @@ public partial class ModelMenu : UserControl
         MainView.Visibility = ReferenceEquals(view, MainView) ? Visibility.Visible : Visibility.Collapsed;
         ModelsView.Visibility = ReferenceEquals(view, ModelsView) ? Visibility.Visible : Visibility.Collapsed;
         EffortView.Visibility = ReferenceEquals(view, EffortView) ? Visibility.Visible : Visibility.Collapsed;
+        if (Menu.IsOpen) Motion.Enter(view, 4);
         // The effort view is a compact panel (smaller slider), so the popup narrows while it is shown
         // and keeps its right edge aligned with the pill.
         Surface.Width = ReferenceEquals(view, EffortView) ? EffortSurfaceWidth : MenuSurfaceWidth;
@@ -335,7 +388,83 @@ public partial class ModelMenu : UserControl
         }));
     }
 
-    private void Close() => Menu.IsOpen = false;
+    private void Reopen()
+    {
+        if (!Menu.IsOpen) return;
+        closing = false;
+        menuMotionVersion++;
+        if (!Motion.Enabled)
+        {
+            Surface.BeginAnimation(OpacityProperty, null);
+            Surface.Opacity = 1;
+            if (Surface.RenderTransform is ScaleTransform resting)
+            {
+                resting.BeginAnimation(ScaleTransform.ScaleXProperty, null);
+                resting.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+                resting.ScaleX = resting.ScaleY = 1;
+            }
+            return;
+        }
+        var fade = Motion.Tween(Surface.Opacity, 1, Motion.Menu);
+        fade.Completed += (_, _) =>
+        {
+            if (Surface.RenderTransform is ScaleTransform done)
+            {
+                done.BeginAnimation(ScaleTransform.ScaleXProperty, null);
+                done.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+                done.ScaleX = done.ScaleY = 1;
+            }
+        };
+        Surface.BeginAnimation(OpacityProperty, fade);
+        if (Surface.RenderTransform is ScaleTransform scale)
+        {
+            scale.BeginAnimation(ScaleTransform.ScaleXProperty, Motion.Tween(scale.ScaleX, 1, Motion.Menu));
+            scale.BeginAnimation(ScaleTransform.ScaleYProperty, Motion.Tween(scale.ScaleY, 1, Motion.Menu));
+        }
+    }
+
+    private void Close(bool animate = true)
+    {
+        if (!Menu.IsOpen || closing) return;
+        if (!animate || !Motion.Enabled || !Surface.IsLoaded)
+        {
+            FinishClose();
+            return;
+        }
+        closing = true;
+        var version = ++menuMotionVersion;
+        var fade = Motion.Tween(Surface.Opacity, 0, Motion.Menu);
+        fade.FillBehavior = FillBehavior.HoldEnd;
+        fade.Completed += (_, _) =>
+        {
+            if (version == menuMotionVersion) FinishClose();
+        };
+        Surface.BeginAnimation(OpacityProperty, fade);
+        if (Surface.RenderTransform is ScaleTransform scale)
+        {
+            var sx = Motion.Tween(scale.ScaleX, .985, Motion.Menu);
+            var sy = Motion.Tween(scale.ScaleY, .985, Motion.Menu);
+            sx.FillBehavior = FillBehavior.HoldEnd;
+            sy.FillBehavior = FillBehavior.HoldEnd;
+            scale.BeginAnimation(ScaleTransform.ScaleXProperty, sx);
+            scale.BeginAnimation(ScaleTransform.ScaleYProperty, sy);
+        }
+    }
+
+    private void FinishClose()
+    {
+        closing = false;
+        menuMotionVersion++;
+        Menu.IsOpen = false;
+        Surface.BeginAnimation(OpacityProperty, null);
+        Surface.Opacity = 1;
+        if (Surface.RenderTransform is ScaleTransform scale)
+        {
+            scale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
+            scale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+            scale.ScaleX = scale.ScaleY = 1;
+        }
+    }
 
     private static string EffortText(string? value) => value switch
     {
