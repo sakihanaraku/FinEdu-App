@@ -145,10 +145,10 @@
                         </Border>
                     </StackPanel>
                 </StackPanel>
-                <Button x:Name="NewTaskButton" Click="NewTask" Margin="0,28,0,10" Background="#96E6CC" BorderThickness="0" Padding="0,11" FontWeight="SemiBold" AutomationProperties.Name="新建任务" ToolTip="新建任务">
+                <Button x:Name="NewTaskButton" Click="NewTask" Margin="0,28,0,10" Height="44" Background="#96E6CC" BorderThickness="0" Padding="0" FontWeight="SemiBold" AutomationProperties.Name="新建任务" ToolTip="新建任务">
                     <Grid>
                         <TextBlock x:Name="NewTaskText" Text="＋   新建任务" VerticalAlignment="Center"/>
-                        <TextBlock x:Name="NewTaskGlyph" Text="＋" FontSize="20" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed"/>
+                        <TextBlock x:Name="NewTaskGlyph" Text="＋" FontSize="20" HorizontalAlignment="Center" VerticalAlignment="Center" Opacity="0"/>
                     </Grid>
                 </Button>
                 <Button x:Name="SharingButton" Click="ShowSharing" Height="40" Padding="0" Margin="0,0,0,16"
@@ -179,7 +179,7 @@
                             <TextBlock x:Name="StudyPreview" FontSize="12" Margin="0,5,0,0" TextWrapping="Wrap" LineHeight="18"
                                        LineStackingStrategy="BlockLineHeight" MaxHeight="36" TextTrimming="CharacterEllipsis"/>
                         </StackPanel>
-                        <Path x:Name="StudyGlyph" Visibility="Collapsed" Width="44" Height="44" Data="M11,30 L18,22 23,26 33,14"
+                        <Path x:Name="StudyGlyph" Opacity="0" Width="44" Height="44" Data="M11,30 L18,22 23,26 33,14"
                               Stroke="#96E6CC" StrokeThickness="2" StrokeLineJoin="Round"/>
                     </Grid>
                 </Button>
@@ -192,8 +192,16 @@
             </StackPanel>
             <Grid x:Name="HistoryArea" Grid.Row="1" Margin="12,0">
                 <TextBlock x:Name="NoHistory" Text="还没有会话" Margin="12,9" Foreground="#9EB8BB" FontSize="13"/>
+                <!-- One persistent highlight slides between rows; rows stay transparent so it shows beneath their text. -->
+                <!-- The Canvas keeps per-frame Width/Height tweening off the ListBox's layout path. -->
+                <Canvas x:Name="HistoryOverlay" ClipToBounds="True" IsHitTestVisible="False">
+                    <Border x:Name="HistoryGlow" Canvas.Left="0" Canvas.Top="0" Width="0" Height="0"
+                            CornerRadius="9" Background="#285558" Visibility="Collapsed">
+                        <Border.RenderTransform><TranslateTransform x:Name="HistoryGlowOffset"/></Border.RenderTransform>
+                    </Border>
+                </Canvas>
                 <ListBox x:Name="History" Background="Transparent" BorderThickness="0" SelectionChanged="SelectJob"
-                         ScrollViewer.HorizontalScrollBarVisibility="Disabled" HorizontalContentAlignment="Stretch"
+                         Padding="0" ScrollViewer.HorizontalScrollBarVisibility="Disabled" HorizontalContentAlignment="Stretch"
                          ContextMenuOpening="HistoryContextOpening"
                          ToolTip="右键会话可重命名、复制或删除">
                     <ListBox.Resources>
@@ -214,15 +222,19 @@
                         <Style TargetType="ListBoxItem">
                             <Setter Property="Cursor" Value="Hand"/>
                             <EventSetter Event="PreviewMouseRightButtonDown" Handler="HistoryItemRightClick"/>
-                            <EventSetter Event="Selected" Handler="HistoryRowSelected"/>
                             <Setter Property="Template"><Setter.Value>
                                 <ControlTemplate TargetType="ListBoxItem">
                                     <Border x:Name="Row" Padding="12,10" CornerRadius="9" Background="Transparent" Margin="0,2">
                                         <ContentPresenter/>
                                     </Border>
                                     <ControlTemplate.Triggers>
-                                        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Row" Property="Background" Value="#204248"/></Trigger>
-                                        <Trigger Property="IsSelected" Value="True"><Setter TargetName="Row" Property="Background" Value="#285558"/></Trigger>
+                                        <MultiTrigger>
+                                            <MultiTrigger.Conditions>
+                                                <Condition Property="IsMouseOver" Value="True"/>
+                                                <Condition Property="IsSelected" Value="False"/>
+                                            </MultiTrigger.Conditions>
+                                            <Setter TargetName="Row" Property="Background" Value="#204248"/>
+                                        </MultiTrigger>
                                     </ControlTemplate.Triggers>
                                 </ControlTemplate>
                             </Setter.Value></Setter>
@@ -246,7 +258,7 @@
                     <TextBlock x:Name="KeyState" Text="正在连接本地服务…" TextWrapping="Wrap" Foreground="#BCD1D2" FontSize="12" Margin="0,5,0,12"/>
                 </StackPanel>
                 <Button x:Name="Account" Click="OpenAccount" IsEnabled="False" Background="#21474E" BorderThickness="0" Foreground="White"
-                        Padding="10,7" Margin="0,0,0,8" ToolTip="当前登录账户；点击切换账户。本地服务断开或登录失效时，点击重新连接或重新登录"
+                        Height="44" Padding="10,0,0,0" Margin="0,0,0,8" ToolTip="当前登录账户；点击切换账户。本地服务断开或登录失效时，点击重新连接或重新登录"
                         AutomationProperties.Name="正在登录…" HorizontalContentAlignment="Left">
                     <Button.Template>
                         <ControlTemplate TargetType="Button">
@@ -270,7 +282,7 @@
                     </StackPanel>
                 </Button>
                 <Button x:Name="Settings" Click="OpenSettings" IsEnabled="False" Background="#21474E" BorderThickness="0" Foreground="White"
-                        Padding="15,8" ToolTip="设置" AutomationProperties.Name="设置">
+                        Height="44" Padding="0" ToolTip="设置" AutomationProperties.Name="设置">
                     <Button.Template>
                         <ControlTemplate TargetType="Button">
                             <Border x:Name="Surface" Background="{TemplateBinding Background}" CornerRadius="10" Padding="{TemplateBinding Padding}">
@@ -284,13 +296,16 @@
                         </ControlTemplate>
                     </Button.Template>
                     <Grid>
-                        <TextBlock x:Name="SettingsGlyph" Text="&#xE713;" FontFamily="Segoe MDL2 Assets" FontSize="18" Foreground="White" VerticalAlignment="Center" HorizontalAlignment="Center" Visibility="Collapsed"/>
+                        <TextBlock x:Name="SettingsGlyph" Text="&#xE713;" FontFamily="Segoe MDL2 Assets" FontSize="18" Foreground="White" VerticalAlignment="Center" HorizontalAlignment="Center" Opacity="0"/>
                         <TextBlock x:Name="SettingsText" Text="设置" VerticalAlignment="Center" Foreground="White"/>
                     </Grid>
                 </Button>
             </StackPanel>
         </Grid>
-        <Grid x:Name="TaskArea" Grid.Column="1" Margin="30,22,30,20">
+        <!-- Span both columns so the rail's animated width never remeasures the document. -->
+        <Grid x:Name="WorkspaceHost" Grid.ColumnSpan="2" Margin="258,0,0,0">
+            <Grid.RenderTransform><TranslateTransform x:Name="WorkspaceOffset"/></Grid.RenderTransform>
+        <Grid x:Name="TaskArea" Margin="30,22,30,20">
             <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
@@ -370,7 +385,32 @@
                 <TextBlock x:Name="PermissionResult" Visibility="Collapsed" Margin="6,10,6,0" FontSize="13"
                            TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
             </StackPanel>
-            <Border x:Name="Composer" Grid.ColumnSpan="2">
+            <!-- The composer's background and border live on this non-interactive frame layer. The
+                 native Border keeps its own measure (40–132 in tutor/coach), caret, IME and
+                 suggestion geometry; the frame tweens its own Canvas.Top/Canvas.Height to follow
+                 the native bounds without touching the Prompt or its layout. In chat the composer
+                 sits above a fixed footer, so growth moves Canvas.Top up while Canvas.Height grows;
+                 both are driven by one clock so the bottom edge stays put. -->
+            <Canvas x:Name="ComposerFrameLayer" Grid.RowSpan="7" Grid.ColumnSpan="2"
+                    IsHitTestVisible="False" ClipToBounds="False">
+                <Border x:Name="ComposerFrame" Background="White" BorderThickness="1"
+                        Visibility="Collapsed" IsHitTestVisible="False">
+                    <Border.Style>
+                        <Style TargetType="Border">
+                            <Setter Property="CornerRadius" Value="16"/>
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding IsChecked, ElementName=TutorMode}" Value="True">
+                                    <Setter Property="CornerRadius" Value="20"/>
+                                </DataTrigger>
+                                <DataTrigger Binding="{Binding IsChecked, ElementName=CoachMode}" Value="True">
+                                    <Setter Property="CornerRadius" Value="20"/>
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </Border.Style>
+                </Border>
+            </Canvas>
+            <Border x:Name="Composer" Grid.ColumnSpan="2" Background="Transparent" BorderBrush="Transparent">
                 <Border.Style>
                     <Style TargetType="Border" BasedOn="{StaticResource Panel}">
                         <Setter Property="Grid.Row" Value="2"/>
@@ -381,29 +421,13 @@
                                 <Setter Property="CornerRadius" Value="20"/>
                                 <Setter Property="Margin" Value="0,12,0,0"/>
                                 <Setter Property="Padding" Value="12,14,12,11"/>
-                                <Setter Property="BorderBrush" Value="#C8DBD9"/>
                             </DataTrigger>
                             <DataTrigger Binding="{Binding IsChecked, ElementName=CoachMode}" Value="True">
                                 <Setter Property="Grid.Row" Value="5"/>
                                 <Setter Property="CornerRadius" Value="20"/>
                                 <Setter Property="Margin" Value="0,12,0,0"/>
                                 <Setter Property="Padding" Value="12,14,12,11"/>
-                                <Setter Property="BorderBrush" Value="#C8DBD9"/>
                             </DataTrigger>
-                            <MultiDataTrigger>
-                                <MultiDataTrigger.Conditions>
-                                    <Condition Binding="{Binding IsChecked, ElementName=TutorMode}" Value="True"/>
-                                    <Condition Binding="{Binding IsKeyboardFocusWithin, RelativeSource={RelativeSource Self}}" Value="True"/>
-                                </MultiDataTrigger.Conditions>
-                                <Setter Property="BorderBrush" Value="#55A99D"/>
-                            </MultiDataTrigger>
-                            <MultiDataTrigger>
-                                <MultiDataTrigger.Conditions>
-                                    <Condition Binding="{Binding IsChecked, ElementName=CoachMode}" Value="True"/>
-                                    <Condition Binding="{Binding IsKeyboardFocusWithin, RelativeSource={RelativeSource Self}}" Value="True"/>
-                                </MultiDataTrigger.Conditions>
-                                <Setter Property="BorderBrush" Value="#55A99D"/>
-                            </MultiDataTrigger>
                         </Style.Triggers>
                     </Style>
                 </Border.Style>
@@ -420,7 +444,7 @@
                             <ItemsControl.ItemsPanel><ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
                             <ItemsControl.ItemTemplate>
                                 <DataTemplate>
-                                    <Border Background="#F1F7F6" BorderBrush="#CFE0DD" BorderThickness="1" CornerRadius="8"
+                                    <Border Loaded="AttachmentLoaded" Background="#F1F7F6" BorderBrush="#CFE0DD" BorderThickness="1" CornerRadius="8"
                                             Padding="8,5" Margin="0,0,6,6" AutomationProperties.Name="{Binding Summary}">
                                         <StackPanel Orientation="Horizontal">
                                             <TextBlock Text="{Binding Glyph}" FontFamily="Segoe MDL2 Assets" FontSize="14"
@@ -516,16 +540,25 @@
                         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
                             <local:ModelMenu x:Name="ModelSelector" Margin="0,0,10,0" VerticalAlignment="Center"/>
                             <Button x:Name="ClearButton" Content="清空" Click="ClearInput" BorderThickness="0" Foreground="{StaticResource Muted}" Margin="0,0,8,0"/>
-                            <Button x:Name="Run" Style="{StaticResource Primary}" Click="Submit" Content="提交任务   ↗" Padding="22,10" IsEnabled="False"/>
-                            <Button x:Name="ChatStop" Style="{StaticResource ChatSend}" Tag="Stop" Click="StopJob" Visibility="Collapsed"
-                                    ToolTip="停止生成" AutomationProperties.Name="停止生成"/>
+                            <!-- Both actions share one circular slot so the handoff only crossfades
+                                 opacity; the outgoing action is inert from the first frame. -->
+                            <Grid x:Name="SendStopSlot" VerticalAlignment="Center">
+                                <Button x:Name="Run" Style="{StaticResource Primary}" Click="Submit" Content="提交任务   ↗"
+                                        Padding="22,10" IsEnabled="False" VerticalAlignment="Center" HorizontalAlignment="Right"/>
+                                <Button x:Name="ChatStop" Style="{StaticResource ChatSend}" Tag="Stop" Click="StopJob"
+                                        Visibility="Collapsed" VerticalAlignment="Center" HorizontalAlignment="Right"
+                                        ToolTip="停止生成" AutomationProperties.Name="停止生成"/>
+                            </Grid>
                         </StackPanel>
+                        <TextBlock x:Name="AttachmentLabel" DockPanel.Dock="Right" Foreground="{StaticResource Muted}" VerticalAlignment="Center"
+                                   FontSize="12" Margin="0,0,10,0" TextTrimming="CharacterEllipsis" Visibility="Collapsed"
+                                   AutomationProperties.AutomationId="AttachmentCount" AutomationProperties.Name="附件上传状态"/>
                         <TextBlock x:Name="LengthLabel" Foreground="{StaticResource Muted}" VerticalAlignment="Center" FontSize="12"
                                    TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
                     </DockPanel>
                 </Grid>
             </Border>
-            <Border Grid.Row="3">
+            <Border x:Name="ResultArea" Grid.Row="3">
                 <Border.Style>
                     <Style TargetType="Border" BasedOn="{StaticResource Panel}">
                         <Style.Triggers>
@@ -576,16 +609,23 @@
                     <local:ThinkingPanel Grid.Row="1" x:Name="AnswerThinking" Margin="-6,-3,0,9"/>
                     <TextBlock Grid.Row="2" x:Name="AnswerLabel" Text="文本" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource Muted}"
                                Margin="0,0,0,7" Visibility="Collapsed" AutomationProperties.AutomationId="AnswerLabel"/>
-                    <local:MarkdownView Grid.Row="3" x:Name="Answer" FontSize="15" Foreground="{StaticResource Ink}"/>
-                    <ScrollViewer Grid.Row="3" x:Name="ConversationScroll" Visibility="Collapsed" VerticalScrollBarVisibility="Auto"
-                                  HorizontalScrollBarVisibility="Disabled" Focusable="False" ScrollChanged="ConversationScrolled">
+                    <local:MarkdownView Grid.Row="3" x:Name="Answer" MaxWidth="760" FontSize="15" Foreground="{StaticResource Ink}"/>
+                    <local:ReadingScrollViewer Grid.Row="3" x:Name="ConversationScroll" Visibility="Collapsed"
+                          VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False"
+                          ScrollChanged="ConversationScrolled" ScrollingUp="ConversationWheel">
                         <ItemsControl x:Name="ConversationList" Focusable="False" Margin="10,6,14,0">
                             <ItemsControl.ItemTemplate>
                                 <DataTemplate>
-                                    <Border x:Name="Bubble" CornerRadius="15" Margin="0,0,0,18">
+                                    <Border Loaded="BubbleLoaded" x:Name="Bubble" CornerRadius="15" Margin="0,0,0,18">
                                         <StackPanel>
                                             <local:ThinkingPanel x:Name="Reasoning" Margin="-6,-3,0,6" Text="{Binding Reasoning}"/>
-                                            <local:MarkdownView x:Name="Body" Compact="True" Text="{Binding Text}" Foreground="{StaticResource Ink}" FontSize="15"/>
+                                            <StackPanel x:Name="Waiting" Visibility="Collapsed" Orientation="Horizontal" Loaded="WaitingLoaded" Margin="0,4,0,6">
+                                                <TextBlock Text="正在思考" Foreground="{StaticResource Muted}" Margin="0,0,5,0"/>
+                                                <Ellipse Width="4" Height="4" Margin="2,0" Fill="{StaticResource Teal}"/>
+                                                <Ellipse Width="4" Height="4" Margin="2,0" Fill="{StaticResource Teal}"/>
+                                                <Ellipse Width="4" Height="4" Margin="2,0" Fill="{StaticResource Teal}"/>
+                                            </StackPanel>
+                                            <local:MarkdownView x:Name="Body" Progressive="True" Compact="True" Text="{Binding Text}" Foreground="{StaticResource Ink}" FontSize="15"/>
                                             <TextBlock x:Name="BubbleAttachments" Text="{Binding Attachments}" FontSize="12"
                                                        Foreground="{StaticResource Teal}" TextWrapping="Wrap">
                                                 <TextBlock.Style>
@@ -600,7 +640,7 @@
                                                     </Style>
                                                 </TextBlock.Style>
                                             </TextBlock>
-                                            <StackPanel x:Name="MessageActions" Orientation="Horizontal" Margin="-6,7,0,0">
+                                            <StackPanel Loaded="ActionsLoaded" x:Name="MessageActions" Orientation="Horizontal" Margin="-6,7,0,0">
                                                 <Button Style="{StaticResource ChatAction}" Click="CopyMessage" ToolTip="复制这条回答"
                                                         AutomationProperties.Name="复制这条回答">
                                                     <Path Data="M4,3 V1 Q4,0 5,0 H12 Q13,0 13,1 V8 Q13,9 12,9 H10 M1,4 H8 Q9,4 9,5 V12 Q9,13 8,13 H1 Q0,13 0,12 V5 Q0,4 1,4 Z"
@@ -622,6 +662,14 @@
                                             <Setter TargetName="Body" Property="InvertSurface" Value="True"/>
                                             <Setter TargetName="BubbleAttachments" Property="Foreground" Value="White"/>
                                         </DataTrigger>
+                                        <MultiDataTrigger>
+                                            <MultiDataTrigger.Conditions>
+                                                <Condition Binding="{Binding State}" Value="pending"/>
+                                                <Condition Binding="{Binding Text}" Value="正在思考…"/>
+                                            </MultiDataTrigger.Conditions>
+                                            <Setter TargetName="Waiting" Property="Visibility" Value="Visible"/>
+                                            <Setter TargetName="Body" Property="Visibility" Value="Collapsed"/>
+                                        </MultiDataTrigger>
                                         <DataTrigger Binding="{Binding State}" Value="pending">
                                             <Setter TargetName="MessageActions" Property="Visibility" Value="Collapsed"/>
                                             <Setter TargetName="Body" Property="Foreground" Value="{StaticResource Muted}"/>
@@ -644,7 +692,7 @@
                                 </DataTemplate>
                             </ItemsControl.ItemTemplate>
                         </ItemsControl>
-                    </ScrollViewer>
+                    </local:ReadingScrollViewer>
                     <Button x:Name="JumpToLatest" Grid.Row="3" VerticalAlignment="Bottom" HorizontalAlignment="Center"
                             Margin="0,0,0,6" Padding="12,5" Click="JumpToLatestClick" Visibility="Collapsed" FontSize="12"
                             Foreground="{StaticResource Teal}" Content="↓  回到最新"/>
@@ -764,10 +812,11 @@
                                     Visibility="Collapsed"/>
             <TextBlock Grid.Row="6" Grid.ColumnSpan="2" Text="内容由 AI 生成，请核对关键知识点。提交前请移除学生姓名、联系方式等个人信息。" Foreground="{StaticResource Muted}" Margin="0,12,0,0" FontSize="12" TextWrapping="Wrap" TextAlignment="Center"/>
         </Grid>
+        <local:StudentWorkspace x:Name="Study" Margin="30,22,30,20" Visibility="Collapsed"/>
+        <local:StudyArchiveView x:Name="Archive" Margin="30,22,30,20" Visibility="Collapsed"/>
+        <local:SharingView x:Name="Sharing" Margin="30,22,30,20" Visibility="Collapsed"/>
+        </Grid>
         <local:CaptionButtons Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Top"/>
-        <local:StudentWorkspace x:Name="Study" Grid.Column="1" Margin="30,22,30,20" Visibility="Collapsed"/>
-        <local:StudyArchiveView x:Name="Archive" Grid.Column="1" Margin="30,22,30,20" Visibility="Collapsed"/>
-        <local:SharingView x:Name="Sharing" Grid.Column="1" Margin="30,22,30,20" Visibility="Collapsed"/>
         <Button x:Name="SidebarToggle" Grid.Column="1" HorizontalAlignment="Left" VerticalAlignment="Center"
                 Width="16" Height="104" Click="ToggleSidebar" Background="#D6D6D6"
                 BorderThickness="0" Padding="0" Focusable="False" ToolTip="收起侧栏" AutomationProperties.Name="收起侧栏">

@@ -9,7 +9,7 @@ namespace FinEduApp;
 /// <summary>
 /// Renders the delivery Markdown document to one or more A4 PNG pages using the app's
 /// existing local Markdown + LaTeX renderer (FlowDocument → RenderTargetBitmap).
-/// Must be called on the WPF UI thread.
+/// Create and render the entire document on the same STA worker.
 /// </summary>
 internal static class PngDocumentRenderer
 {

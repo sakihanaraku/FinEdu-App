@@ -57,11 +57,11 @@
         </Grid>
         <local:CaptionButtons Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Top"/>
         <ScrollViewer x:Name="ContentScrollViewer" Grid.Column="1" Margin="0,40,0,0" VerticalScrollBarVisibility="Auto" Focusable="False">
-        <StackPanel Margin="44,6,44,10">
+        <StackPanel x:Name="FormPanel" Margin="44,6,44,10">
             <TextBlock x:Name="Headline" Text="账户登录" FontSize="25" FontWeight="Bold"/>
             <TextBlock x:Name="Hint" Text="自动检测服务连接；服务未响应时切换离线模式。" Margin="0,6,0,16" Foreground="{StaticResource Muted}" TextWrapping="Wrap"/>
             <TextBlock x:Name="AccountLabel" Text="账户名" Margin="0,0,0,7"/>
-            <Border Style="{StaticResource Field}">
+            <Border x:Name="AccountField" Style="{StaticResource Field}">
                 <TextBox x:Name="AccountBox" MaxLength="32" BorderThickness="0" Background="Transparent" Padding="11,0"
                          VerticalContentAlignment="Center" AutomationProperties.Name="账户名"/>
             </Border>
@@ -73,7 +73,7 @@
                 </Border>
             </StackPanel>
             <TextBlock x:Name="PasswordLabel" Text="密码" Margin="0,18,0,7"/>
-            <Border Style="{StaticResource Field}">
+            <Border x:Name="PasswordField" Style="{StaticResource Field}">
                 <PasswordBox x:Name="Password" MaxLength="128" BorderThickness="0" Background="Transparent" Padding="11,0"
                              VerticalContentAlignment="Center" PasswordChar="●" AutomationProperties.Name="账户密码"/>
             </Border>
@@ -101,7 +101,7 @@
                 <TextBlock x:Name="Error" Foreground="#AB391F" FontSize="13" TextWrapping="Wrap"/>
                 <TextBlock x:Name="RegistrationSuccess" Foreground="#287B60" FontSize="13" TextWrapping="Wrap"/>
             </Grid>
-            <DockPanel Height="44">
+            <DockPanel x:Name="Actions" Height="44">
                 <Button x:Name="LogoutButton" Content="退出登录" Width="92" Margin="0,0,10,0"
                         Visibility="Collapsed" Click="Logout" ToolTip="退出当前账户并取消进行中的任务"/>
                 <Button x:Name="CancelButton" Content="取消" IsCancel="True" Width="94" Margin="0,0,12,0"/>

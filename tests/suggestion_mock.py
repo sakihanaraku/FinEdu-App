@@ -17,6 +17,7 @@ from pathlib import Path
 root = Path(os.environ["FINEDU_TEST_ROOT"])
 sys.path.insert(0, str(root / ".venv" / "Lib" / "site-packages"))
 import backend
+sys.path.insert(1, str(root))  # The real API imports authority.tokens from the repository root.
 backend.__path__ = [str(root / "backend")]
 
 import httpx
@@ -105,5 +106,5 @@ async def provider(request):
     return httpx.Response(200, json={"choices": [{"message": {"content": answer}, "finish_reason": "stop"}]})
 
 
-server.create_app = lambda token, vault: create_app(token, vault, httpx.MockTransport(provider))
+server.create_app = lambda token, vault, **kwargs: create_app(token, vault, httpx.MockTransport(provider), **kwargs)
 server.main()

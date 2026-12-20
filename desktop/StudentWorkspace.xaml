@@ -54,7 +54,7 @@
                             <TextBlock Text="本轮错题" Foreground="{StaticResource Teal}" FontWeight="SemiBold" Margin="0,12,0,4"/>
                             <TextBlock x:Name="RoundMistakes" TextWrapping="Wrap" LineHeight="22" Text="暂无记录"/>
                             <Expander x:Name="FeedbackPanel" Header="查看本次点评" Visibility="Collapsed" Margin="0,12,0,0">
-                                <local:MarkdownView x:Name="RoundFeedback" Margin="0,8,0,0"/>
+                                <local:MarkdownView Progressive="True" x:Name="RoundFeedback" Margin="0,8,0,0"/>
                             </Expander>
                         </StackPanel>
                     </ScrollViewer>
@@ -64,7 +64,7 @@
                 <DockPanel>
                     <TextBlock x:Name="ReportTitle" Text="AI 阶段评价" DockPanel.Dock="Top" Style="{StaticResource Heading}"/>
                     <TextBlock x:Name="ReportState" Style="{StaticResource Small}" DockPanel.Dock="Top" Margin="0,7,0,10"/>
-                    <local:MarkdownView x:Name="ReportBody"/>
+                    <local:MarkdownView Progressive="True" x:Name="ReportBody"/>
                 </DockPanel>
             </Border>
         </Grid>

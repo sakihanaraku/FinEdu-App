@@ -7,6 +7,7 @@ public partial class App : Application
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
+        Motion.Install();
         var service = new Backend();
         using var startup = new CancellationTokenSource();
         var login = new LoginWindow(service, startup.Token);

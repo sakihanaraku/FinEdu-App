@@ -23,6 +23,15 @@ public partial class SharingView : UserControl
     {
         InitializeComponent();
         ShareList.ItemsSource = resources;
+        Motion.ObserveText(SharingStatus, _ => Acknowledge(SharingStatus));
+        Motion.ObserveText(ShareEmpty, _ => Acknowledge(ShareEmpty));
+    }
+
+    /// <summary>Loading/save/error copy settles in with a short fade instead of hard-cutting.</summary>
+    private void Acknowledge(TextBlock text)
+    {
+        if (text.Text.Length == 0 || !IsLoaded || !text.IsVisible || !Motion.Enabled) return;
+        Motion.Enter(text, 3, Motion.Reveal);
     }
 
     internal void Open(ISharingService service, CancellationToken lifetime)

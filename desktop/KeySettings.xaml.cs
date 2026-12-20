@@ -21,11 +21,21 @@ public partial class KeySettings : UserControl
     internal KeySettings(Backend service, Status status, CancellationToken lifetime)
     {
         InitializeComponent();
+        Motion.ObserveText(Error, _ => Acknowledge(Error));
+        Motion.ObserveText(Message, _ => Acknowledge(Message));
+        Motion.OnShow(Editor);
         this.service = service;
         this.lifetime = lifetime;
         Current = status;
         ApplyStatus(status);
         if (NeedsSave(status)) BeginEdit(EditMode.Save);
+    }
+
+    /// <summary>Reveal fresh save/test/error copy in place; clearing text never starts a clock.</summary>
+    private void Acknowledge(TextBlock text)
+    {
+        if (text.Text.Length == 0 || !IsLoaded || !Motion.Enabled) return;
+        Motion.Enter(text, 3, Motion.Reveal);
     }
 
     private static bool NeedsSave(Status status) => !status.Configured || status.LoadError;

@@ -33,7 +33,7 @@
         <Border Background="#F3F6F6" Padding="18">
             <Border Background="White" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="12"
                     Padding="24,16,10,20" AutomationProperties.AutomationId="DocumentSurface">
-                <local:MarkdownView x:Name="Document" FontSize="15" AutomationProperties.AutomationId="DocumentContent"/>
+                <local:MarkdownView Progressive="True" x:Name="Document" FontSize="15" AutomationProperties.AutomationId="DocumentContent"/>
             </Border>
         </Border>
     </DockPanel>
