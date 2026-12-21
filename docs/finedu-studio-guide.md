@@ -1,12 +1,12 @@
-# FinEdu 使用与验收入口（第 4 / 5A / 5B / 6 阶段交付版）
+# FinEdu 使用与验收入口（六阶段 × 上游用量合并版）
 
-> 更新：2026-12-21。适用分支：`feat/finedu-six-phases` 当前工作区（保留历史改动，未提交、未推送）。
+> 更新：2026-12-21。当前运行分支：本地 `integration/finedu-upstream-e1b8d1a`（合并提交 `d1dcf36`，随后本地测试/文档提交见 `desktop/obj/merge-proof/report.md`）。原 `feat/finedu-six-phases` 指针 `e165c0b` 与备份分支均保留，未推送。
 > 旧的独立 Studio 窗口说明已过时，原文仅留档在 `desktop/obj/final-proof/archive/guide-before-c.md`。本版功能全部扩展在**原版 MainWindow** 内；没有启用 StudioWindow、NotebookWindow、EntryEditorWindow，也没有新增学习空间。
 
 ## 1. 启动与保护边界
 
-- **请运行本版独立发布**：`dist\FinEduFinal\FinEduApp.exe`。构建/发布日志在 `desktop/obj/final-proof/publish-final-c.out.txt`；本版 `FinEduApp.dll` 1,385,472 字节，SHA256 `0E54A460D7578713AC6235694EDD560C9AE2FF1F5B841F67AD51286978931B6F`。
-- 既有旧发布 `dist\Phase3`、`dist\FinEduApp` 未覆盖；没有停止、重启或覆盖用户正在使用的旧进程，没有读写真实账号数据/密钥，没有系统配置改动、提交或推送。
+- **请运行本版独立发布**：`dist\FinEduMerged\FinEduApp.exe`。构建/发布日志在 `desktop/obj/merge-proof/publish.out.txt`；本版 `FinEduApp.dll` 1,479,168 字节，SHA256 `DC159578D04838A4013EDA0FC09671AC804DBD001D9A0BD4FB2989C2FE68388E`。
+- 既有旧发布 `dist\Phase3`、`dist\FinEduFinal`、`dist\FinEduApp` 均原样保留，`FinEduFinal` 的 DLL 哈希仍为上版记录。没有停止、重启或覆盖用户正在使用的旧进程，没有读写真实账号数据/密钥，没有系统配置改动、联网或推送。历史证据仍留档在 `desktop/obj/final-proof/`，不覆盖。
 - 截图和自动化测试仅用 `tests/FinalChecks` 的隔离临时沙盒、合成学生/教师与进程内回环 `FakeStudio`，不请求真实在线模型或外网。真实在线 AI 行为本轮未验证。
 - 本地整理本/会话继续使用应用现有 Studio 存储与 DPAPI 加密逻辑；摘录正文、来源和图片不写入模型请求。
 
@@ -80,4 +80,11 @@
 - 截图是合成数据真实 WPF 渲染与隔离自动化验收，不是由真人操作真实桌面/真实账号/真实在线 AI 完成的人工验收；未验证真实模型视觉与文件消息、限流/断线恢复、真实系统文件保存对话框、剪贴板与真实用户进程中的启动行为。
 - 未对真实用户数据库/历史数据做迁移或压测；>100 条通过隔离合成数据验证。
 - 阶段 4/5 的个别交互只有既有实现/后端/局部检查支撑，详见上文各节「验证边界」；最终报告统一列明「已做/仅合成渲染/未实测」，不把部分覆盖说成全部通过。
-- 工作区改动保留，未提交、未推送；仅更新独立发布 `dist/FinEduFinal`。测试、截图、日志、旧指南/报告留档均在 `desktop/obj/final-proof/`。
+- 合并后六阶段功能与上游账户菜单动效、聊天菜单、输入框实际用量和离线布局共存；上方第七节是上一轮 C 的留档结论，不代表合并版未复测。合并版的新证据、截图与完整已测/局限见 `desktop/obj/merge-proof/report.md`；旧 `desktop/obj/final-proof/` 证据原样保留。
+
+## 8. 上游合并版：用量与引用共存
+
+- 启动仍请用 `dist\FinEduMerged\FinEduApp.exe`。新版登录账户菜单、聊天菜单、离线状态和用量栏保留；学习教练、练习生成、作业点评仍共用原聊天输入与切换追问流程。
+- 模型报告了实际用量后，教练输入卡底部显示「轮次数 · 步数」「Token · 缓存命中」「上下文占用」；未报告时显示占位，不推算、不额外调用模型。引用条在输入区上部，与用量行分行；半句引用不混入草稿。
+- 合并版用隔离合成数据重拍 8 张 1160×791 实际布局 WPF 渲染截图：`desktop/obj/merge-proof/screenshots/01-…07-*.png` 与新增 `08-merged-usage-and-quote.png`（真实测量的 1.2K Token、60% 缓存命中、0.8% 上下文与精确引用同时可见）。它们不是人工真实桌面操作截图。
+- `MotionChecks` 48 项、`FinalChecks` 16 项（新增实测用量＋引用共存）、`StudioChecks` 1066 项、`Phase3Checks` 8 项、`Phase3BChecks` 6 项、`StudyBriefChecks` 59 项通过；本地 Python 全套 335 项相较旧 C 基线多出的 4 项通过，失败/错误名单无新增。完整结果、发布哈希与局限以 `desktop/obj/merge-proof/report.md` 为准。
