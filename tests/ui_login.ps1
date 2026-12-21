@@ -1,8 +1,9 @@
 ﻿# Run in Windows PowerShell after a Release build, with other FinEdu instances closed.
 using namespace System.Windows.Automation
-param([switch]$UpdatePreviews, [switch]$StudyPreview, [string]$EvidenceDir, [switch]$ApprovalPreview, [switch]$SharingPreview, [switch]$OfflineCheck)
+param([switch]$UpdatePreviews, [switch]$PreviewOnly, [switch]$StudyPreview, [string]$EvidenceDir, [switch]$ApprovalPreview, [switch]$SharingPreview, [switch]$OfflineCheck)
 
 $ErrorActionPreference = 'Stop'
+if ($PreviewOnly -and !$UpdatePreviews) { throw '-PreviewOnly requires -UpdatePreviews.' }
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 $repo = Split-Path $PSScriptRoot
 $exe = Join-Path $repo 'desktop\bin\Release\net8.0-windows\FinEduApp.exe'
@@ -12,6 +13,47 @@ $repoBin = (Join-Path $repo 'desktop\bin').TrimEnd('\') + '\'
 $running = @(Get-Process FinEduApp -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($repoBin, [System.StringComparison]::OrdinalIgnoreCase) })
 if ($running.Count -gt 0) { throw 'Close FinEdu before testing.' }
 $data = New-Item -ItemType Directory -Path (Join-Path $env:TEMP ("FinEdu-login-" + [guid]::NewGuid()))
+if ($UpdatePreviews) {
+    # Seed deterministic test-only demo accounts for screenshot refreshes. This avoids first-run
+    # database creation side effects in restricted test environments; no real user data is copied.
+    $seedDatabase = @'
+import hashlib, os, sqlite3, sys
+from pathlib import Path
+root = Path(sys.argv[1]) / 'FinEduApp'
+root.mkdir(parents=True, exist_ok=True)
+db = sqlite3.connect(root / 'account.sqlite3')
+db.execute('PRAGMA foreign_keys = ON')
+db.execute('''CREATE TABLE accounts (
+    username TEXT PRIMARY KEY NOT NULL,
+    algorithm TEXT NOT NULL,
+    iterations INTEGER NOT NULL,
+    salt BLOB NOT NULL CHECK(length(salt) = 16),
+    password_hash BLOB NOT NULL CHECK(length(password_hash) = 32),
+    email TEXT COLLATE NOCASE UNIQUE
+)''')
+db.execute('''CREATE TABLE account_credentials (
+    username TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    encrypted_key BLOB,
+    encryption_version INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (username, provider),
+    FOREIGN KEY (username) REFERENCES accounts(username) ON DELETE CASCADE
+)''')
+for username in ('teacher', 'student'):
+    salt = os.urandom(16)
+    digest = hashlib.pbkdf2_hmac('sha256', username.encode(), salt, 600000, dklen=32)
+    db.execute('INSERT INTO accounts VALUES (?, ?, ?, ?, ?, NULL)',
+               (username, 'pbkdf2_sha256', 600000, salt, digest))
+db.execute('PRAGMA user_version = 3')
+db.commit()
+db.close()
+'@
+    $python = Join-Path $repo '.venv\Scripts\python.exe'
+    & $python -c $seedDatabase $data.FullName
+    if ($LASTEXITCODE -ne 0) { throw 'Could not prepare isolated screenshot account data.' }
+}
 $extraEnv = @{}
 if ($EvidenceDir) {
     $EvidenceDir = [IO.Path]::GetFullPath($EvidenceDir)
@@ -22,11 +64,7 @@ function Start-TestApp {
     $info = [Diagnostics.ProcessStartInfo]::new($exe)
     $info.UseShellExecute = $false
     $info.WorkingDirectory = $repo
-    $info.EnvironmentVariables['LOCALAPPDATA'] = $data.FullName
-    # Keep UIA geometry and preview screenshots at 96 DPI on high-DPI displays.
-    $info.EnvironmentVariables['__COMPAT_LAYER'] = 'DPIUNAWARE'
-    $info.EnvironmentVariables.Remove('FINEDU_DEEPSEEK_KEY')
-    foreach ($name in $extraEnv.Keys) { $info.EnvironmentVariables[$name] = $extraEnv[$name] }
+    $launchEnv = @{ LOCALAPPDATA = $data.FullName; __COMPAT_LAYER = 'DPIUNAWARE' }
     if ($ApprovalPreview -or $SharingPreview) {
         # Start the actual Release client against a test-only backend entry point in a private tree.
         $sandbox = $data.FullName
@@ -38,11 +76,29 @@ function Start-TestApp {
         Copy-Item "$repo\tests\approval_mock.py" "$sandbox\backend\__main__.py"
         $info.FileName = "$sandbox\bin\FinEduApp.exe"
         $info.WorkingDirectory = $sandbox
-        $info.EnvironmentVariables['FINEDU_TEST_ROOT'] = $repo
-        if ($SharingPreview) { $info.EnvironmentVariables['FINEDU_TEST_SHARING'] = '1' }
-        else { $info.EnvironmentVariables['FINEDU_DEEPSEEK_KEY'] = 'sk-unit-test-only' }
+        $launchEnv.FINEDU_TEST_ROOT = $repo
+        if ($SharingPreview) { $launchEnv.FINEDU_TEST_SHARING = '1' }
+        else { $launchEnv.FINEDU_DEEPSEEK_KEY = 'sk-unit-test-only' }
     }
-    [Diagnostics.Process]::Start($info)
+    $environmentNames = @('LOCALAPPDATA', '__COMPAT_LAYER', 'FINEDU_DEEPSEEK_KEY', 'FINEDU_TEST_ROOT',
+        'FINEDU_TEST_SHARING', 'FINEDU_MANAGED_POLICY', 'FINEDU_MANAGED_TRUST_KEY', 'FINEDU_REQUIRE_MANAGED')
+    $previousEnv = @{}
+    foreach ($name in $environmentNames) {
+        $previousEnv[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
+        if ($name -eq 'FINEDU_DEEPSEEK_KEY') { [Environment]::SetEnvironmentVariable($name, $null, 'Process') }
+    }
+    foreach ($name in $launchEnv.Keys) { [Environment]::SetEnvironmentVariable($name, $launchEnv[$name], 'Process') }
+    foreach ($name in $extraEnv.Keys) { [Environment]::SetEnvironmentVariable($name, $extraEnv[$name], 'Process') }
+    try { return [Diagnostics.Process]::Start($info) }
+    finally {
+        foreach ($name in $environmentNames) { [Environment]::SetEnvironmentVariable($name, $previousEnv[$name], 'Process') }
+        foreach ($name in $launchEnv.Keys) {
+            if ($name -notin $environmentNames) { [Environment]::SetEnvironmentVariable($name, $null, 'Process') }
+        }
+        foreach ($name in $extraEnv.Keys) {
+            if ($name -notin $environmentNames -and $name -notin $launchEnv.Keys) { [Environment]::SetEnvironmentVariable($name, $null, 'Process') }
+        }
+    }
 }
 
 function Wait-For([scriptblock]$check, $message) {
@@ -216,6 +272,8 @@ using System.Runtime.InteropServices;
 public class FinEduPreview {
     [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr window, IntPtr dc, uint flags);
     [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr window, out System.Drawing.Rectangle rect);
+    public struct RECT { public int Left, Top, Right, Bottom; }
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr window, out RECT rect);
 }
 '@ -ReferencedAssemblies System.Drawing
     }
@@ -234,6 +292,37 @@ public class FinEduPreview {
     }
     try { $image.Save($path, [Drawing.Imaging.ImageFormat]::Png) }
     finally { $image.Dispose() }
+}
+
+function Save-ScreenShot($path, $target = $null) {
+    if (!('FinEduPreview' -as [type])) { throw 'Save-Shot must initialize FinEduPreview first.' }
+    Start-Sleep -Milliseconds 400
+    $window = if ($target) { [IntPtr]$target.Current.NativeWindowHandle } else { [IntPtr]$root.Current.NativeWindowHandle }
+    $bounds = New-Object FinEduPreview+RECT
+    if (![FinEduPreview]::GetWindowRect($window, [ref]$bounds)) { throw 'No window bounds.' }
+    $width = $bounds.Right - $bounds.Left
+    $height = $bounds.Bottom - $bounds.Top
+    if ($width -le 0 -or $height -le 0) { throw 'Invalid window bounds.' }
+    $image = [Drawing.Bitmap]::new($width, $height)
+    $graphics = [Drawing.Graphics]::FromImage($image)
+    try { $graphics.CopyFromScreen($bounds.Left, $bounds.Top, 0, 0, [Drawing.Size]::new($width, $height)) }
+    finally { $graphics.Dispose() }
+    try { $image.Save($path, [Drawing.Imaging.ImageFormat]::Png) }
+    finally { $image.Dispose() }
+}
+
+function Save-PreviewScreen($name) {
+    if (!$UpdatePreviews) { return }
+    $target = Join-Path $repo $name
+    $null = New-Item -ItemType Directory -Force -Path (Split-Path -Parent $target)
+    Save-ScreenShot $target
+}
+
+function Save-PreviewWindow($name, $window) {
+    if (!$UpdatePreviews) { return }
+    $target = Join-Path $repo $name
+    $null = New-Item -ItemType Directory -Force -Path (Split-Path -Parent $target)
+    Save-Shot $target $window
 }
 
 function Save-Preview($name) {
@@ -677,6 +766,40 @@ print(b64url_encode(public))
         throw 'Expected only the signed-in, no-key workspace.'
     }
     Save-Preview 'images\FinEdu-preview.png'
+    if ($UpdatePreviews) {
+        # Capture the account popup with the real screen compositor (PrintWindow omits WPF Popup windows).
+        Click Account
+        $null = Wait-For { Find-MenuItem AccountMenuSettings } 'account menu preview'
+        Save-PreviewScreen 'images\FinEdu-account-menu.png'
+        Click-Menu AccountMenuSettings
+        $settingsWindowCondition = [AndCondition]::new(
+            [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::Window),
+            [PropertyCondition]::new([AutomationElement]::NameProperty, '设置'))
+        $settingsPreview = Wait-For { $root.FindFirst([TreeScope]::Descendants, $settingsWindowCondition) } 'settings window preview'
+        $settingsNav = $settingsPreview.FindFirst([TreeScope]::Descendants,
+            [PropertyCondition]::new([AutomationElement]::AutomationIdProperty, 'SettingsNav'))
+        $aboutItems = @($settingsNav.FindAll([TreeScope]::Descendants,
+            [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::ListItem)))
+        if ($aboutItems.Count -lt 5) { throw 'About navigation item missing.' }
+        $aboutItems[$aboutItems.Count - 1].GetCurrentPattern([SelectionItemPattern]::Pattern).Select()
+        $null = Wait-For { $settingsPreview.FindFirst([TreeScope]::Descendants,
+            [PropertyCondition]::new([AutomationElement]::AutomationIdProperty, 'License0')) } 'About licenses preview'
+        $settingsScroll = $settingsPreview.FindFirst([TreeScope]::Descendants,
+            [PropertyCondition]::new([AutomationElement]::AutomationIdProperty, 'SettingsPageScroll'))
+        $pageScroll = $settingsScroll.GetCurrentPattern([ScrollPattern]::Pattern)
+        $pageScroll.SetScrollPercent([ScrollPattern]::NoScroll, 48)
+        Save-PreviewWindow 'images\FinEdu-about-licenses.png' $settingsPreview
+        $pageScroll.SetScrollPercent([ScrollPattern]::NoScroll, 100)
+        Save-PreviewWindow 'images\FinEdu-license-list.png' $settingsPreview
+        $settingsPreview.GetCurrentPattern([WindowPattern]::Pattern).Close()
+        $null = Wait-For { Is-Shown Prompt } 'return from About preview'
+        if ($PreviewOnly) {
+            $null = $app.CloseMainWindow()
+            Assert-Exit
+            'README screenshots updated.'
+            return
+        }
+    }
     Click SharingButton
     $null = Wait-For { (Find-Control ShareEmpty).Current.Name -eq '共享服务尚未接入' } 'sharing not installed'
     if ((Find-Control ShareNew).Current.IsEnabled) { throw 'Posting available without a sharing server.' }

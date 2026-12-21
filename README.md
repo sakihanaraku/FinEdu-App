@@ -48,6 +48,8 @@ FinEdu 是一款 Windows 桌面应用。学生可以围绕同一个问题连续�
 
 默认每次启动都需要登录，验证成功后才打开主窗口。登录页会记录本机成功登录过的全部账户名（%LOCALAPPDATA%\FinEduApp\login-history.json，仅保存用户名、不保存密码）；点击账户名右侧的下拉按钮或按 Down 可选择历史账户，选择后自动填入账户名并清空密码，仍需重新输入密码。登录页可勾选「记住登录信息」：账户名和密码使用当前 Windows 账户的 DPAPI 加密保存在 `%LOCALAPPDATA%\FinEduApp\login-settings.json`，下次启动自动回填；再勾选「自动登录」，下次启动会直接用已记住的账户登录并打开主窗口，仅勾选「记住登录信息」时仍需点击「登录」。登录后可在「设置 → 通用设置」关闭「自动登录」，关闭后下次启动回到登录页并保留已回填的账户名和密码；取消「记住登录信息」或登录时不勾选它会清除已保存的登录信息。注册表单不显示这两个选项，也不会改动已保存的登录信息。自动登录失败时会关闭自动登录并回到登录页，重新输入密码后登录。密码错误可以在原页重试；本地服务启动失败时可点击「重新连接」。取消或关闭启动登录页会退出应用。进入主窗口后，点击左下角账户打开账户菜单，可选择「设置」或「退出登录」（按 `Ctrl + ,` 也可直接打开设置）；「退出登录」会取消进行中的任务、清理该会话未完成的共享上传、清除本次运行的密钥状态并重新打开登录页，需要切换账户时在登录页用另一账户登录即可。在登录页点击「取消」则停在未登录主窗口（模式入口隐藏、输入区禁用），再点左下角账户可重新登录。
 
+![账户菜单：设置与退出登录](images/FinEdu-account-menu.png)
+
 学生界面将三个入口等宽排列，侧栏另有「最近状态」。切换账户时清空当前输入，按账户显示本次运行中的会话；从教师专属模式切到学生时进入「学习教练」。学习工作区与学习档案仅允许学生账户访问，查询和取消任务也校验所属账户；内置 `teacher` 提交学习教练任务会被拒绝（403）。
 
 **离线使用**：登录窗口不再提供登录方式选择。输入账户名和密码后，应用会自动做连接测试：在线服务可响应时完成在线登录并刷新本机离线授权（教师、学生均 30 天）；服务未响应时自动切换为离线登录，仅查看本机个人资料，仍需本机密码。侧栏显示剩余时间；到期自动锁定，离线登录不续期、不延长授权。
@@ -349,8 +351,11 @@ dotnet build desktop\FinEduApp.csproj -c Release
 # 离线测试：不需要真实密钥，不调用付费模型
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 
-# 登录界面回归（先关闭 FinEdu；使用临时数据目录，不继承 DeepSeek 密钥）
-powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\ui_login.ps1
+# 只刷新 README 截图（先关闭 FinEdu；使用独立测试数据，只生成截图，不执行后续完整 UI 回归）
+powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\ui_login.ps1 -UpdatePreviews -PreviewOnly
+
+# 完整登录 UI 回归，并同步刷新界面截图
+powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\ui_login.ps1 -UpdatePreviews
 
 # 登录/注册切换 + 学生工作区/学习记忆 + 学习教练与学习档案 UIA 冒烟（先验证同窗口登录与注册切换、注册表单校验、注册后登录与账户隔离；无夹具首启：记忆空态无手动入口、教练欢迎区/示例/提示词回填 → 写入夹具后：教练欢迎区、主窗口内学习档案视图六页签、周报内嵌预览/导出 Word、记忆查看/删除 → 重启保留与错题切换），并重截 images/FinEdu-student.png、images/FinEdu-workspace.png、images/FinEdu-coach.png、images/FinEdu-archive.png
 powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\ui_login.ps1 -StudyPreview
@@ -367,7 +372,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\ui_multimodal.ps1 -E
 # 共享平台回归（路由契约、本机持久化与真实后端进程重启；使用隔离临时账户目录，不写真实用户数据）
 .\.venv\Scripts\python.exe -m unittest tests.test_sharing tests.test_sharing_persistence tests.test_sharing_restart -v
 
-# 可选：-UpdatePreviews 另重截 images/FinEdu-login.png、images/FinEdu-register.png、images/FinEdu-preview.png（也重截 images/FinEdu-student.png、images/FinEdu-workspace.png、images/FinEdu-coach.png、images/FinEdu-archive.png）；-EvidenceDir <目录> 另存 16 张流程截图（01–04 学习记忆，05–16 学习教练/学习档案/周报/返回教练）
+# 可选：-UpdatePreviews 重截 images/FinEdu-login.png、images/FinEdu-register.png、images/FinEdu-preview.png、images/FinEdu-account-menu.png、images/FinEdu-about-licenses.png、images/FinEdu-license-list.png（也重截 images/FinEdu-student.png、images/FinEdu-workspace.png、images/FinEdu-coach.png、images/FinEdu-archive.png）；加 -PreviewOnly 只生成这些截图、不执行完整 UI 回归；-EvidenceDir <目录> 另存 16 张流程截图（01–04 学习记忆，05–16 学习教练/学习档案/周报/返回教练）
 
 # 启动桌面应用；无需另行启动 Uvicorn
 .\Start.cmd
@@ -399,7 +404,7 @@ Python 离线测试共 282 项（service 24、framing 5、metadata 5、auth 19�
 | [多模态后端](backend/multimodal.py) · [多模态客户端](desktop/Multimodal.cs) | 模型能力解析、附件校验/配额/TTL、图片与文件内容块、Files API 上传与离线拒绝；输入框「＋」菜单与附件条 |
 | [学习工作区存储](backend/workspace.py) · [学生工作区界面](desktop/StudentWorkspace.xaml) | 成绩、评价与学习记忆的 DPAPI 存储、旧 500 字笔记迁移；记忆列表与删除界面（无手动添加） |
 | [学习教练与学习档案后端](backend/study.py) · [学习方法论 Skill](backend/skills/study-coach/SKILL.md) · [学习档案视图](desktop/StudyArchiveView.xaml) · [学习档案视图逻辑](desktop/StudyArchiveView.xaml.cs) | 七步学习闭环 Skill 的加载与提示词构建、`FINEDU_STUDY:` 隐藏指令剥离/六种档案 op 校验与写入、`/study/archive` 读取；主窗口内学习档案视图只读查看、内嵌周报预览与导出 Word、打开档案文件夹 |
-| [预览截图](images/) | README 展示用界面截图：主界面、登录页、注册页、学生工作区、最近状态与学习记忆、学习教练、学习档案、子代理工作流、教师备课工作流、会话菜单、思考滑块（`FinEdu-chat.png` 为多轮对话补充图） | UI 改动后用 `tests/ui_login.ps1` 重截同名文件（`-StudyPreview` / `-UpdatePreviews`）；目录名保持 `images/` |
+| [预览截图](images/) | README 展示用界面截图：主界面（`FinEdu-preview.png`）、账户菜单（`FinEdu-account-menu.png`）、关于页 llama.cpp 声明与许可证列表（`FinEdu-about-licenses.png`）及可折叠的许可证全文截图（`FinEdu-license-list.png`）、登录页、注册页、学生工作区、最近状态与学习记忆、学习教练、学习档案、子代理工作流、教师备课工作流、会话菜单、思考滑块（`FinEdu-chat.png` 为多轮对话补充图） | UI 改动后运行 `tests/ui_login.ps1 -UpdatePreviews` 重截主界面、账户菜单与关于页图；`-StudyPreview` / `-UpdatePreviews` 重截学习相关截图；目录名保持 `images/` |
 | [学习教练测试](tests/test_study.py) · [学习记忆测试](tests/test_memory.py) · [学习工作区测试](tests/test_workspace.py) | 学习教练/学习档案 23 项、内嵌 MCP 学习记忆 18 项、学习工作区 6 项离线回归测试 |
 | [建议协议](backend/suggestion.py) · [建议文本与设置](desktop/SuggestionText.cs) | 智能输入建议：`FINEDU_SUGGESTION:` 标记的校验与剥离、任务视图的可选 `suggestion` 字段；输入框内 Ghost Text 与「Tab 填入」键帽、截断与设置持久化；测试见 `tests/test_suggestion.py` 与 `tests/ui_suggestion.ps1` |
 | [账户与凭据](backend/accounts.py) · [密钥存储](backend/vault.py) · [凭据测试](tests/test_credentials.py) · [密钥 UIA 冒烟](tests/ui_key.ps1) | 本地账户注册与认证、`account_credentials` 按账户加密保存密钥与旧 `secret.dpapi` 迁移、DPAPI 与回归测试 |
@@ -423,5 +428,14 @@ Python 离线测试共 282 项（service 24、framing 5、metadata 5、auth 19�
 ## 许可与维护
 
 FinEdu 使用 [MIT 许可](LICENSE)。Markdown 和数学公式分别基于 Markdig 与 WpfMath，本地问答的推理内核基于 llama.cpp（随仓源码固定为上游 b6500，MIT License，Copyright (c) 2023-2024 The ggml authors）。思考滑块的浅色轨道、白色圆钮与交互仅风格参考 Codex，不参考或移植其他开源项目；青蓝紫波带和落档动效由 WPF 自绘。第三方来源、修改说明和许可见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)；应用内「设置 → 关于 FinEdu」页列出 llama.cpp 声明，并可展开查看 FinEdu 本程序与 Markdig、WpfMath / XamlMath.Shared、llama.cpp、.NET 8 / WPF 的许可证全文。
+
+![关于 FinEdu：llama.cpp 声明与许可证列表](images/FinEdu-about-licenses.png)
+
+<details>
+<summary>查看许可证全文列表</summary>
+
+![FinEdu 本程序与依赖许可证全文列表](images/FinEdu-license-list.png)
+
+</details>
 
 查看[更新日志](CHANGELOG.md)了解版本变化；参与维护前，请阅读[交接文档](HANDOVER.md)中的接口约定、数据保护要求和界面验证步骤。
