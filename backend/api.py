@@ -1057,7 +1057,7 @@ def create_app(token: str, vault: Vault, transport=None,
             attachments=list(drafts), workspace=ctx.workspace if plan['role'] == 'student' else None)
         try:
             job = scheduler.submit(
-                ctx.key, data.mode, plan['prompt'], Generation(model.id, data.effort, model.limit),
+                ctx.key, data.mode, plan['prompt'], Generation(model.id, data.effort, model.limit, model.context_window),
                 history=plan['history'], workflow=False, owner=owner, workspace=None, attachments=tuple(drafts),
                 studio=studio_job, on_job_done=save_studio_job)
         except asyncio.QueueFull:
@@ -1109,7 +1109,7 @@ def create_app(token: str, vault: Vault, transport=None,
             try:
                 job = scheduler.submit(
                     ctx.key, data.mode, data.prompt,
-                    Generation(model.id, data.effort, model.limit),
+                    Generation(model.id, data.effort, model.limit, model.context_window),
                     history=[{'role': m.role, 'content': m.content} for m in data.history],
                     workflow=data.workflow,
                     owner=owner, workspace=ctx.workspace, attachments=drafts)

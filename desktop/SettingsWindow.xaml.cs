@@ -17,6 +17,7 @@ public partial class SettingsWindow : Window
         new("密钥设置", "\uE72E", "keys"),
         new("智能输入建议", "\uE945", "suggestion"),
         new("推理设置", "\uE950", "inference"),
+        new("通用设置", "\uE713", "general"),
         new("关于 FinEdu", "\uE946", "about")
     ];
 
@@ -25,6 +26,7 @@ public partial class SettingsWindow : Window
     private readonly CancellationToken lifetime;
     private KeySettings? keyPage;
     private FrameworkElement? aboutPage;
+    private FrameworkElement? generalPage;
     private FrameworkElement? suggestionPage;
     private CheckBox? suggestionToggle;
     private TextBlock? suggestionSaved;
@@ -43,7 +45,7 @@ public partial class SettingsWindow : Window
         this.lifetime = lifetime;
         initial = status;
         Current = status;
-        Nav.ItemsSource = service.Offline ? Pages.Where(p => p.Key == "inference").ToArray() : Pages;
+        Nav.ItemsSource = service.Offline ? Pages.Where(p => p.Key is "inference" or "general").ToArray() : Pages;
         Nav.SelectedIndex = 0;
         initialized = true;
         Select((NavPage)Nav.SelectedItem);
@@ -62,8 +64,10 @@ public partial class SettingsWindow : Window
             "keys" => keyPage ??= CreateKeyPage(),
             "suggestion" => suggestionPage ??= CreateSuggestionPage(),
             "inference" => CreateInferencePage(),
+            "general" => generalPage ??= CreateGeneralPage(),
             _ => aboutPage ??= CreateAboutPage()
         };
+        PageScroll.ScrollToTop();
         if (IsLoaded) Motion.Enter(Page, 8, Motion.Page);
     }
 
@@ -82,8 +86,9 @@ public partial class SettingsWindow : Window
         var picker = new ComboBox
         {
             ItemsSource = new[] { "自动（推荐）", "CUDA · NVIDIA 显卡", "Vulkan · 兼容显卡", "CPU · 处理器" },
-            SelectedIndex = Array.IndexOf(options, service.Engine), MinWidth = 260,
-            HorizontalAlignment = HorizontalAlignment.Left, Padding = new Thickness(10, 7, 10, 7)
+            SelectedIndex = Array.IndexOf(options, service.Engine),
+            Style = (Style)FindResource("EnginePicker"),
+            HorizontalAlignment = HorizontalAlignment.Left
         };
         AutomationProperties.SetAutomationId(picker, "InferenceEngine");
         AutomationProperties.SetName(picker, "离线问答引擎");
@@ -118,7 +123,7 @@ public partial class SettingsWindow : Window
             : "尚无运行记录。离线提问后，可在这里查看实际使用的引擎。");
         AutomationProperties.SetAutomationId(actual, "InferenceProfile");
         panel.Children.Add(actual);
-        return new ScrollViewer { Content = panel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        return panel;
     }
 
     private FrameworkElement CreateSuggestionPage()
@@ -216,6 +221,105 @@ public partial class SettingsWindow : Window
         return view;
     }
 
+    private FrameworkElement CreateGeneralPage()
+    {
+        var ink = (Brush)FindResource("Ink");
+        var muted = (Brush)FindResource("Muted");
+        var teal = (Brush)FindResource("Teal");
+        var line = (Brush)FindResource("Line");
+        var errorBrush = new SolidColorBrush(Color.FromRgb(0xAB, 0x39, 0x1F));
+        var panel = new StackPanel { MaxWidth = 480, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top };
+        var title = new TextBlock { Text = "通用设置", FontSize = 19, FontWeight = FontWeights.Bold, Foreground = ink };
+        AutomationProperties.SetAutomationId(title, "GeneralPageTitle");
+        panel.Children.Add(title);
+        panel.Children.Add(new TextBlock
+        {
+            Text = "管理登录与启动选项。设置只保存在本机。",
+            Margin = new Thickness(0, 8, 0, 14), Foreground = muted, FontSize = 13, TextWrapping = TextWrapping.Wrap
+        });
+
+        var settings = LoginSettings.Load();
+        var hasSavedLogin = settings.HasSavedLogin;
+        if (hasSavedLogin)
+        {
+            using var savedPassword = settings.ReadPassword();
+            hasSavedLogin = savedPassword is { Length: > 0 };
+        }
+        var info = new TextBlock
+        {
+            Text = hasSavedLogin
+                ? $"已记住的账号：{settings.Username}。密码使用当前 Windows 账户加密保存在本机。"
+                : "尚未记住登录信息。请先在登录页勾选「记住登录信息」并登录。",
+            Margin = new Thickness(0, 0, 0, 14), Foreground = muted, FontSize = 13, TextWrapping = TextWrapping.Wrap
+        };
+        AutomationProperties.SetAutomationId(info, "RememberedLoginInfo");
+        panel.Children.Add(info);
+
+        var toggle = new CheckBox
+        {
+            IsChecked = hasSavedLogin && settings.AutoLogin,
+            IsEnabled = hasSavedLogin,
+            Style = (Style)FindResource("Switch"),
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        AutomationProperties.SetAutomationId(toggle, "GeneralAutoLogin");
+        AutomationProperties.SetName(toggle, "自动登录");
+        AutomationProperties.SetHelpText(toggle, "下次打开 FinEdu 时自动使用已记住的账号和密码登录。");
+        var status = new TextBlock
+        {
+            Text = hasSavedLogin ? (settings.AutoLogin ? "下次启动将自动登录。" : "下次启动不会自动登录。") : "",
+            MinHeight = 17, Margin = new Thickness(2, 8, 0, 0), FontSize = 12, Foreground = teal
+        };
+        AutomationProperties.SetAutomationId(status, "GeneralAutoLoginStatus");
+
+        var updating = false;
+        void Toggled(object? sender, RoutedEventArgs e)
+        {
+            if (updating) return;
+            var enabled = toggle.IsChecked == true;
+            try
+            {
+                settings.SetAutoLogin(enabled);
+                status.Foreground = teal;
+                status.Text = enabled ? "已开启自动登录。" : "已关闭自动登录。";
+                Motion.Appear(status, Motion.Feedback);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
+            {
+                updating = true;
+                toggle.IsChecked = !enabled;
+                updating = false;
+                status.Foreground = errorBrush;
+                status.Text = "保存失败，已保留原设置。";
+                Motion.Appear(status, Motion.Feedback);
+            }
+        }
+        toggle.Checked += Toggled;
+        toggle.Unchecked += Toggled;
+
+        var row = new Grid();
+        row.ColumnDefinitions.Add(new ColumnDefinition());
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var label = new StackPanel();
+        label.Children.Add(new TextBlock { Text = "自动登录", FontWeight = FontWeights.SemiBold, FontSize = 13, Foreground = ink });
+        label.Children.Add(new TextBlock
+        {
+            Text = "下次打开 FinEdu 时自动使用已记住的账号和密码登录。关闭后仍会保留已记住的登录信息。",
+            Margin = new Thickness(0, 5, 16, 0), FontSize = 12, Foreground = muted, TextWrapping = TextWrapping.Wrap
+        });
+        row.Children.Add(label);
+        row.Children.Add(toggle);
+        Grid.SetColumn(toggle, 1);
+        panel.Children.Add(new Border
+        {
+            Background = new SolidColorBrush(Color.FromRgb(0xF3, 0xF6, 0xF6)),
+            BorderBrush = line, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(10),
+            Padding = new Thickness(14, 12, 14, 12), Child = row
+        });
+        panel.Children.Add(status);
+        return panel;
+    }
+
     private FrameworkElement CreateAboutPage()
     {
         var meta = AppMeta.Load();
@@ -240,10 +344,60 @@ public partial class SettingsWindow : Window
             "对话与任务记录只保存在内存中，关闭应用后即清空。"
         ]));
         panel.Children.Add(AboutCard(ink, muted, line, "第三方许可", [
-            "Markdown 与 LaTeX 渲染使用 Markdig、WpfMath 等开源组件，许可与来源说明见仓库 THIRD_PARTY_NOTICES.md。",
+            "本地离线问答基于 llama.cpp（上游标签 b6500，MIT License，Copyright (c) 2023-2024 The ggml authors）。FinEdu 的离线问答 worker（server-c/local-ai/main.c）为项目自研代码，通过私有管道调用并静态链接随仓的 llama.cpp / ggml 源码（server-c/third_party/llama.cpp）。",
+            "离线模型权重（GGUF）与推理引擎资产（CUDA、Vulkan 运行库等）由各自提供方另行许可，不适用 FinEdu 的 MIT 许可。",
+            "Markdown 与 LaTeX 渲染使用 Markdig、WpfMath / XamlMath.Shared 等开源组件；.NET 8 与 WPF 运行时由 .NET Foundation 以 MIT 许可发布。",
             "思考档位滑块为项目自有 WPF 自绘设计，仅风格参考 Codex，不参考或移植其他开源项目。"
         ]));
+        panel.Children.Add(new TextBlock
+        {
+            Text = "许可证全文", Margin = new Thickness(0, 20, 0, 4),
+            FontWeight = FontWeights.SemiBold, FontSize = 13, Foreground = ink
+        });
+        panel.Children.Add(new TextBlock
+        {
+            Text = "以下为本程序与各依赖程序的许可证原文，点击标题展开，可选中复制。来源与版本说明见仓库 THIRD_PARTY_NOTICES.md。",
+            Margin = new Thickness(0, 0, 0, 8), FontSize = 12, Foreground = muted, TextWrapping = TextWrapping.Wrap
+        });
+        for (var i = 0; i < Licenses.All.Length; i++)
+            panel.Children.Add(LicenseCard(Licenses.All[i], i, ink, muted));
         return panel;
+    }
+
+    private Expander LicenseCard(LicenseDocument doc, int index, Brush ink, Brush muted)
+    {
+        var header = new StackPanel();
+        header.Children.Add(new TextBlock { Text = doc.Title, FontWeight = FontWeights.SemiBold, FontSize = 13, Foreground = ink });
+        header.Children.Add(new TextBlock { Text = doc.License, Margin = new Thickness(0, 3, 0, 0), FontSize = 11.5, Foreground = muted });
+        var body = new TextBox
+        {
+            Text = doc.Body,
+            IsReadOnly = true,
+            IsReadOnlyCaretVisible = false,
+            AcceptsReturn = true,
+            BorderThickness = new Thickness(0),
+            Background = Brushes.Transparent,
+            Padding = new Thickness(0),
+            FontFamily = new FontFamily("Consolas"),
+            FontSize = 11.5,
+            Foreground = new SolidColorBrush(Color.FromRgb(0x3F, 0x59, 0x5E)),
+            TextWrapping = TextWrapping.Wrap,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            FocusVisualStyle = null
+        };
+        AutomationProperties.SetAutomationId(body, $"LicenseText{index}");
+        AutomationProperties.SetName(body, $"{doc.Title} 许可证全文");
+        var expander = new Expander
+        {
+            Style = (Style)FindResource("LicenseExpander"),
+            Header = header,
+            Content = body,
+            IsExpanded = false
+        };
+        AutomationProperties.SetAutomationId(expander, $"License{index}");
+        AutomationProperties.SetName(expander, $"{doc.Title}，{doc.License}");
+        return expander;
     }
 
     private static Border AboutCard(Brush ink, Brush muted, Brush line, string title, string[] lines)

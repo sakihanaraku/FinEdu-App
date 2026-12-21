@@ -17,8 +17,7 @@
             </Style.Triggers>
         </Style>
     </UserControl.Resources>
-    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
-        <StackPanel MaxWidth="480" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="0,0,8,0">
+        <StackPanel MaxWidth="480" HorizontalAlignment="Left" VerticalAlignment="Top">
             <TextBlock Text="DeepSeek 密钥" FontSize="19" FontWeight="Bold"/>
             <TextBlock x:Name="State" Margin="0,8,0,6" Foreground="{StaticResource Teal}" FontSize="16" FontWeight="SemiBold"
                        TextWrapping="Wrap" AutomationProperties.AutomationId="KeyStateLabel"/>
@@ -80,5 +79,4 @@
                        AutomationProperties.AutomationId="KeyDeveloperNote"
                        Text="开发者兼容：启动前设置环境变量 FINEDU_DEEPSEEK_KEY 仍可作为密钥来源之一。密钥经当前 Windows 账户的 DPAPI 与登录口令派生的熵加密后保存在本机，没有正确的账户口令无法解开。"/>
         </StackPanel>
-    </ScrollViewer>
 </UserControl>

@@ -61,6 +61,215 @@
                 </Setter.Value>
             </Setter>
         </Style>
+        <Style x:Key="EngineOption" TargetType="ComboBoxItem">
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+            <Setter Property="Foreground" Value="{StaticResource Ink}"/>
+            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+            <Setter Property="Padding" Value="12,9"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ComboBoxItem">
+                        <Border x:Name="Row" Background="Transparent" CornerRadius="8"
+                                Padding="{TemplateBinding Padding}" SnapsToDevicePixels="True">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <ContentPresenter VerticalAlignment="Center"/>
+                                <Path x:Name="Check" Grid.Column="1" Width="14" Height="11" Margin="10,0,0,0"
+                                      HorizontalAlignment="Center" VerticalAlignment="Center"
+                                      Data="M 2,5.5 L 5.5,9 L 12,2" Stretch="None" Stroke="{StaticResource Teal}"
+                                      StrokeThickness="1.7" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                      StrokeLineJoin="Round" Visibility="Hidden"/>
+                            </Grid>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsHighlighted" Value="True">
+                                <Setter TargetName="Row" Property="Background" Value="#F0F7F6"/>
+                            </Trigger>
+                            <Trigger Property="IsSelected" Value="True">
+                                <Setter TargetName="Row" Property="Background" Value="#E2F2EE"/>
+                                <Setter Property="Foreground" Value="{StaticResource Teal}"/>
+                                <Setter Property="FontWeight" Value="SemiBold"/>
+                                <Setter TargetName="Check" Property="Visibility" Value="Visible"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="Row" Property="Opacity" Value="0.5"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="EnginePicker" TargetType="ComboBox">
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+            <Setter Property="Foreground" Value="{StaticResource Ink}"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="MinWidth" Value="320"/>
+            <Setter Property="Height" Value="46"/>
+            <Setter Property="MaxDropDownHeight" Value="236"/>
+            <Setter Property="ItemContainerStyle" Value="{StaticResource EngineOption}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ComboBox">
+                        <Grid x:Name="Root" SnapsToDevicePixels="True">
+                            <Border x:Name="Surface" Background="#F7FAFA" BorderBrush="#C9D8DA" BorderThickness="1"
+                                    CornerRadius="10">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <ContentPresenter Margin="15,0,8,0" VerticalAlignment="Center"
+                                                      IsHitTestVisible="False" RecognizesAccessKey="True"
+                                                      Content="{TemplateBinding SelectionBoxItem}"
+                                                      ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"
+                                                      ContentTemplateSelector="{TemplateBinding ItemTemplateSelector}"
+                                                      ContentStringFormat="{TemplateBinding SelectionBoxItemStringFormat}"/>
+                                    <Border x:Name="ArrowBadge" Grid.Column="1" Width="28" Height="28" Margin="0,0,8,0"
+                                            VerticalAlignment="Center" Background="#E2F1EE" CornerRadius="8">
+                                        <Path x:Name="Chevron" Width="9" Height="6.5" HorizontalAlignment="Center"
+                                              VerticalAlignment="Center" Data="M 1,1.5 L 4.5,5 L 8,1.5" Stretch="None"
+                                              Stroke="{StaticResource Teal}" StrokeThickness="1.6"
+                                              StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                                              RenderTransformOrigin="0.5,0.5">
+                                            <Path.RenderTransform>
+                                                <RotateTransform Angle="0"/>
+                                            </Path.RenderTransform>
+                                        </Path>
+                                    </Border>
+                                </Grid>
+                            </Border>
+                            <Border x:Name="FocusOutline" BorderBrush="Transparent" BorderThickness="2"
+                                    CornerRadius="10" IsHitTestVisible="False"/>
+                            <ToggleButton x:Name="DropDownToggle" Focusable="False" ClickMode="Press"
+                                          IsChecked="{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}">
+                                <ToggleButton.Template>
+                                    <ControlTemplate TargetType="ToggleButton">
+                                        <Border Background="Transparent"/>
+                                    </ControlTemplate>
+                                </ToggleButton.Template>
+                            </ToggleButton>
+                            <Popup x:Name="PART_Popup" AllowsTransparency="True" Focusable="False" Placement="Bottom"
+                                   VerticalOffset="3" PopupAnimation="Fade" IsOpen="{TemplateBinding IsDropDownOpen}">
+                                <Grid x:Name="DropDownHost" MinWidth="{TemplateBinding ActualWidth}" Margin="10,2,10,12">
+                                    <Border Background="White" BorderBrush="#CADCDD" BorderThickness="1" CornerRadius="12"
+                                            Padding="5" SnapsToDevicePixels="True">
+                                        <Border.Effect>
+                                            <DropShadowEffect Color="#0B2B30" BlurRadius="18" ShadowDepth="4"
+                                                              Direction="270" Opacity="0.16"/>
+                                        </Border.Effect>
+                                        <ScrollViewer MaxHeight="{TemplateBinding MaxDropDownHeight}"
+                                                      VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                                                      Focusable="False">
+                                            <StackPanel IsItemsHost="True" KeyboardNavigation.DirectionalNavigation="Contained"/>
+                                        </ScrollViewer>
+                                    </Border>
+                                </Grid>
+                            </Popup>
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Surface" Property="Background" Value="#F0F8F6"/>
+                                <Setter TargetName="Surface" Property="BorderBrush" Value="#7FB8B0"/>
+                                <Setter TargetName="ArrowBadge" Property="Background" Value="#D6ECE7"/>
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocusWithin" Value="True">
+                                <Setter TargetName="FocusOutline" Property="BorderBrush" Value="#78B9B0"/>
+                            </Trigger>
+                            <Trigger Property="IsDropDownOpen" Value="True">
+                                <Setter TargetName="Surface" Property="Background" Value="White"/>
+                                <Setter TargetName="Surface" Property="BorderBrush" Value="{StaticResource Teal}"/>
+                                <Setter TargetName="ArrowBadge" Property="Background" Value="{StaticResource Teal}"/>
+                                <Setter TargetName="Chevron" Property="Stroke" Value="White"/>
+                                <Setter TargetName="Chevron" Property="RenderTransform">
+                                    <Setter.Value>
+                                        <RotateTransform Angle="180"/>
+                                    </Setter.Value>
+                                </Setter>
+                                <Setter TargetName="FocusOutline" Property="BorderBrush" Value="{StaticResource Teal}"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="Surface" Property="Opacity" Value="0.55"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="LicenseExpander" TargetType="Expander">
+            <Setter Property="Foreground" Value="{StaticResource Ink}"/>
+            <Setter Property="Margin" Value="0,0,0,8"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Expander">
+                        <Border Background="#F7FAFA" BorderBrush="#D7E3E4" BorderThickness="1"
+                                CornerRadius="10" SnapsToDevicePixels="True">
+                            <DockPanel>
+                                <ToggleButton x:Name="Header" DockPanel.Dock="Top" Cursor="Hand"
+                                              FocusVisualStyle="{x:Null}"
+                                              Content="{TemplateBinding Header}"
+                                              ContentTemplate="{TemplateBinding HeaderTemplate}"
+                                              IsChecked="{Binding IsExpanded, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}">
+                                    <ToggleButton.Template>
+                                        <ControlTemplate TargetType="ToggleButton">
+                                            <Border x:Name="Bar" Background="Transparent" BorderBrush="Transparent"
+                                                    BorderThickness="1" CornerRadius="9" Padding="11,9,11,9"
+                                                    SnapsToDevicePixels="True">
+                                                <Grid>
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="*"/>
+                                                        <ColumnDefinition Width="Auto"/>
+                                                    </Grid.ColumnDefinitions>
+                                                    <ContentPresenter VerticalAlignment="Center"/>
+                                                    <Path x:Name="Chevron" Grid.Column="1" Width="9" Height="6.5"
+                                                          Margin="10,0,0,0" VerticalAlignment="Center"
+                                                          Data="M 1,1.5 L 4.5,5 L 8,1.5" Stretch="None"
+                                                          Stroke="{StaticResource Teal}" StrokeThickness="1.6"
+                                                          StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                                          StrokeLineJoin="Round" RenderTransformOrigin="0.5,0.5">
+                                                        <Path.RenderTransform>
+                                                            <RotateTransform Angle="0"/>
+                                                        </Path.RenderTransform>
+                                                    </Path>
+                                                </Grid>
+                                            </Border>
+                                            <ControlTemplate.Triggers>
+                                                <Trigger Property="IsMouseOver" Value="True">
+                                                    <Setter TargetName="Bar" Property="Background" Value="#EEF6F5"/>
+                                                </Trigger>
+                                                <Trigger Property="IsChecked" Value="True">
+                                                    <Setter TargetName="Chevron" Property="RenderTransform">
+                                                        <Setter.Value>
+                                                            <RotateTransform Angle="180"/>
+                                                        </Setter.Value>
+                                                    </Setter>
+                                                </Trigger>
+                                                <Trigger Property="IsKeyboardFocused" Value="True">
+                                                    <Setter TargetName="Bar" Property="BorderBrush" Value="#78B9B0"/>
+                                                </Trigger>
+                                            </ControlTemplate.Triggers>
+                                        </ControlTemplate>
+                                    </ToggleButton.Template>
+                                </ToggleButton>
+                                <Border x:Name="Body" Visibility="Collapsed" BorderBrush="#D7E3E4"
+                                        BorderThickness="0,1,0,0" Padding="12,10,12,12">
+                                    <ContentPresenter/>
+                                </Border>
+                            </DockPanel>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsExpanded" Value="True">
+                                <Setter TargetName="Body" Property="Visibility" Value="Visible"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
     </Window.Resources>
     <DockPanel>
         <DockPanel DockPanel.Dock="Top" Background="White" Height="40">
@@ -95,8 +304,14 @@
                 </Grid.RowDefinitions>
                 <TextBlock x:Name="PageTitle" Margin="30,22,30,0" FontSize="22" FontWeight="Bold"
                            AutomationProperties.AutomationId="SettingsPageTitle"/>
-                <ContentControl x:Name="Page" Grid.Row="1" Margin="30,18,30,28" Focusable="False"
-                                AutomationProperties.AutomationId="SettingsPage"/>
+                <local:ReadingScrollViewer x:Name="PageScroll" Grid.Row="1" Margin="30,18,30,28"
+                                           VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                                           Focusable="False" PanningMode="VerticalOnly"
+                                           AutomationProperties.AutomationId="SettingsPageScroll">
+                    <ContentControl x:Name="Page" Margin="0,0,8,0" Focusable="False"
+                                    HorizontalContentAlignment="Left" VerticalContentAlignment="Top"
+                                    AutomationProperties.AutomationId="SettingsPage"/>
+                </local:ReadingScrollViewer>
             </Grid>
         </Grid>
     </DockPanel>

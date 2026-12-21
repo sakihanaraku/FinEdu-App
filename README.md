@@ -6,8 +6,6 @@ FinEdu 是一款 Windows 桌面应用。学生可以围绕同一个问题连续�
 
 **0.3.0 · Alpha**　[快速开始](#快速开始) · [使用指南](#使用指南) · [模型与思考](#模型与思考) · [隐私与数据](#隐私与数据) · [常见问题](#常见问题) · [开发与测试](#开发与测试)
 
-> 当前正在等待正式服务端对接。
-
 | 模式 | 适合做什么 | 可以这样提问 |
 | --- | --- | --- |
 | 备课讨论（教师） | 多轮讨论教学目标、课堂活动与教学难点 | 怎样用一个生活情境导入一次函数？如果只有 5 分钟呢？ |
@@ -29,7 +27,7 @@ FinEdu 是一款 Windows 桌面应用。学生可以围绕同一个问题连续�
 | .NET | 源码构建需要能编译 `net8.0-windows` 的 SDK；运行需要匹配的 **.NET 8 Desktop Runtime**（`Microsoft.WindowsDesktop.App 8.x`）。 |
 | 网络 | 首次安装依赖需访问 Python 包源和 NuGet。获取模型、生成回答需能直连 `api.deepseek.com`。 |
 
-保留项目目录结构，双击根目录的 [Start.cmd](Start.cmd)。脚本会检查 Python，创建或修复 `.venv`，按需安装后端依赖，并在缺少 Release 可执行文件时构建桌面端。启动后只显示独立的「FinEdu 账户登录」窗口。连接本地服务时可以先填写账户名和密码，按钮变为「登录」后即可提交。
+保留项目目录结构，双击根目录的 [Start.cmd](Start.cmd)。脚本会检查 Python，创建或修复 `.venv`，按需安装后端依赖；缺少 Release 可执行文件时完整构建桌面端，已存在时每次启动静默执行增量构建（SDK 不可用或 exe 被运行中的实例锁住时回退现有 exe）。脚本还会把本机数据目录指向仓库的 `.runtime\localappdata`，并优先使用本机 C 账户服务（缺失时回退 Python 校验）。启动后只显示独立的「FinEdu 账户登录」窗口。连接本地服务时可以先填写账户名和密码，按钮变为「登录」后即可提交。
 
 **只想先看界面？** 无需 API 密钥，直接使用下表中的演示账户登录即可。没有可用密钥时，不能加载模型或提交生成任务。
 
@@ -46,15 +44,17 @@ FinEdu 是一款 Windows 桌面应用。学生可以围绕同一个问题连续�
 
 上表是首次安装时写入本机 SQLite 数据库的演示账户。每次登录时，后端按账户名查询数据库并校验密码，不缓存账户表，也不会在验证失败时改用默认密码。
 
-登录页也可以点击底部的「还没有账户？注册学生账户」切换到注册：填写用户名、邮箱、密码和确认密码即可创建本机账户。用户名需为 1–32 位字母、数字、下划线或短横线，且不可与已有账户（含演示账户）重复；密码为 1–128 位、不能全为空白且不含控制字符。注册不会自动登录；返回登录页后按注册时的用户名和密码登录。邮箱仅用于账户唯一性校验（不区分大小写），不会在登录响应中回显。注册账户固定为学生角色，拥有独立的 profile 数据目录，学生工作区、学习档案、提醒、交付文件和密钥封装与其他账户互不混用。
+登录页也可以点击底部的「还没有账户？注册学生账户」切换到注册：填写用户名、邮箱、密码和确认密码即可创建本机账户，页面还提供「DeepSeek API Key（选填）」和「获取密钥」链接，可留空并在登录后到「设置 → 密钥设置」配置。用户名需为 1–32 位字母、汉字、数字、下划线或短横线，且不可与已有账户（含演示账户）重复；密码为 1–128 位、不能全为空白且不含控制字符。注册不会自动登录；返回登录页后按注册时的用户名和密码登录。邮箱仅用于账户唯一性校验（不区分大小写），不会在登录响应中回显。注册账户固定为学生角色，拥有独立的 profile 数据目录，学生工作区、学习档案、提醒、交付文件、推理引擎设置和密钥凭据与其他账户互不混用。
 
-每次启动都要登录，验证成功后才打开主窗口。密码错误可以在原页重试；本地服务启动失败时可点击「重新连接」。取消或关闭启动登录页会退出应用。进入主窗口后，点击左下角头像可以切换账户，取消切换则保留当前账户。切换账户对话框中还可点击「退出登录」：退出会取消进行中的任务、清理该会话未完成的共享上传、清除本次运行的密钥状态并重新打开登录页；在登录页点击「取消」则停在未登录主窗口（模式入口隐藏、输入区禁用），再点左下角账户可重新登录。
+默认每次启动都需要登录，验证成功后才打开主窗口。登录页会记录本机成功登录过的全部账户名（%LOCALAPPDATA%\FinEduApp\login-history.json，仅保存用户名、不保存密码）；点击账户名右侧的下拉按钮或按 Down 可选择历史账户，选择后自动填入账户名并清空密码，仍需重新输入密码。登录页可勾选「记住登录信息」：账户名和密码使用当前 Windows 账户的 DPAPI 加密保存在 `%LOCALAPPDATA%\FinEduApp\login-settings.json`，下次启动自动回填；再勾选「自动登录」，下次启动会直接用已记住的账户登录并打开主窗口，仅勾选「记住登录信息」时仍需点击「登录」。登录后可在「设置 → 通用设置」关闭「自动登录」，关闭后下次启动回到登录页并保留已回填的账户名和密码；取消「记住登录信息」或登录时不勾选它会清除已保存的登录信息。注册表单不显示这两个选项，也不会改动已保存的登录信息。自动登录失败时会关闭自动登录并回到登录页，重新输入密码后登录。密码错误可以在原页重试；本地服务启动失败时可点击「重新连接」。取消或关闭启动登录页会退出应用。进入主窗口后，点击左下角账户打开账户菜单，可选择「设置」或「退出登录」（按 `Ctrl + ,` 也可直接打开设置）；「退出登录」会取消进行中的任务、清理该会话未完成的共享上传、清除本次运行的密钥状态并重新打开登录页，需要切换账户时在登录页用另一账户登录即可。在登录页点击「取消」则停在未登录主窗口（模式入口隐藏、输入区禁用），再点左下角账户可重新登录。
+
+![账户菜单：设置与退出登录](images/FinEdu-account-menu.png)
 
 学生界面将三个入口等宽排列，侧栏另有「最近状态」。切换账户时清空当前输入，按账户显示本次运行中的会话；从教师专属模式切到学生时进入「学习教练」。学习工作区与学习档案仅允许学生账户访问，查询和取消任务也校验所属账户；内置 `teacher` 提交学习教练任务会被拒绝（403）。
 
 **离线使用**：登录窗口不再提供登录方式选择。输入账户名和密码后，应用会自动做连接测试：在线服务可响应时完成在线登录并刷新本机离线授权（教师、学生均 30 天）；服务未响应时自动切换为离线登录，仅查看本机个人资料，仍需本机密码。侧栏显示剩余时间；到期自动锁定，离线登录不续期、不延长授权。
 
-离线模式可查看本人学习记录、记忆和档案，在「我的资源」下载本人在本机发布的文件；师生均可使用「本地问答」，不调用在线学习教练或写入档案。不能查看其他账户发布的内容、发布、撤回、删除记忆、管理密钥或调用云端模型。自行另存到 Windows 的文件不受应用锁定控制。默认安装使用本机账户，不会连接远程认证服务；普通本机登录仍可用。详见 [离线授权与 C 端接入](docs/offline-auth.md)。
+离线模式可查看本人学习记录、记忆和档案，在「我的资源」下载本人在本机发布的文件；师生均可使用「本地问答」，不调用在线学习教练或写入档案。不能查看其他账户发布的内容、发布、撤回、删除记忆、管理密钥或调用云端模型。自行另存到 Windows 的文件不受应用锁定控制。默认安装使用本机账户，不会连接远程认证服务；普通本机登录仍可用。离线时「设置」只显示「推理设置」与「通用设置」；在「设置 → 推理设置」可按账户选择离线问答引擎（自动 / CUDA / Vulkan / CPU），并查看本次登录最近一次推理实际使用的引擎与参数。详见 [离线授权与 C 端接入](docs/offline-auth.md)。
 
 <details>
 <summary>查看学生界面</summary>
@@ -65,28 +65,19 @@ FinEdu 是一款 Windows 桌面应用。学生可以围绕同一个问题连续�
 
 ### 3. 配置 DeepSeek 密钥
 
-本地登录密码与 DeepSeek Secret Key 是两回事。要生成回答，请从 [DeepSeek 开放平台](https://platform.deepseek.com/) 获取自己的密钥。**应用内没有密钥输入框**，后端在登录时读取环境变量 `FINEDU_DEEPSEEK_KEY`。
+本地登录密码与 DeepSeek Secret Key 是两回事。要生成回答，请从 [DeepSeek 开放平台](https://platform.deepseek.com/) 获取自己的密钥。密钥在应用内按账户配置，保存后加密保存在本机：
 
-首次安装完成后，关闭 FinEdu，在项目根目录打开一个新的 PowerShell 窗口，运行以下命令。等出现提示再粘贴密钥，不要把密钥写进命令、脚本或仓库。
+- **登录后配置**：点击主窗口左下角账户打开账户菜单并选择「设置」（或按 `Ctrl + ,`），进入「密钥设置」，点击「保存密钥」，输入 DeepSeek API Key 和当前登录密码。保存后可「更换密钥」「移除密钥」或「测试连接」；测试连接会请求 DeepSeek `/models` 并返回可用模型数量。
+- **注册时选填**：在登录页切换到「注册学生账户」时，可填写「DeepSeek API Key（选填）」（旁边有「获取密钥」链接）；留空也可以注册，之后到「设置 → 密钥设置」再配置。
+- **开发者兼容**：启动前设置环境变量 `FINEDU_DEEPSEEK_KEY` 仍可作为密钥来源之一，但仅在该账户尚未保存过密钥记录（也未移除过）时生效，且只在本次运行有效、不会写入数据库；界面保存或移除过密钥后，环境变量和旧版 `secret.dpapi` 都不再生效。
 
-```powershell
-$finEduKey = Read-Host 'DeepSeek Secret Key' -AsSecureString
-try {
-    $env:FINEDU_DEEPSEEK_KEY = [System.Net.NetworkCredential]::new('', $finEduKey).Password
-    .\Start.cmd
-} finally {
-    Remove-Item Env:\FINEDU_DEEPSEEK_KEY -ErrorAction SilentlyContinue
-    $finEduKey.Dispose()
-}
-```
-
-这段命令只为本次启动设置变量，不修改 Windows 用户或系统环境变量。启动的进程会继承变量；清理 PowerShell 中的变量不会清除已启动进程的副本，也不会删除应用保存的密文。
+密钥使用当前 Windows 账户的 DPAPI 和由登录口令派生的熵加密，保存在账户数据库 `account.sqlite3` 的 `account_credentials` 表中；界面只显示前 6 位摘要，完整密钥不会回显，也不会写入日志。保存、更换、移除都需要验证当前登录密码；有任务正在生成时不能更换或移除密钥。演示账户（`teacher` / `student`）口令公开，密钥设置页会提示不要在演示账户中保存个人密钥；需要保存个人密钥时请注册独立学生账户。旧版本保存在 `secret.dpapi` 的密文会在首次成功登录时迁移到账户数据库，校验成功后删除旧文件。
 
 登录后检查左下角状态：
 
-- **已配置 · 账户绑定加密保存**：下次以同一 Windows 用户和同一账户登录时，可以直接双击 `Start.cmd`，不必重复输入。
-- **已配置 · 仅本次运行（加密保存失败）**：本次可以使用，下次启动需要重新提供变量。检查本地数据目录的写入权限。
-- **尚未配置密钥 / 密钥不可用**：请参阅[常见问题](#常见问题)。本地配置成功也不代表远端已接受密钥，需确认模型列表加载成功。
+- **已配置 · 账户绑定加密保存**：密钥已加密保存在当前账户，下次以同一 Windows 用户和同一账户登录时会自动使用，不必重复输入。
+- **已配置 · 仅本次运行（加密保存失败）**：密钥来自环境变量或本次未能加密保存，本次可以使用，下次启动需要重新提供。
+- **尚未配置密钥 · 前往「设置 → 密钥设置」配置 / 密钥无法解密**：请按上文在「设置 → 密钥设置」保存或重新保存密钥，并可点击「测试连接」确认。本地配置成功也不代表远端已接受密钥，需确认模型列表加载成功。
 
 ### 4. 完成第一次问答
 
@@ -98,7 +89,7 @@ try {
 
 ![学生端：学习教练答疑与学习安排](images/FinEdu-student.png)
 
-> 仓库截图用于展示布局，部分历史截图仍显示旧版界面（如「密钥设置」）。当前版本登录页底部有「还没有账户？注册学生账户」入口，左下角为账户头像和账户名，密钥按上文配置。截图中的模型名称、档位和回答仅作演示。
+> 仓库截图用于展示布局，模型名称、档位、回答和示例数据仅作演示；部分较早截图可能未包含最新侧栏装饰或弹窗样式，界面以当前版本为准。当前版本登录页底部有「还没有账户？注册学生账户」入口，左下角为账户头像和账户名，密钥在「设置 → 密钥设置」中配置。
 
 ### 共享平台（师生通用）
 
@@ -106,7 +97,7 @@ try {
 
 从主窗口左侧「共享平台」进入，可按文档、技能或「只看我的发布」筛选、搜索、下载、发布和撤回自己的资源。「返回工作台」回到原对话。文档支持 PDF、DOCX、PPTX、XLSX、Markdown 和纯文本，技能为单个 `.md` 文件，单文件上限 20 MiB。下载不会自动安装或运行技能。
 
-**本机默认提供共享服务，已发布资源保存在 `%LOCALAPPDATA%\FinEduApp\sharing\`，重启应用或重新登录后仍可查看、下载和撤回；未完成的上传和分页游标不跨重启保留，需重新上传或刷新列表。内置 `teacher` 与全部注册学生账户均可发布和下载：注册学生以学生角色参与共享，资源作者保留实际用户名，「只看我的发布」与撤回只匹配本人。尚未部署跨设备共享服务。** 后端开发者见 [共享平台 API v1 接口文档](docs/sharing-api.md)。
+**本机默认提供共享服务，已发布资源保存在 `%LOCALAPPDATA%\FinEduApp\sharing\`，重启应用或重新登录后仍可查看、下载和撤回；未完成的上传和分页游标不跨重启保留，需重新上传或刷新列表。内置 `teacher` 与全部注册学生账户均可发布和下载：注册学生以学生角色参与共享，资源作者保留实际用户名，「只看我的发布」与撤回只匹配本人。默认不部署跨设备共享；需要跨设备或组织共享时，按[整合 C 服务端接入清单](docs/unified-pilot.md)部署 `server-c` 并启用 `sharing: "unified-v1"` 策略。** 后端开发者见 [共享平台 API v1 接口文档](docs/sharing-api.md)。
 
 ### 备课讨论与学习教练
 
@@ -149,7 +140,7 @@ try {
 - **七步闭环**：目标诊断（诊断题、画像与基线）→ 周计划（先给草案，你确认后写入）→ 每日学习（学习卡与今日任务）→ 主动回忆（先出题、不给答案）→ 批改归档（按四维 Rubric 评分、归因并记错题与复习日期）→ 间隔复习（到期错题先回忆再重做）→ 周复盘（统计完成率、正确率与薄弱点，生成周报）。提问遵循「先提示、后讲解」：先给 1 级提示，仍卡住再逐步讲解，不直接代写可抄的答案。
 - **学习档案**：由 AI 通过隐藏指令自动读写，没有手动编辑界面；请通过对话让教练更新。文件位于当前账户数据目录下的 `workspaces\student\study-coach\`：演示 `student` 账户为 `%LOCALAPPDATA%\FinEduApp\workspaces\student\study-coach\`，注册学生账户为 `%LOCALAPPDATA%\FinEduApp\profiles\<profile>\workspaces\student\study-coach\`。其中：`profile.md`（学习者画像：目标、可用时间、基线分、掌握度、薄弱点与学习约定）、`plan\plan.md`（周计划）、`progress\progress.json`（周次、连续学习天数、任务与知识点掌握度）、`mistakes\mistakes.csv`（错题本：日期、知识点、题干、作答、正确答案、错因、复习阶段与下次复习日期；带 BOM 的 UTF-8，可直接用 Excel 打开）与 `reports\<YYYY-Www>.md`（周报，最多保留最近 12 份）。
 - **查看与导出**：进入「学习教练 → 学习档案」。在「周报」页可预览周报、导出 Word 讲义或 PPT（`reports\周次.docx`、`reports\周次.pptx`）；在「进度」页可导出 Excel（`progress\progress.xlsx`，含任务进度、掌握度和概览）。覆盖已有文件前会再次确认。点击「打开档案文件夹」查看本地文件，导出不会联网。
-- **学习提醒**：默认开启，可以在学习档案左下方关闭。按本机时间每天 20:00 在学生侧栏显示复习入口，列出到期错题题干，不提前揭示答案。周日 20:00 还会推送本周周报，缺少正式周报时展示本地统计摘要。「去讨论」仅填入教练问题，不自动发送。应用退出后不在后台运行；下次学生登录时各补发最近一期未读提醒，已读不重复。
+- **学习提醒**：默认开启，可以在学习档案左下方关闭。按本机时间每天 20:00 在学生侧栏显示复习入口，列出到期错题题干，不提前揭示答案。周日 20:00 还会推送本周周报，缺少正式周报时展示本地统计摘要。提醒以应用内弹窗呈现：自绘标题栏 + 页头图标、标题、来源说明与来源标签（错题复习 / 本机统计摘要 / 已归档周报），本机统计摘要与到期错题按条目卡片和事实行排版，已归档周报按 Markdown 渲染。「去讨论」仅填入教练问题，不自动发送。应用退出后不在后台运行；下次学生登录时各补发最近一期未读提醒，已读不重复。
 
 ![学习档案：主窗口内的周报页签](images/FinEdu-archive.png)
 
@@ -200,7 +191,7 @@ try {
 
 ### 会话记录
 
-点击侧栏右边缘正中的把手可以收起或展开侧栏。收起后仍可新建任务、切换账户和打开设置。关闭 Windows 动画效果后，侧栏会直接切换状态。
+点击侧栏右边缘正中的把手可以收起或展开侧栏。收起后仍可新建任务，点击头像打开账户菜单后仍可使用「设置」和「退出登录」。关闭 Windows 动画效果后，侧栏会直接切换状态。
 
 侧栏列出本次运行的对话和单次任务。点击记录可切换查看；右键可重命名、复制内容、删除单条或清空全部历史。删除进行中的记录会尝试取消对应任务。**关闭应用后记录不会恢复**，请先复制需要保留的内容。切换记录前也请保存未发送的草稿。
 
@@ -256,29 +247,33 @@ try {
 
 ### 数据保存在哪里
 
-应用沿用 `FinEduApp` 作为可执行文件名和数据目录名。以下文件位于当前 Windows 用户的 `%LOCALAPPDATA%\FinEduApp\`，不在项目目录中。
+应用沿用 `FinEduApp` 作为可执行文件名和数据目录名。本文中的 `%LOCALAPPDATA%\FinEduApp\` 指当前数据目录：直接运行 `FinEduApp.exe` 时为当前 Windows 用户的 `%LOCALAPPDATA%\FinEduApp\`；通过根目录 `Start.cmd` 启动时，脚本会把 `LOCALAPPDATA` 指向仓库的 `.runtime\localappdata`，数据相应位于 `.runtime\localappdata\FinEduApp\`。
 
 | 位置 | 用途 |
 | --- | --- |
-| `account.sqlite3` | 本机账户数据库，保存账户名、算法、迭代次数、随机盐、PBKDF2-HMAC-SHA256 口令哈希和注册账户邮箱（不区分大小写且唯一），不保存明文密码。仅在数据库不存在时读取旧版 `account.json`：双账户原样导入，单 `admin` 版改为创建两个演示账户。原文件保留，数据库存在后不再读取它。 |
-| `secret.dpapi` | 演示账户的加密 DeepSeek 密钥。使用 Windows 当前用户的 DPAPI 和由登录口令、账户盐派生的附加数据保护；`teacher` 与 `student` 共用这一个文件，但派生熵不同。旧版 `key.dpapi` 不再读取。 |
+| `account.sqlite3` | 本机账户数据库（schema v3）。`accounts` 表保存账户名、算法、迭代次数、随机盐、PBKDF2-HMAC-SHA256 口令哈希和注册账户邮箱（不区分大小写且唯一），不保存明文密码；`account_credentials` 表按账户保存加密后的 DeepSeek 密钥（DPAPI + 登录口令派生熵，`encrypted_key` 为 NULL 表示已移除的墓碑）。仅在数据库不存在时读取旧版 `account.json`：双账户原样导入，单 `admin` 版改为创建两个演示账户。原文件保留，数据库存在后不再读取它。 |
+| `login-history.json` | 本机成功登录过的全部账户名（最近优先、大小写不敏感去重），不保存密码；用于登录页历史账户选择。 |
+| `login-settings.json` | 勾选「记住登录信息」后保存的账户名、自动登录开关与 DPAPI 加密的登录密码（仅启动登录页读写，不保存明文）；取消勾选或登录时不勾选会删除。 |
+| `secret.dpapi` | 旧版演示账户的加密 DeepSeek 密钥，仅用于迁移：账户尚无凭据记录时，登录会尝试用登录口令解封并迁移到 `account.sqlite3` 的 `account_credentials` 表，校验成功后再删除旧文件。已保存或移除过密钥的账户不再读取它；旧版 `key.dpapi` 也不再读取。 |
+| `offline\local\`、`offline\managed\` | 离线授权记录（按用户名哈希命名，DPAPI 密封到期时间与已见时间，不落盘令牌或明文口令）；本机模式与受管模式分开保存，到期后需重新登录或联网确认。 |
 | `workspaces\student\learning.sqlite3` | 演示 `student` 账户的学习工作区。成绩详情、评价和每条学习记忆内容分别由 Windows DPAPI 结合学生账户盐保护，轮次编号、记忆时间等索引未加密；旧版 500 字学习记忆首次打开时迁移为一条「笔记」（旧记录保留但不再读取）；AI 自动记录的记忆（来源「模型记忆」）与作业点评自动薄弱点（来源「作业点评」）也保存在此。重建账户数据库或更换 Windows 用户可能导致内容无法读取。 |
 | `workspaces\student\study-coach\` | 演示 `student` 的学习教练学习档案。`profile.md`、`plan\plan.md` 和 `reports\<YYYY-Www>.md` 需要确认写入，`progress\progress.json` 和 `mistakes\mistakes.csv` 自动更新。导出文件保存在 `reports\` 和 `progress\`。档案不保存聊天记录，不参与学习记忆注入。 |
 | `student-reminders.json` | 演示 `student` 的学习提醒开关和每日、每周已读日期，不含档案内容。 |
 | `suggestion-settings.json` | 智能输入建议开关（`Enabled`，默认开启），不含任何对话内容；关闭后功能完全停用。 |
 | `deliveries\` | 演示账户的练习生成交付文件。每次成功生成写入 `.md`、`.docx` 和分页 `.png`；不会自动清理，可手动删除。 |
-| `profiles\<profile>\` | 每个注册学生账户的独立数据目录，`<profile>` 为账户盐的 SHA-256 前 32 位十六进制。内含 `secret.dpapi`、`workspaces\student\learning.sqlite3`、`workspaces\student\study-coach\`、`student-reminders.json` 与 `deliveries\`，结构和使用方式同上。演示账户不使用此目录。 |
+| `profiles\<profile>\` | 每个注册学生账户的独立数据目录，`<profile>` 为账户盐的 SHA-256 前 32 位十六进制。内含 `workspaces\student\learning.sqlite3`、`workspaces\student\study-coach\`、`student-reminders.json`、`deliveries\` 与推理引擎设置 `inference.txt`（旧版可能还留有 `secret.dpapi` 待首次登录迁移）；结构和使用方式同上。演示账户不使用此目录，其推理引擎设置位于根目录的 `inference-teacher.txt` / `inference-student.txt`。 |
 | `sharing\` | 共享平台本机资源：`resources\<id>.bin` 保存文件字节，`resources\<id>.json` 保存 v=1 元数据（不含令牌、密钥或本机绝对路径），`tmp\<uploadId>\part-<index>` 保存未完成上传的分片。已发布资源重启后保留；启动时校验并清理损坏文件和未完成分片，可整体删除。 |
 
-**演示账户共用根目录下的一份 `secret.dpapi`，但各自派生熵不同；每个注册账户各有 `profiles\<profile>\secret.dpapi`。** 登录时，非空的 `FINEDU_DEEPSEEK_KEY` 优先；格式有效时会尝试用当前账户重新加密并覆盖该账户的密文。没有变量时才尝试解开当前账户的已有密文。因此，切换账户后可能需要重新提供密钥（演示账户间切换同样如此）。变量格式错误时不会回退到旧密文。
+**DeepSeek 密钥按账户保存在 `account.sqlite3` 的 `account_credentials` 表中**（DPAPI + 登录口令派生熵），界面只显示前 6 位。登录时按以下顺序确定密钥：账户数据库中的凭据记录（含移除后的墓碑）→ 仅当没有记录时才读取环境变量 `FINEDU_DEEPSEEK_KEY`（仅本次运行、不写入数据库）→ 再尝试迁移旧版 `secret.dpapi`。因此移除密钥后环境变量和旧文件都不会恢复密钥；切换账户后需要分别配置，演示账户间切换同样如此。演示账户口令公开，不建议在演示账户中保存个人密钥。
 
 切换账户会清空当前输入并切换到该账户的会话列表；其他账户的会话仍保留在本次运行的内存中，切回后可见。退出登录会取消进行中任务、清理该会话未完成的共享上传并清除本次运行的密钥状态，但不会删除本次运行已生成的会话记录与交付文件；共用设备时请先保存所需内容并退出应用。演示口令是公开的，不能用来隔离不同使用者的资料；需要隔离时请注册独立账户。注册账户通过不同的 profile 目录隔离数据，但同一 Windows 用户仍可直接访问这些本地文件。不要把密钥写进提问、截图、日志或提交到版本库；怀疑密钥泄露时应在服务平台撤销或轮换，清除本地文件不能撤销远端密钥。
 
 ### 哪些数据会离开本机
 
 - **登录**在本机完成。WPF 启动一个 Python 子进程，服务只监听 `127.0.0.1` 的随机端口。登录口令先经 DPAPI 封装，本地接口使用进程会话令牌和登录令牌。
-- **共享平台**当前只在本机保存和查询资源，不会自动上传对话或学习档案。接入远端共享服务后会按当前登录身份查询资源，确认发布时上传你选择的文件、文件名、标题、简介等信息；本机共享文件只写入 `%LOCALAPPDATA%\FinEduApp\sharing\`，不写入令牌、密钥或本机绝对路径。发布前请检查文件内容和内嵌个人信息；撤回不能删除他人已下载的副本。
-- **加载模型**时，后端通过 HTTPS 请求 DeepSeek 的 `/models`。**提交任务**时，请求 `/chat/completions`，发送所选模型、生成参数、模式提示词、当前输入及适用的对话历史。
+- **共享平台**默认本机模式下只在本机保存和查询资源，不写入令牌、密钥或本机绝对路径。受管在线共享（`sharing: "unified-v1"`）时，发布前会明确提示“在线共享”，确认发布后通过本机后端把所选文件、文件名、标题、简介等上传到组织服务器（`server-c`），同一组织的师生可下载；网络中断不会自动切回本机共享，离线登录仍只读本机本人资源，不缓存云端文件。发布前请检查文件内容和内嵌个人信息；撤回不能删除他人已下载的副本。
+- **DeepSeek 密钥**：在「设置 → 密钥设置」保存、更换、移除或测试连接时，密钥只经本机回环接口以 DPAPI 信封传输，并用当前 Windows 账户的 DPAPI 与登录口令派生熵加密后写入本机账户数据库；界面只显示前 6 位，完整密钥不写入日志、响应或导出文件。「测试连接」和加载模型会请求 DeepSeek 的 `/models`；**提交任务**时请求 `/chat/completions`，发送所选模型、生成参数、模式提示词、当前输入及适用的对话历史。
+- **在线多模态附件**：图片以内联内容块、文档先上传 DeepSeek Files API 再按 `file_id` 引用，随本轮请求发送给 DeepSeek；附件只保存在当前登录会话内存中，发送成功、退出登录、切换账户或 30 分钟未使用后清除，不写入磁盘。
 - **会话与任务列表**仅保留在本次运行的内存中。学生工作区按上文单独保存并使用学习数据，不保存完整聊天记录、原始输入字段或思考过程。作业点评和错题可能引用题干及作答。复制到系统剪贴板的内容由用户自行管理。
 - **学习教练**：提交学习教练回答时，会随请求发送固定的「学习方法论 Skill」正文、学习档案更新规则，以及当前学习档案的快照（画像、周计划、进度、错题本，注入时各有字符上限并按需截断；周报只列周次）；教练请求不携带学习记忆。回答中用于写入档案的 `FINEDU_STUDY:{…}` 隐藏指令由后端剥离，不会出现在正文、复制内容或导出文件中；档案保存在本机，不写入会话记录或日志。学习档案随每次教练请求发送给 DeepSeek，请勿在其中填写个人信息或密钥。
 - **学习记忆**只保存在本机学习工作区，不接入外部 MCP，也不跨工作区共享，不会单独联网上传，也不写入日志、会话记录或交付文件。练习生成会把按规则选出的记忆条目（最多 20 条，总长 ≤4000 字符）连同最近评价摘要（最近评价前 800 字）与有错题轮次的知识点随生成请求发送给 DeepSeek；作业点评和备课设计不携带学习记忆，自动记录的薄弱点只写回本机记忆库。AI 自动记忆由模型在练习生成回答中决定，后端只把剥离隐藏记忆标记后的正文呈现给用户，标记原文不会进入答案、复制内容或交付文件。
@@ -289,6 +284,8 @@ try {
 | 项目 | 当前行为 |
 | --- | --- |
 | 单次输入 | 最多 8,000 个字符，不能只包含空白 |
+| DeepSeek 密钥 | 按账户保存在 `account.sqlite3` 的 `account_credentials` 表（DPAPI + 登录口令派生熵），界面只显示前 6 位；保存/更换/移除需验证当前登录密码，生成任务进行中拒绝更换（409）；移除后写入墓碑，环境变量与旧 `secret.dpapi` 不再生效；环境变量 `FINEDU_DEEPSEEK_KEY` 仅在账户无凭据记录时作为本次运行来源，不写入数据库 |
+| 离线问答引擎 | 每账户在本机保存一个选择（`auto` / `cuda` / `vulkan` / `cpu`），仅影响离线「本地问答」；指定引擎不可用时提示失败，不自动回退 |
 | 智能输入建议 | 输入框为空、当前对话有已完成的回答且不在审批时才显示；单条纯文本，提示词要求 15–60 个中文字符，后端只接受 1–60 字符且不含结构化符号、内部指令与敏感词的建议；界面过长时截断并保留「Tab 填入」键帽；状态仅保存在本次运行内存，新建任务、切换账户或退出后不保留；关闭设置后完全停用 |
 | 追问历史 | 备课讨论与学习教练均使用多轮历史：最近最多 24 条消息，单条最多 8,000 字符，历史合计最多 20,000 字符；后端校验历史加本次输入不超过 28,000 字符 |
 | 并行与排队 | 每个后端实例最多同时执行 3 个主任务，另可排队 12 个。所有任务共享 8 个模型生成请求名额。每轮共享 30 分钟生成时限，不含主任务排队时间 |
@@ -311,13 +308,15 @@ try {
 | 注册时提示用户名或邮箱已被使用 | 用户名或邮箱不可与已有账户重复（仅大小写不同也视为重复）。请更换后重试；演示账户名 `teacher`、`student` 已被占用。 |
 | 注册账户的数据存在哪里，换个 Windows 用户还能打开吗 | 每个注册账户的数据在 `%LOCALAPPDATA%\FinEduApp\profiles\<profile>\`，与其他注册账户及演示账户隔离；但同一 Windows 用户可以直接访问这些文件，且更换 Windows 用户或重建账户数据库可能导致密钥密文无法解开。 |
 | 注册账户忘记密码怎么办 | 当前没有密码重置或修改密码的界面，可注册新账户使用。不要删除 `account.sqlite3` 来重置，这可能恢复旧凭据或更换盐值，导致已有密文无法解开。 |
-| 尚未配置密钥 / 密钥不可用 | 关闭应用，按快速开始重新设置变量并从同一 PowerShell 窗口启动。检查是否误带引号、空格或换行，以及是否切换过账户。 |
-| 模型列表不可用，或发送按钮不可用 | 检查密钥状态和网络，再从模型菜单刷新。后端不读取系统代理环境变量。发送还需要非空输入、已选模型，且当前对话没有正在生成的回答。 |
+| DeepSeek 密钥保存在哪里，换账户或换 Windows 用户还能用吗 | 密钥按账户加密保存在 `%LOCALAPPDATA%\FinEduApp\account.sqlite3` 的 `account_credentials` 表，使用当前 Windows 账户的 DPAPI 与登录口令派生熵保护；同一 Windows 用户、同一账户和正确口令可解密，换 Windows 用户或重建账户数据库可能导致无法解开。每个账户单独配置，切换账户后不会共用。 |
+| 为什么演示账户里提示不要保存个人密钥 | 内置 `teacher` / `student` 的初始口令是公开的，同一 Windows 用户下的其他人可以用演示账户登录并解密其保存的密钥；需要保存个人密钥请注册独立学生账户。 |
+| 尚未配置密钥 / 密钥不可用 | 登录后在左下角账户菜单的「设置 → 密钥设置」点击「保存密钥」，输入 DeepSeek API Key 和当前登录密码；也可以在注册学生账户时选填，或由开发者通过环境变量 `FINEDU_DEEPSEEK_KEY` 临时提供（仅在账户尚无凭据记录时生效，且不会保存）。保存后点「测试连接」确认；检查是否切换过账户，或是否在设置中移除了密钥（移除后环境变量和旧 `secret.dpapi` 都不再生效）。 |
+| 模型列表不可用，或发送按钮不可用 | 在「设置 → 密钥设置」确认密钥状态并点「测试连接」，检查网络后从模型菜单刷新。后端不读取系统代理环境变量。发送还需要非空输入、已选模型，且当前对话没有正在生成的回答。 |
 | 登录失效 / 本地服务已断开 | 点击左下角账户按钮重连并重新登录。断开时进行中的任务会标为失败；核对状态后再决定是否重新提交。 |
-| 退出登录后会发生什么 | 在切换账户对话框中点击「退出登录」会取消进行中的任务、清除本次运行的密钥状态并重新打开登录页；在登录页点击「取消」会停在未登录主窗口（输入区禁用、模式入口隐藏），点击左下角账户可重新登录。退出登录不会删除本次运行已生成的会话记录；共用设备请退出应用。 |
+| 退出登录后会发生什么 | 在左下角账户菜单中点击「退出登录」会取消进行中的任务、清除本次运行的密钥状态并重新打开登录页；在登录页点击「取消」会停在未登录主窗口（输入区禁用、模式入口隐藏），点击左下角账户可重新登录。退出登录不会删除本次运行已生成的会话记录；共用设备请退出应用。 |
 | 共享平台的数据在哪里，重启后还在吗 | 已发布资源在 `%LOCALAPPDATA%\FinEduApp\sharing\`（`resources\` 与 `tmp\`）。重启应用或重新登录后已发布资源仍可查看、下载和撤回；未完成的上传需重新上传，重新进入共享平台会刷新列表。退出登录会清理该会话的未完成上传。删除 `sharing\` 可清空本机全部共享文件，应用没有清空界面。 |
 | 共享平台提示暂时不可用 | 检查 `%LOCALAPPDATA%\FinEduApp\sharing\` 是否可读写、磁盘空间是否充足，然后重启应用重试；登录与其他功能不受影响。若某个已发布文件损坏或丢失，下载时该资源会从本机存储移除并返回 503，刷新列表后重新发布即可。 |
-| 更新源码后界面仍是旧版 | 退出正在运行的 FinEdu，按下节手动执行 Release 构建。`Start.cmd` 仅在找不到可执行文件时构建。 |
+| 更新源码后界面仍是旧版 | 退出正在运行的 FinEdu，按下节手动执行 Release 构建。`Start.cmd` 每次启动都会静默执行增量构建，但 SDK 不可用或 exe 被运行中的实例锁住时会回退现有 exe，此时不会更新界面。 |
 | 交付文件打不开，或提示「打开失败」 | Word 与图片需要系统默认程序关联；点击「打开文件夹」定位到 `deliveries\` 后手动打开。Markdown 始终可在应用内「文档预览」查看，也可用窗口右上角的「用系统程序打开」。 |
 | 旧版「学习记忆」的内容不见了 | 旧版最多 500 字的内容会在首次打开学生工作区时自动迁移为一条「笔记」（来源「旧版学习记忆」）；旧输入框已换为记忆列表。迁移只执行一次；之后可在新列表中删除该条。 |
 | 为什么没有手动添加记忆的按钮 | 学习记忆由 AI 自动决定并记录：在练习生成中，若出现值得长期记住的偏好、目标、薄弱点或笔记，AI 会自动记下；不提供输入框、添加按钮或手动写入接口。可在学生工作区查看，并逐条删除不想保留的条目。 |
@@ -334,6 +333,7 @@ try {
 | 学习教练写得不对，或档案写乱了怎么办 | 学习档案属于 AI 生成内容，请核对后采用。可在教练对话里指出问题并让它重写对应内容（如「重新生成周计划并写入」）；也可先备份 `study-coach\` 目录。本轮没有档案重置或历史版本按钮。 |
 | 学习教练的评分会计入「最近状态」吗 | 不会。学习教练不评分，也不写入成绩、评价或错题记录；「最近状态」的成绩与学习记忆只来自作业点评和答疑/练习。 |
 | 智能输入建议没有出现，或想关掉 | 建议只在输入框为空、当前对话有已完成的回答且不在审批时显示；生成中、任务取消或失败、已有草稿时不会显示，没有有效建议时显示原有 placeholder。按 `Esc` 可关闭本轮；想彻底停用请在「设置 → 智能输入建议」关闭。 |
+| 离线问答用哪个引擎，怎么切换 | 登录后打开「设置 → 推理设置」，可选择「自动（推荐）」「CUDA · NVIDIA 显卡」「Vulkan · 兼容显卡」「CPU · 处理器」，按账户保存，下次离线提问生效；下方显示本次登录最近一次推理实际使用的引擎、GPU 卸载层数、线程数与上下文。指定引擎不可用时提示失败，不自动回退。 |
 
 ## 开发与测试
 
@@ -345,14 +345,17 @@ python -m venv .venv
 dotnet build desktop\FinEduApp.csproj -c Release
 ```
 
-已有 `.venv` 时可以跳过创建步骤。启动脚本优先使用 `.tools\sdk\dotnet.exe`（如存在），手动构建时也可用它替换 `dotnet`。本机仓库的 `.tools\sdk` 已安装 .NET SDK 8.0.428；启动脚本会使用 `.tools\home`、`.tools\nuget`、`.tools\temp` 作为本地 .NET CLI、NuGet 缓存和临时目录，避免依赖用户目录（`.tools/` 不提交）。修改桌面端代码后请退出正在运行的实例再构建。更新 Python 依赖清单后应重新执行安装命令，启动脚本只检查能否导入依赖。
+已有 `.venv` 时可以跳过创建步骤。若仓库内 `.tools\sdk\dotnet.exe` 存在，启动脚本会优先使用它，并把 `.tools\home`、`.tools\nuget`、`.tools\temp` 作为本地 .NET CLI、NuGet 缓存和临时目录，避免依赖用户目录（`.tools/` 不提交）；手动构建时也可用它替换 `dotnet`。修改桌面端代码后请退出正在运行的实例再构建。更新 Python 依赖清单后应重新执行安装命令，启动脚本只检查能否导入依赖。
 
 ```powershell
 # 离线测试：不需要真实密钥，不调用付费模型
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 
-# 登录界面回归（先关闭 FinEdu；使用临时数据目录，不继承 DeepSeek 密钥）
-powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\ui_login.ps1
+# 只刷新 README 截图（先关闭 FinEdu；使用独立测试数据，只生成截图，不执行后续完整 UI 回归）
+powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\ui_login.ps1 -UpdatePreviews -PreviewOnly
+
+# 完整登录 UI 回归，并同步刷新界面截图
+powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\ui_login.ps1 -UpdatePreviews
 
 # 登录/注册切换 + 学生工作区/学习记忆 + 学习教练与学习档案 UIA 冒烟（先验证同窗口登录与注册切换、注册表单校验、注册后登录与账户隔离；无夹具首启：记忆空态无手动入口、教练欢迎区/示例/提示词回填 → 写入夹具后：教练欢迎区、主窗口内学习档案视图六页签、周报内嵌预览/导出 Word、记忆查看/删除 → 重启保留与错题切换），并重截 images/FinEdu-student.png、images/FinEdu-workspace.png、images/FinEdu-coach.png、images/FinEdu-archive.png
 powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\ui_login.ps1 -StudyPreview
@@ -360,16 +363,28 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\ui_login.ps1 -StudyP
 # 智能输入建议 UIA 冒烟与截图（先关闭 FinEdu；使用 tests/suggestion_mock.py 模拟后端与假密钥，不联网、不读取真实密钥，也不覆盖 images/ 预览图；-EvidenceDir 另存 6 张截图）
 powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\ui_suggestion.ps1 -EvidenceDir <目录>
 
+# 密钥管理 UIA 冒烟（先关闭 FinEdu；使用 tests/key_mock.py 模拟后端，假密钥、不联网；覆盖保存/更换/移除/测试连接与演示账户提示）
+powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\ui_key.ps1 -EvidenceDir <目录>
+
+# 在线多模态附件 UIA 冒烟（先关闭 FinEdu；使用 tests/multimodal_mock.py 模拟后端，不联网；覆盖图片/文件上传、能力禁用与离线拒绝）
+powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\ui_multimodal.ps1 -EvidenceDir <目录>
+
 # 共享平台回归（路由契约、本机持久化与真实后端进程重启；使用隔离临时账户目录，不写真实用户数据）
 .\.venv\Scripts\python.exe -m unittest tests.test_sharing tests.test_sharing_persistence tests.test_sharing_restart -v
 
-# 可选：-UpdatePreviews 另重截 images/FinEdu-login.png、images/FinEdu-register.png、images/FinEdu-preview.png（也重截 images/FinEdu-student.png、images/FinEdu-workspace.png、images/FinEdu-coach.png、images/FinEdu-archive.png）；-EvidenceDir <目录> 另存 16 张流程截图（01–04 学习记忆，05–16 学习教练/学习档案/周报/返回教练）
+# 可选：-UpdatePreviews 重截 images/FinEdu-login.png、images/FinEdu-register.png、images/FinEdu-preview.png、images/FinEdu-account-menu.png、images/FinEdu-about-licenses.png、images/FinEdu-license-list.png（也重截 images/FinEdu-student.png、images/FinEdu-workspace.png、images/FinEdu-coach.png、images/FinEdu-archive.png）；加 -PreviewOnly 只生成这些截图、不执行完整 UI 回归；-EvidenceDir <目录> 另存 16 张流程截图（01–04 学习记忆，05–16 学习教练/学习档案/周报/返回教练）
 
 # 启动桌面应用；无需另行启动 Uvicorn
 .\Start.cmd
 ```
 
-Python 离线测试共 171 项（service 24、framing 5、metadata 5、auth 19、workspace 6、memory 18、memory_corruption 5、study 23、suggestion 23、parallel_workflow 4、sharing 11、sharing_persistence 18、sharing_restart 4、sharing_runtime_links 6），覆盖账户注册、迁移与实时查库、学习教练审批、账户与档案隔离、任务调度、模型参数和并行委派、共享平台的注册学生身份映射、分片上传、本机持久化与重启恢复，以及智能输入建议的标记解析、剥离、校验与降级。另用 `dotnet run --project tests\StudyChecks\StudyChecks.csproj -c Release` 检查学习提醒、跨年周次和 Office 格式；在命令末尾追加 `-- <UI证据目录>` 可校验桌面导出的测试夹具。它们不代替 WPF 界面检查或真实模型联机验收。应用依赖单个后端进程内的会话、目录和队列状态，请勿改用多个 Uvicorn worker。
+Python 离线测试共 282 项（service 24、framing 5、metadata 5、auth 19、credentials 14、workspace 6、memory 18、memory_corruption 5、study 23、suggestion 23、parallel_workflow 4、sharing 11、sharing_persistence 18、sharing_restart 4、sharing_runtime_links 6、multimodal 13、offline 12、online_authority 17、online_authority_c 19、sharing_test_server 5、sharing_test_server_c 10、sharing_unified 5、unified_server 16），覆盖账户注册、凭据加密保存与迁移、密钥管理、离线授权、学习教练审批、账户与档案隔离、任务调度、模型参数和并行委派、多模态附件、共享平台的注册学生身份映射、分片上传、本机持久化与重启恢复、统一 C 服务端，以及智能输入建议的标记解析、剥离、校验与降级。其中 `test_online_authority_c`、`test_sharing_test_server_c`、`test_unified_server`、`test_sharing_unified` 需先构建对应 C 服务端或桌面桥接并设置测试开关，`test_offline` 的本地问答用例需 `FINEDU_TEST_LOCAL_AI=1`，未满足时相应用例跳过。另用 `dotnet run --project tests\StudyChecks\StudyChecks.csproj -c Release` 检查学习提醒、跨年周次、密钥格式和 Office 格式（在命令末尾追加 `-- <UI证据目录>` 可校验桌面导出的测试夹具），用 `dotnet run --project tests\MotionChecks\MotionChecks.csproj -c Release` 检查动效、设置页、学习提醒弹窗、推理引擎选择器等离线 WPF 界面回归。它们不代替 WPF 界面检查或真实模型联机验收。应用依赖单个后端进程内的会话、目录和队列状态，请勿改用多个 Uvicorn worker。
+
+### 本地问答组件与 llama.cpp
+
+桌面端可选的离线「本地问答」由 FinEdu 自研的 Windows C worker（[server-c/local-ai/main.c](server-c/local-ai/main.c)）提供推理能力。它通过私有 stdin/stdout 管道接收本机后端的任务，调用 [llama.cpp](https://github.com/ggml-org/llama.cpp) 的 `llama` / `ggml` 库，静态链接后在本机独立进程中加载 GGUF 模型并生成文字；worker 不监听网络端口，也不链接进远端统一服务端 `finedu_server_c.exe`。登录后可在「设置 → 推理设置」按账户选择离线问答引擎（自动 / CUDA / Vulkan / CPU），并查看本次登录最近一次推理实际使用的引擎、GPU 卸载层数、线程数与上下文。
+
+仓库固定引入上游标签 **b6500**（提交 `a7a98e0fffed794396b3fbad4dcdbbc184963645`）的构建所需源码子集，位于 [server-c/third_party/llama.cpp](server-c/third_party/llama.cpp/)，上游 `LICENSE`（MIT，Copyright (c) 2023-2024 The ggml authors）、`AUTHORS` 和 `licenses/` 随源码原样保留。`server-c/build-local.ps1` 直接使用随仓源码构建 `finedu-local.exe`，不再联网克隆 llama.cpp；这些文件属于上游项目的再分发，FinEdu 自有的 worker 代码与上游分别署名，详见[第三方声明](THIRD_PARTY_NOTICES.md#llamacpp)。模型权重、编译产物与 CUDA 缓存不进入仓库；模型及可选的 Vulkan/CUDA 运行资产须分别遵守其许可，构建与分发边界见[本地问答说明](docs/offline-auth.md#本地问答)及[服务端架构说明](docs/local-server-architecture.md)。
 
 ### 源码导航
 
@@ -377,18 +392,23 @@ Python 离线测试共 171 项（service 24、framing 5、metadata 5、auth 19�
 | --- | --- |
 | [Start.cmd](Start.cmd) · [桌面项目](desktop/FinEduApp.csproj) · [Python 依赖](backend/requirements.txt) | 启动、构建与依赖版本 |
 | [主窗口](desktop/MainWindow.xaml) · [交互逻辑](desktop/MainWindow.xaml.cs) | 模式切换、会话、草稿、任务状态与历史预算 |
-| [登录窗口](desktop/LoginWindow.xaml) · [本地服务客户端](desktop/Backend.cs) | 登录与注册、子进程管理、请求与断线恢复 |
+| [登录窗口](desktop/LoginWindow.xaml) · [登录选项](desktop/LoginSettings.cs) · [历史账户](desktop/LoginHistory.cs) · [本地服务客户端](desktop/Backend.cs) | 登录与注册（含选填密钥）、记住登录信息与自动登录、历史账户、子进程管理、请求与断线恢复 |
+| [设置窗口](desktop/SettingsWindow.xaml) · [密钥设置](desktop/KeySettings.xaml) · [密钥输入框](desktop/MaskedApiKeyBox.cs) | 密钥保存/更换/移除/测试连接、智能输入建议开关、离线问答引擎（推理设置）、自动登录（通用设置）与关于页 |
 | [模型菜单](desktop/ModelMenu.xaml.cs) · [思考滑块](desktop/EffortSlider.cs) | 模型选择、远端档位与 WPF 动画 |
 | [Markdown](desktop/MarkdownRenderer.cs) · [LaTeX](desktop/LatexRenderer.cs) · [思考面板](desktop/ThinkingPanel.xaml) | 回答排版与折叠显示 |
 | [文件交付](desktop/Delivery.cs) · [Word 独立排版](desktop/WorksheetDocx.cs) · [OMML 公式](desktop/LatexOmml.cs) · [PNG 分页](desktop/PngDocumentRenderer.cs) · [文档预览](desktop/DocumentWindow.xaml) | 练习生成交付包、独立 Word 排版与原生公式、A4 分页与内建 Markdown 预览窗口 |
 | [后端入口](backend/__main__.py) · [本机接口](backend/api.py) · [模型与调度](backend/agent.py) · [学习记忆服务](backend/memory.py) | 服务生命周期、请求校验、DeepSeek 调用和任务队列；进程内 MCP 记忆服务（`remember`/`recall`/`forget`/`overview`）、注入选条、模型自动记忆（隐藏指令解析/剥离/自动记录）；coach 任务与档案快照注入 |
+| [本地推理 worker](server-c/local-ai/main.c) · [随仓 llama.cpp 源码](server-c/third_party/llama.cpp/) · [本地构建脚本](server-c/build-local.ps1) | FinEdu 自研的离线问答 C worker 与进程协议；固定上游 b6500 的随仓源码子集；以随仓源码构建 `finedu-local.exe`（模型权重、编译输出与 CUDA 缓存不入库） |
 | [共享平台文档](docs/sharing-api.md) · [共享平台后端](backend/sharing.py) · [共享平台客户端](desktop/SharingApi.cs) · [共享平台界面](desktop/SharingView.xaml) | 本机 `/sharing/v1` 六个路由与 `%LOCALAPPDATA%\FinEduApp\sharing\` 持久化存储（启动校验清理、原子发布、下载复核与自愈、503 边界）；WPF 共享平台视图、分片上传、下载校验与撤回客户端；测试见 `tests/test_sharing*.py` |
+| [统一服务端](server-c/README.md) · [受管授权适配器](backend/remote_authority.py) · [离线授权](backend/offline.py) · [受管接入清单](docs/unified-pilot.md) | 授权、设备管理与共享同一 C 进程；受管策略校验、离线授权计时与 `sharing: "unified-v1"` 在线共享接入 |
+| [多模态后端](backend/multimodal.py) · [多模态客户端](desktop/Multimodal.cs) | 模型能力解析、附件校验/配额/TTL、图片与文件内容块、Files API 上传与离线拒绝；输入框「＋」菜单与附件条 |
 | [学习工作区存储](backend/workspace.py) · [学生工作区界面](desktop/StudentWorkspace.xaml) | 成绩、评价与学习记忆的 DPAPI 存储、旧 500 字笔记迁移；记忆列表与删除界面（无手动添加） |
 | [学习教练与学习档案后端](backend/study.py) · [学习方法论 Skill](backend/skills/study-coach/SKILL.md) · [学习档案视图](desktop/StudyArchiveView.xaml) · [学习档案视图逻辑](desktop/StudyArchiveView.xaml.cs) | 七步学习闭环 Skill 的加载与提示词构建、`FINEDU_STUDY:` 隐藏指令剥离/六种档案 op 校验与写入、`/study/archive` 读取；主窗口内学习档案视图只读查看、内嵌周报预览与导出 Word、打开档案文件夹 |
-| [预览截图](images/) | README 展示用界面截图：主界面、多轮对话、会话菜单、思考滑块、登录页、注册页、学生工作区、最近状态与学习记忆、学习教练、学习档案 | UI 改动后用 `tests/ui_login.ps1` 重截同名文件（`-StudyPreview` / `-UpdatePreviews`）；目录名保持 `images/` |
+| [预览截图](images/) | README 展示用界面截图：主界面（`FinEdu-preview.png`）、账户菜单（`FinEdu-account-menu.png`）、关于页 llama.cpp 声明与许可证列表（`FinEdu-about-licenses.png`）及可折叠的许可证全文截图（`FinEdu-license-list.png`）、登录页、注册页、学生工作区、最近状态与学习记忆、学习教练、学习档案、子代理工作流、教师备课工作流、会话菜单、思考滑块（`FinEdu-chat.png` 为多轮对话补充图） | UI 改动后运行 `tests/ui_login.ps1 -UpdatePreviews` 重截主界面、账户菜单与关于页图；`-StudyPreview` / `-UpdatePreviews` 重截学习相关截图；目录名保持 `images/` |
 | [学习教练测试](tests/test_study.py) · [学习记忆测试](tests/test_memory.py) · [学习工作区测试](tests/test_workspace.py) | 学习教练/学习档案 23 项、内嵌 MCP 学习记忆 18 项、学习工作区 6 项离线回归测试 |
 | [建议协议](backend/suggestion.py) · [建议文本与设置](desktop/SuggestionText.cs) | 智能输入建议：`FINEDU_SUGGESTION:` 标记的校验与剥离、任务视图的可选 `suggestion` 字段；输入框内 Ghost Text 与「Tab 填入」键帽、截断与设置持久化；测试见 `tests/test_suggestion.py` 与 `tests/ui_suggestion.ps1` |
-| [账户](backend/accounts.py) · [密钥存储](backend/vault.py) · [测试](tests/) | 本地账户注册与认证、按 profile 封装密钥并隔离数据、DPAPI 与回归测试 |
+| [账户与凭据](backend/accounts.py) · [密钥存储](backend/vault.py) · [凭据测试](tests/test_credentials.py) · [密钥 UIA 冒烟](tests/ui_key.ps1) | 本地账户注册与认证、`account_credentials` 按账户加密保存密钥与旧 `secret.dpapi` 迁移、DPAPI 与回归测试 |
+| [账户/授权测试](tests/test_auth.py) · [离线测试](tests/test_offline.py) · [授权测试](tests/test_online_authority.py) · [统一服务端测试](tests/test_unified_server.py) | 账户注册与迁移 19 项、离线授权 12 项、在线授权 17 项、统一 C 服务端 16 项等离线回归 |
 
 ### 程序元数据
 
@@ -407,6 +427,15 @@ Python 离线测试共 171 项（service 24、framing 5、metadata 5、auth 19�
 
 ## 许可与维护
 
-FinEdu 使用 [MIT 许可](LICENSE)。Markdown 和数学公式分别基于 Markdig 与 WpfMath。思考滑块的浅色轨道、白色圆钮与交互仅风格参考 Codex，不参考或移植其他开源项目；青蓝紫波带和落档动效由 WPF 自绘。第三方来源、修改说明和许可见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+FinEdu 使用 [MIT 许可](LICENSE)。Markdown 和数学公式分别基于 Markdig 与 WpfMath，本地问答的推理内核基于 llama.cpp（随仓源码固定为上游 b6500，MIT License，Copyright (c) 2023-2024 The ggml authors）。思考滑块的浅色轨道、白色圆钮与交互仅风格参考 Codex，不参考或移植其他开源项目；青蓝紫波带和落档动效由 WPF 自绘。第三方来源、修改说明和许可见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)；应用内「设置 → 关于 FinEdu」页列出 llama.cpp 声明，并可展开查看 FinEdu 本程序与 Markdig、WpfMath / XamlMath.Shared、llama.cpp、.NET 8 / WPF 的许可证全文。
+
+![关于 FinEdu：llama.cpp 声明与许可证列表](images/FinEdu-about-licenses.png)
+
+<details>
+<summary>查看许可证全文列表</summary>
+
+![FinEdu 本程序与依赖许可证全文列表](images/FinEdu-license-list.png)
+
+</details>
 
 查看[更新日志](CHANGELOG.md)了解版本变化；参与维护前，请阅读[交接文档](HANDOVER.md)中的接口约定、数据保护要求和界面验证步骤。

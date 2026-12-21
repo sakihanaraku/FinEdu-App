@@ -3,6 +3,7 @@ using System.IO;
 using System.Reflection;
 using System.Text;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Documents;
@@ -71,6 +72,7 @@ internal static class Program
             WarmUp();
 
             if (args.Contains("--profile")) Test("workspace, articles, sidebar, rapid changes and delivery", ProfileWorkspace);
+            else if (args.Contains("--usage")) Test("usage sits inside the coach composer and below other composers", InlineUsageFollowsComposer);
             else RunAll();
 
             window.Close();
@@ -363,6 +365,97 @@ internal static class Program
 
     private static void RunAll()
     {
+        Test("sidebar dot matrix shimmers gently and settles when animations are off", () =>
+        {
+            var dots = new SidebarDotMatrix
+            {
+                Width = 258,
+                Height = 400,
+                HorizontalAlignment = HorizontalAlignment.Left,
+                VerticalAlignment = VerticalAlignment.Top,
+            };
+            host.Children.Add(dots);
+            Pump(120);
+            Assert(dots.DotCount > 500, $"expected a full dot grid, got {dots.DotCount}");
+            Assert(dots.IsFlickering, "the shimmer must run when animations are on");
+            var before = dots.Snapshot();
+            Assert(Observe(() => dots.Snapshot().Where((v, i) => Math.Abs(v - before[i]) > .01).Count() > 20, 4000),
+                "no dot changed brightness");
+            Assert(dots.Snapshot().All(v => v >= .579f && v <= 1.001f), "a dot left the gentle range");
+
+            SetAnimation(false);
+            Pump(80);
+            Assert(!dots.IsFlickering, "reduced motion must stop the shimmer");
+            Assert(dots.Snapshot().All(v => Math.Abs(v - 1f) < .0001f), "reduced motion must settle the picture");
+
+            SetAnimation(true);
+            Pump(80);
+            Assert(dots.IsFlickering, "the shimmer must resume when animations are back on");
+            dots.Stop();
+            Assert(!dots.IsFlickering, "stop must end the shimmer");
+        });
+
+        Test("login brand panel ambient loops follow the motion setting", () =>
+        {
+            var layer = new Canvas
+            {
+                Width = 288,
+                Height = 468,
+                HorizontalAlignment = HorizontalAlignment.Left,
+                VerticalAlignment = VerticalAlignment.Top,
+                Background = Brushes.Black,
+            };
+            var book = new Canvas
+            {
+                Width = 288,
+                Height = 240,
+                HorizontalAlignment = HorizontalAlignment.Left,
+                VerticalAlignment = VerticalAlignment.Bottom,
+            };
+            var star = new System.Windows.Shapes.Path { Width = 12, Height = 12, Fill = Brushes.Gold };
+            var ring = new System.Windows.Shapes.Ellipse { Width = 60, Height = 60, Stroke = Brushes.Teal };
+            book.Children.Add(star);
+            book.Children.Add(ring);
+            host.Children.Add(layer);
+            host.Children.Add(book);
+            Pump(80);
+
+            var ambient = new BrandAmbient(layer, new FrameworkElement[] { star }, new FrameworkElement[] { ring }, book);
+            ambient.Sync();
+            Pump(60);
+            Assert(layer.Children.Count == 18, $"expected 18 glyphs, got {layer.Children.Count}");
+            var glyphs = layer.Children.OfType<TextBlock>().ToArray();
+            Assert(glyphs.Length == 18, "glyphs must be text blocks");
+            Assert(glyphs.All(g => g.HasAnimatedProperties), "every glyph must run a clock");
+            Assert(glyphs.Any(g => g.Opacity > .01), "the first frame must already show glyphs");
+            Assert(star.HasAnimatedProperties && ring.HasAnimatedProperties, "stars and rings must breathe");
+            foreach (var glyph in glyphs)
+                Assert(Canvas.GetTop(glyph) >= 232 - .5, "a glyph was born above the brand block");
+            Assert(Observe(() => star.Opacity < .95, 4000), "the star never dipped");
+            Assert(Observe(() => glyphs.Any(g => g.RenderTransform is TranslateTransform { Y: < -1 }), 6000),
+                "no glyph drifted upward");
+            Assert(Observe(() => book.RenderTransform is TranslateTransform { Y: < -1 }, 4000), "the book never floated");
+            Assert(book.RenderTransform is TranslateTransform { Y: > -BrandAmbient.FloatAmplitude - .01 }, "the book left its lane");
+
+            SetAnimation(false);
+            ambient.Sync();
+            Assert(layer.Children.Count == 0, "reduced motion must leave no decoration behind");
+            Assert(!star.HasAnimatedProperties && !ring.HasAnimatedProperties, "reduced motion must stop the clocks");
+            Near(star.Opacity, 1, .0001, "star resting opacity");
+            Near(ring.Opacity, 1, .0001, "ring resting opacity");
+            Assert(book.RenderTransform is TranslateTransform { Y: 0 } || book.RenderTransform == Transform.Identity,
+                "the book must rest when animations are off");
+
+            SetAnimation(true);
+            ambient.Sync();
+            Pump(60);
+            Assert(layer.Children.Count == 18, "the loops must come back when animations are re-enabled");
+            Assert(star.HasAnimatedProperties, "the star must breathe again");
+
+            ambient.Stop();
+            Assert(layer.Children.Count == 0, "stop must clear the layer");
+        });
+
         Test("wheel speed, bursts and direction changes on a long Markdown conversation", () =>
         {
             var lines = SystemParameters.WheelScrollLines;
@@ -1622,6 +1715,768 @@ internal static class Program
             Assert(pair.Send.Visibility == Visibility.Visible && pair.Stop.Visibility == Visibility.Collapsed,
                 "handoff visuals should settle on send after the burst");
         });
+
+        Test("settings pages share one vertical scroll area and reset to the top", () =>
+        {
+            var assembly = typeof(MainWindow).Assembly;
+            var service = (IDisposable)Activator.CreateInstance(assembly.GetType("FinEduApp.Backend")!, true)!;
+            var settings = (SettingsWindow)Activator.CreateInstance(typeof(SettingsWindow), InstanceAny, null,
+                new object?[]
+                {
+                    service,
+                    Activator.CreateInstance(assembly.GetType("FinEduApp.Status")!, new object?[]
+                    {
+                        false, false, false, null, null, null, false
+                    })!,
+                    CancellationToken.None
+                }, null)!;
+            try
+            {
+                settings.WindowStartupLocation = WindowStartupLocation.Manual;
+                settings.Left = window.Left;
+                settings.Top = window.Top;
+                settings.ShowActivated = settings.ShowInTaskbar = false;
+                settings.Opacity = .02;
+                settings.Height = settings.MinHeight;
+                settings.Show();
+                Pump(400);
+
+                var nav = (ListBox)settings.FindName("Nav");
+                var scroll = (ScrollViewer?)settings.FindName("PageScroll") ?? throw new Exception("settings have no shared page viewport");
+                var page = (ContentControl?)settings.FindName("Page") ?? throw new Exception("settings have no page host");
+                Assert(nav.Items.Count == 5, "settings should still list all five pages");
+                var keys = (UserControl)page.Content;
+                Assert(keys.Content is StackPanel, "key settings should not own a nested page scroll viewer");
+                Assert(scroll.ScrollableHeight > 0, "key settings should overflow the short window");
+                Wheel(scroll, -120);
+                Pump(80);
+                Assert(scroll.VerticalOffset > 0, "wheel should scroll the key settings");
+
+                nav.SelectedIndex = 1;
+                Pump(380);
+                Near(scroll.VerticalOffset, 0, .01, "suggestion page starts at the top");
+                nav.SelectedIndex = 2;
+                Pump(380);
+                Assert(page.Content is StackPanel, "inference settings should use only the shared page viewport");
+                Near(scroll.VerticalOffset, 0, .01, "inference page starts at the top");
+
+                nav.SelectedIndex = 3;
+                Pump(380);
+                Assert(page.Content is StackPanel, "general settings should use only the shared page viewport");
+                Near(scroll.VerticalOffset, 0, .01, "general page starts at the top");
+
+                nav.SelectedIndex = 4;
+                Pump(380);
+                Assert(scroll.ScrollableHeight > 0, "about page should be reachable inside the settings viewport");
+                Wheel(scroll, -120);
+                Pump(80);
+                Assert(scroll.VerticalOffset > 0, "wheel should scroll the about page");
+                nav.SelectedIndex = 0;
+                Pump(380);
+                Near(scroll.VerticalOffset, 0, .01, "returning to key settings resets its scroll position");
+            }
+            finally
+            {
+                settings.Close();
+                service.Dispose();
+                Pump(40);
+            }
+        });
+
+        Test("sharing page uses the shared entrance motion", () =>
+        {
+            SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(window.Dispatcher));
+            var assembly = typeof(MainWindow).Assembly;
+            var service = (IDisposable)Activator.CreateInstance(assembly.GetType("FinEduApp.Backend")!, true)!;
+            var main = (MainWindow)Activator.CreateInstance(typeof(MainWindow), InstanceAny, null,
+                new object?[]
+                {
+                    service,
+                    Activator.CreateInstance(assembly.GetType("FinEduApp.Status")!, new object?[]
+                    {
+                        false, false, false, null, null, null, false
+                    })!
+                }, null)!;
+            try
+            {
+                // Use the real navigation path without starting the login/backend lifecycle.
+                main.Loaded -= (RoutedEventHandler)typeof(MainWindow).GetMethod("OnLoaded", InstanceAny | BindingFlags.DeclaredOnly)!
+                    .CreateDelegate(typeof(RoutedEventHandler), main);
+                typeof(MainWindow).GetField("activeAccount", InstanceAny)!.SetValue(main, "student");
+                service.GetType().GetProperty("Username", InstanceAny)!.SetValue(service, "student");
+                main.WindowStartupLocation = WindowStartupLocation.Manual;
+                main.Left = window.Left;
+                main.Top = window.Top;
+                main.ShowActivated = main.ShowInTaskbar = false;
+                main.Opacity = .02;
+                main.Show();
+                Pump(400);
+                SetAnimation(true);
+
+                var sharing = (SharingView)main.FindName("Sharing");
+                Assert(sharing.Visibility != Visibility.Visible, "sharing should start outside the workspace");
+                Invoke(main, "ShowSharing", main, new RoutedEventArgs());
+                Assert(sharing.Visibility == Visibility.Visible, "sharing should open from the sidebar");
+                Assert(sharing.HasAnimatedProperties && sharing.RenderTransform is TranslateTransform,
+                    "opening sharing should animate opacity and its own offset");
+                Pump(400);
+                Near(sharing.Opacity, 1, .001, "sharing entrance opacity");
+                Near(((TranslateTransform)sharing.RenderTransform).Y, 0, .01, "sharing entrance offset");
+                var contentArea = (FrameworkElement)sharing.FindName("ContentArea");
+                Assert(contentArea.IsEnabled, "sharing should finish its initial load without locking the page");
+            }
+            finally
+            {
+                main.Close();
+                service.Dispose();
+                Pump(40);
+            }
+        });
+
+        Test("study reminder dialog renders the local summary and the archived report", () =>
+        {
+            void ShowOffscreen(Window dialog)
+            {
+                dialog.WindowStartupLocation = WindowStartupLocation.Manual;
+                dialog.Left = window.Left;
+                dialog.Top = window.Top;
+                dialog.ShowActivated = dialog.ShowInTaskbar = false;
+                dialog.Show();
+                Pump(400);
+                // The entrance animation sets the opacity to 1 on Loaded; dim the dialog only
+                // after it settled so the harness never flashes it on screen.
+                dialog.Opacity = .02;
+                Pump(20);
+            }
+
+            // The local weekly summary is plain text: fact rows and a closing hint.
+            var summary = new StudyReviewDialog(window, "2026-W51 学习周报",
+                "内容来自本机学习档案。点击「去讨论」仅填入问题，不会自动发送。",
+                "2026-W51 · 本机周报摘要（尚未归档）\n\n任务完成：0 / 0\n暂无任务评分\n本周错题：0 道\n\n可与教练复盘后，确认保存正式周报。",
+                "去讨论", "标为已读", "本机统计摘要", "\uE8A5");
+            try
+            {
+                ShowOffscreen(summary);
+                var plain = (ScrollViewer)summary.FindName("PlainScroll");
+                var markdown = (MarkdownView)summary.FindName("MarkdownBody");
+                Assert(plain.Visibility == Visibility.Visible, "the local summary should use the structured plain layout");
+                Assert(markdown.Visibility == Visibility.Collapsed, "the local summary must not open the markdown renderer");
+                var body = (StackPanel)summary.FindName("PlainBody");
+                Assert(body.Children.Count >= 3, $"the summary should split into heading, facts and a hint, got {body.Children.Count}");
+                Assert(((TextBlock)summary.FindName("TagText")).Text == "本机统计摘要",
+                    "the source tag should name where the report came from");
+                var accept = (Button)summary.FindName("AcceptButton");
+                var decline = (Button)summary.FindName("DeclineButton");
+                Assert((string)accept.GetValue(AutomationProperties.AutomationIdProperty) == "StudyReminderAccept",
+                    "the discuss button needs its own automation id");
+                Assert((string)decline.GetValue(AutomationProperties.AutomationIdProperty) == "StudyReminderDecline",
+                    "the read button needs its own automation id");
+                Assert((string)accept.Content == "去讨论" && (string)decline.Content == "标为已读",
+                    "the reminder actions should keep their labels");
+            }
+            finally
+            {
+                summary.Close();
+                Pump(40);
+            }
+
+            // A mistake line starts with a number sign, but it is not Markdown: it stays in the
+            // plain layout as one entry block per mistake.
+            var mistakes = new StudyReviewDialog(window, "12/20 复习提醒",
+                "内容来自本机学习档案。点击「去讨论」仅填入问题，不会自动发送。",
+                "共 2 道到期错题。先回忆解法，再核对答案。\n\n" +
+                "#12 · 二次函数 · 2026-12-20\n求 f(x)=x²-4x+3 的顶点坐标。\n\n" +
+                "#13 · 数列 · 2026-12-21\n等差数列前 n 项和的通项公式。",
+                "去讨论", "标为已读", "错题复习", "\uE7C3");
+            try
+            {
+                ShowOffscreen(mistakes);
+                Assert(((ScrollViewer)mistakes.FindName("PlainScroll")).Visibility == Visibility.Visible,
+                    "a mistake entry should stay in the plain layout");
+                Assert(((MarkdownView)mistakes.FindName("MarkdownBody")).Visibility == Visibility.Collapsed,
+                    "a numbered mistake is not a markdown document");
+                Assert(((StackPanel)mistakes.FindName("PlainBody")).Children.Count == 3,
+                    "the review should render a lead line and one entry block per mistake");
+            }
+            finally
+            {
+                mistakes.Close();
+                Pump(40);
+            }
+
+            // An archived weekly report is Markdown and uses the shared renderer.
+            var archived = new StudyReviewDialog(window, "2026-W51 学习周报",
+                "内容来自本机学习档案。点击「去讨论」仅填入问题，不会自动发送。",
+                "# 2026-W51 学习周报\n\n## 本周概览\n\n- 任务完成：3 / 4\n- 本周错题：2 道\n",
+                "去讨论", "标为已读", "已归档周报", "\uE8A5");
+            try
+            {
+                ShowOffscreen(archived);
+                var markdown = (MarkdownView)archived.FindName("MarkdownBody");
+                Assert(markdown.Visibility == Visibility.Visible, "an archived report should use the markdown renderer");
+                Assert(((ScrollViewer)archived.FindName("PlainScroll")).Visibility == Visibility.Collapsed,
+                    "the markdown report must not also render the plain layout");
+                Assert(markdown.Text.Contains("## 本周概览"), "the archived markdown should reach the renderer");
+            }
+            finally
+            {
+                archived.Close();
+                Pump(40);
+            }
+        });
+
+        Test("study reminder dialog dismisses on escape without answering", () =>
+        {
+            var dialog = new StudyReviewDialog(window, "2026-W51 学习周报", "内容来自本机学习档案。",
+                "任务完成：0 / 0", "去讨论", "标为已读", "本机统计摘要", "\uE8A5");
+            try
+            {
+                dialog.WindowStartupLocation = WindowStartupLocation.Manual;
+                dialog.Left = window.Left;
+                dialog.Top = window.Top;
+                dialog.ShowActivated = dialog.ShowInTaskbar = false;
+                dialog.Show();
+                Pump(200);
+                var choice = typeof(StudyReviewDialog).GetField("choice", InstanceAny)!;
+                Assert(choice.GetValue(dialog) == null, "a fresh reminder has no answer yet");
+                dialog.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(dialog), 0, Key.Escape)
+                    { RoutedEvent = UIElement.PreviewKeyDownEvent });
+                Pump(60);
+                Assert(choice.GetValue(dialog) == null, "escape should dismiss the reminder without an answer");
+            }
+            finally
+            {
+                if (dialog.IsVisible) dialog.Close();
+                Pump(40);
+            }
+        });
+
+        Test("inference engine picker has a consistent closed and open style", () =>
+        {
+            var assembly = typeof(MainWindow).Assembly;
+            var service = (IDisposable)Activator.CreateInstance(assembly.GetType("FinEduApp.Backend")!, true)!;
+            var temporaryRoot = Path.Combine(AppContext.BaseDirectory, "MotionChecks-engine-" + Guid.NewGuid().ToString("N"));
+            var serviceType = service.GetType();
+            serviceType.GetProperty("Username", InstanceAny)!.SetValue(service, "student");
+            serviceType.GetProperty("AccountRoot", InstanceAny)!.SetValue(service, temporaryRoot);
+            var settings = (SettingsWindow)Activator.CreateInstance(typeof(SettingsWindow), InstanceAny, null,
+                new object?[]
+                {
+                    service,
+                    Activator.CreateInstance(assembly.GetType("FinEduApp.Status")!, new object?[]
+                    {
+                        false, false, false, null, null, null, false
+                    })!,
+                    CancellationToken.None
+                }, null)!;
+            try
+            {
+                settings.WindowStartupLocation = WindowStartupLocation.Manual;
+                settings.Left = window.Left;
+                settings.Top = window.Top;
+                settings.ShowActivated = settings.ShowInTaskbar = false;
+                settings.Opacity = .02;
+                settings.Show();
+                Pump(400);
+
+                var nav = (ListBox)settings.FindName("Nav");
+                var page = (ContentControl)settings.FindName("Page");
+                nav.SelectedIndex = 2;
+                Pump(380);
+                var panel = (StackPanel)page.Content;
+                var picker = panel.Children.OfType<ComboBox>().Single();
+                Assert(ReferenceEquals(picker.Style, settings.FindResource("EnginePicker")),
+                    "the engine setting should use the dedicated rounded picker style");
+                Assert(AutomationProperties.GetAutomationId(picker) == "InferenceEngine",
+                    "styling should preserve the inference picker automation id");
+                Assert(AutomationProperties.GetName(picker) == "离线问答引擎",
+                    "styling should preserve the inference picker accessible name");
+                Assert(picker.Items.Count == 4 && picker.SelectedIndex == 0,
+                    "the picker should keep all four engines with the saved engine selected");
+                Assert(picker.ActualWidth >= 320 && Math.Abs(picker.ActualHeight - 46) < .1,
+                    $"the styled picker should be at least 320 by 46, got {picker.ActualWidth:0.#} by {picker.ActualHeight:0.#}");
+
+                var surface = (Border)picker.Template.FindName("Surface", picker);
+                var badge = (Border)picker.Template.FindName("ArrowBadge", picker);
+                var chevron = (System.Windows.Shapes.Path)picker.Template.FindName("Chevron", picker);
+                var toggle = (ToggleButton)picker.Template.FindName("DropDownToggle", picker);
+                var popup = (Popup)picker.Template.FindName("PART_Popup", picker);
+                Assert(surface.CornerRadius == new CornerRadius(10) &&
+                       ((SolidColorBrush)surface.BorderBrush).Color == Color.FromRgb(0xC9, 0xD8, 0xDA),
+                    "the closed picker should have a rounded soft-teal outline");
+                Assert(((SolidColorBrush)badge.Background).Color == Color.FromRgb(0xE2, 0xF1, 0xEE) &&
+                       ((SolidColorBrush)chevron.Stroke).Color == Color.FromRgb(0, 0x6C, 0x63),
+                    "the closed picker should show its teal chevron badge");
+                Assert(Math.Abs(((RotateTransform)chevron.RenderTransform).Angle) < .01,
+                    "the closed picker chevron should point down");
+
+                toggle.IsChecked = true;
+                Pump(140);
+                Assert(picker.IsDropDownOpen && popup.IsOpen,
+                    "clicking the picker surface should open its dropdown");
+                Assert(((SolidColorBrush)surface.Background).Color == Colors.White &&
+                       ((SolidColorBrush)surface.BorderBrush).Color == Color.FromRgb(0, 0x6C, 0x63) &&
+                       ((SolidColorBrush)badge.Background).Color == Color.FromRgb(0, 0x6C, 0x63) &&
+                       ((SolidColorBrush)chevron.Stroke).Color == Colors.White,
+                    "the open picker should use the focused white and teal treatment");
+                Assert(Math.Abs(((RotateTransform)chevron.RenderTransform).Angle - 180) < .01,
+                    "the open picker chevron should point up");
+
+                var first = (ComboBoxItem)picker.ItemContainerGenerator.ContainerFromIndex(0);
+                var second = (ComboBoxItem)picker.ItemContainerGenerator.ContainerFromIndex(1);
+                Assert(first != null && second != null && ReferenceEquals(first.Style, settings.FindResource("EngineOption")),
+                    "the dropdown should generate styled option rows");
+                var firstRow = (Border)first!.Template.FindName("Row", first);
+                var firstCheck = (System.Windows.Shapes.Path)first.Template.FindName("Check", first);
+                var secondRow = (Border)second!.Template.FindName("Row", second);
+                var secondCheck = (System.Windows.Shapes.Path)second.Template.FindName("Check", second);
+                Assert(first.IsSelected && firstRow.CornerRadius == new CornerRadius(8) &&
+                       ((SolidColorBrush)firstRow.Background).Color == Color.FromRgb(0xE2, 0xF2, 0xEE) &&
+                       firstCheck.Visibility == Visibility.Visible,
+                    "the current engine should be marked with a rounded mint row and check mark");
+                Assert(!second.IsSelected && secondCheck.Visibility != Visibility.Visible &&
+                       ((SolidColorBrush)secondRow.Background).Color == Colors.Transparent,
+                    "unselected engines should remain quiet until hovered or selected");
+
+                toggle.IsChecked = false;
+                Pump(100);
+                Assert(!picker.IsDropDownOpen && !popup.IsOpen,
+                    "clicking the picker again should close its dropdown");
+                Assert(Math.Abs(((RotateTransform)chevron.RenderTransform).Angle) < .01 &&
+                       ((SolidColorBrush)chevron.Stroke).Color == Color.FromRgb(0, 0x6C, 0x63),
+                    "closing the picker should restore its down chevron");
+
+                try
+                {
+                    picker.SelectedIndex = 3;
+                    Pump(40);
+                    Assert(picker.SelectedIndex == 3,
+                        $"choosing a styled option should stay selected, got index {picker.SelectedIndex}");
+                    var engine = (string?)serviceType.GetProperty("Engine", InstanceAny)!.GetValue(service);
+                    Assert(engine == "cpu",
+                        $"choosing a styled option should still apply the engine immediately, got {engine ?? "null"}");
+                    var savedEngine = Path.Combine(temporaryRoot, "inference-student.txt");
+                    Assert(File.Exists(savedEngine),
+                        "choosing a styled option should still persist the engine to the account directory");
+                    Assert(File.ReadAllText(savedEngine) == "cpu",
+                        $"the saved engine should be cpu, got {File.ReadAllText(savedEngine)}");
+                    var detailText = panel.Children.OfType<TextBlock>().ElementAt(2).Text;
+                    Assert(detailText == "仅使用处理器推理，为其他应用保留显存。",
+                        $"choosing a styled option should still explain the engine immediately, got {detailText}");
+                }
+                finally
+                {
+                    if (Directory.Exists(temporaryRoot)) Directory.Delete(temporaryRoot, true);
+                }
+            }
+            finally
+            {
+                settings.Close();
+                service.Dispose();
+                Pump(40);
+            }
+        });
+
+        Test("chat actions menu uses the rounded FinEdu style and keeps its actions", ChatActionsMenuUsesTheme);
+        Test("usage sits inside the coach composer and below other composers", InlineUsageFollowsComposer);
+
+        Test("sharing filters keep displayed results until their replacement arrives", SharingFiltersDoNotFlash);
+    }
+
+    private static void InlineUsageFollowsComposer()
+    {
+        var windowType = typeof(MainWindow);
+        using var service = new Backend();
+        var main = new MainWindow(service, new Status(true, false, false));
+        try
+        {
+            main.Loaded -= (RoutedEventHandler)windowType.GetMethod("OnLoaded", InstanceAny | BindingFlags.DeclaredOnly)!
+                .CreateDelegate(typeof(RoutedEventHandler), main);
+            windowType.GetField("activeAccount", InstanceAny)!.SetValue(main, "student");
+            typeof(Backend).GetProperty("Username", InstanceAny)!.SetValue(service, "student");
+            main.WindowStartupLocation = WindowStartupLocation.Manual;
+            main.Left = window.Left;
+            main.Top = window.Top;
+            main.ShowActivated = main.ShowInTaskbar = false;
+            main.Opacity = .02;
+            main.Show();
+            Pump(180);
+
+            var composer = (Border)main.FindName("Composer");
+            var bar = (Border)main.FindName("UsageBar");
+            var area = (Grid)main.FindName("TaskArea");
+            var result = (Border)main.FindName("ResultArea");
+            var modes = (UniformGrid)main.FindName("Modes");
+            var options = (Mode[])windowType.GetField("Options", StaticAny)!.GetValue(null)!;
+            var render = windowType.GetMethod("RenderUsage", InstanceAny)!;
+            Entry EntryFor(int mode, JobUsage? usage)
+            {
+                var entry = new Entry(options[mode], "测试", "student");
+                if (entry.IsConversation) entry.Messages.Add(new ChatMessage("user", "测试"));
+                entry.Update(new JobInfo("test-job", "completed", "完成", "", Usage: usage));
+                return entry;
+            }
+            double Top(FrameworkElement element) => element.TranslatePoint(new Point(), area).Y;
+            string Text(string name) => ((TextBlock)main.FindName(name)).Text;
+            var usage = new JobUsage(2, 1000, 200, 1200, 600, 400, true, 50, 1000, 128000);
+            var slot = (Grid)main.FindName("SendStopSlot");
+            foreach (var mode in new[] { 3, 1, 0, 1, 3, 1 })
+            {
+                ((RadioButton)modes.Children[mode]).IsChecked = true;
+                render.Invoke(main, new[] { EntryFor(mode, usage) });
+                Pump(240);
+                Assert(bar.IsVisible && bar.ActualHeight > 0, "usage is missing after a mode change");
+                if (mode == 1)
+                {
+                    Assert(composer.IsAncestorOf(bar) && Top(bar) >= Top(slot) + slot.ActualHeight &&
+                           Top(bar) + bar.ActualHeight < Top(composer) + composer.ActualHeight,
+                        "coach usage should fit between the toolbar and the inner bottom edge");
+                    main.Width = main.MinWidth;
+                }
+                else
+                {
+                    var gap = Top(bar) - Top(composer) - composer.ActualHeight;
+                    Assert(bar.Parent == area && gap >= 0 && gap <= 8, $"usage should sit under the input, gap={gap}");
+                }
+                Assert(mode == 3 ? Top(bar) + bar.ActualHeight <= Top(result) : Top(result) < Top(composer),
+                    "usage must not overlap the result or move the chat composer above it");
+                Assert(Text("UsageActivity") == "1 轮 · 2 步" && Text("UsageVolume") == "1.2K tok · 缓存命中 60%" &&
+                       Text("UsageContext") == "上下文 0.8%", "usage metrics do not match the selected entry");
+                Assert(main.FindName("UsageButton") == null && main.FindName("UsagePopup") == null,
+                    "usage should no longer require opening a popup");
+            }
+            render.Invoke(main, new[] { EntryFor(1, null) });
+            Assert(Text("UsageVolume") == "Token — · 缓存命中 —" && Text("UsageContext") == "上下文 —",
+                "missing usage must not reuse another task's counts or show a false zero");
+            var heightWithUsage = composer.ActualHeight;
+            render.Invoke(main, new object?[] { null });
+            Pump(240);
+            Assert(bar.Visibility == Visibility.Collapsed && composer.ActualHeight < heightWithUsage,
+                "an empty coach composer should not reserve a usage row");
+        }
+        finally
+        {
+            main.Close();
+            Pump(40);
+        }
+    }
+
+    private static void ChatActionsMenuUsesTheme()
+    {
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(window.Dispatcher));
+        var assembly = typeof(MainWindow).Assembly;
+        var service = (IDisposable)Activator.CreateInstance(assembly.GetType("FinEduApp.Backend")!, true)!;
+        var main = (MainWindow)Activator.CreateInstance(typeof(MainWindow), InstanceAny, null,
+            new object?[]
+            {
+                service,
+                Activator.CreateInstance(assembly.GetType("FinEduApp.Status")!, new object?[]
+                {
+                    false, false, false, null, null, null, false
+                })!
+            }, null)!;
+        try
+        {
+            main.Loaded -= (RoutedEventHandler)typeof(MainWindow).GetMethod("OnLoaded", InstanceAny | BindingFlags.DeclaredOnly)!
+                .CreateDelegate(typeof(RoutedEventHandler), main);
+            typeof(MainWindow).GetField("activeAccount", InstanceAny)!.SetValue(main, "student");
+            service.GetType().GetProperty("Username", InstanceAny)!.SetValue(service, "student");
+            main.WindowStartupLocation = WindowStartupLocation.Manual;
+            main.Left = window.Left;
+            main.Top = window.Top;
+            main.ShowActivated = main.ShowInTaskbar = false;
+            main.Opacity = .02;
+            main.Show();
+            Pump(400);
+            SetAnimation(true);
+
+            var button = (Button)main.FindName("ChatActions");
+            var menu = button.ContextMenu ?? throw new Exception("the + button should own its actions menu");
+            Assert(!menu.IsOpen && ReferenceEquals(menu.Style, main.FindResource("ChatMenu")),
+                "the + menu should use the dedicated ChatMenu style");
+            button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Pump(180);
+            Assert(menu.IsOpen && ReferenceEquals(menu.PlacementTarget, button),
+                "clicking + should still open its menu above the button");
+
+            var surface = (Border)menu.Template.FindName("Surface", menu);
+            Assert(surface.CornerRadius == new CornerRadius(12) &&
+                   ((SolidColorBrush)surface.Background).Color == Colors.White &&
+                   ((SolidColorBrush)surface.BorderBrush).Color == Color.FromRgb(0xD4, 0xE2, 0xE3),
+                "the menu should be a white rounded card with a soft teal outline");
+            var shadow = surface.Effect as System.Windows.Media.Effects.DropShadowEffect;
+            Assert(shadow != null && shadow.Color == Color.FromRgb(0x0B, 0x2B, 0x30) &&
+                   Math.Abs(shadow.BlurRadius - 20) < .01 && Math.Abs(shadow.ShadowDepth - 5) < .01 &&
+                   shadow.Direction == 270 && Math.Abs(shadow.Opacity - .18) < .001,
+                "the menu card should keep its soft downward shadow");
+
+            var image = (MenuItem)main.FindName("AttachImageItem");
+            var file = (MenuItem)main.FindName("AttachFileItem");
+            var notice = (MenuItem)main.FindName("AttachNoticeItem");
+            var example = menu.Items.OfType<MenuItem>().ElementAt(3);
+            var clear = menu.Items.OfType<MenuItem>().ElementAt(4);
+            var create = menu.Items.OfType<MenuItem>().ElementAt(5);
+            Assert(menu.Items.Count == 8 &&
+                   menu.Items.OfType<MenuItem>().Select(item => item.Header?.ToString()).SequenceEqual(new[]
+                   {
+                       "上传图片…", "上传文件…", "请先配置密钥并加载模型。", "填入示例", "清空输入", "新建对话"
+                   }),
+                "the restyled menu should retain every command and its dynamic notice");
+            Assert(ReferenceEquals(image.Style, main.FindResource("ChatMenuAction")) &&
+                   ReferenceEquals(file.Style, main.FindResource("ChatMenuAction")) &&
+                   ReferenceEquals(example.Style, main.FindResource("ChatMenuAction")) &&
+                   ReferenceEquals(clear.Style, main.FindResource("ChatMenuAction")) &&
+                   ReferenceEquals(create.Style, main.FindResource("ChatMenuAction")),
+                $"all five actions should use the rounded icon-row style: image={ReferenceEquals(image.Style, main.FindResource("ChatMenuAction"))} file={ReferenceEquals(file.Style, main.FindResource("ChatMenuAction"))} example={ReferenceEquals(example.Style, main.FindResource("ChatMenuAction"))} clear={ReferenceEquals(clear.Style, main.FindResource("ChatMenuAction"))} create={ReferenceEquals(create.Style, main.FindResource("ChatMenuAction"))}");
+            Assert((string)image.Tag == "\uE91B" && (string)file.Tag == "\uE8A5" &&
+                   (string)example.Tag == "\uE945" && (string)clear.Tag == "\uE894" &&
+                   (string)create.Tag == "\uE710",
+                "each action should keep its own fluent icon glyph");
+            Assert(AutomationProperties.GetAutomationId(image) == "AttachImageItem" &&
+                   AutomationProperties.GetName(image) == "上传图片" &&
+                   AutomationProperties.GetAutomationId(file) == "AttachFileItem" &&
+                   AutomationProperties.GetName(file) == "上传文件" &&
+                   AutomationProperties.GetAutomationId(notice) == "AttachNoticeItem" &&
+                   AutomationProperties.GetName(notice) == "请先配置密钥并加载模型。",
+                "the restyle should preserve attachment automation ids and names");
+            Assert(!image.IsEnabled && !file.IsEnabled && notice.Visibility == Visibility.Visible && !notice.IsEnabled,
+                "without a loaded model both uploads should stay disabled and explain why");
+
+            var noticeSurface = (Border)notice.Template.FindName("NoticeSurface", notice);
+            var noticeBadge = (Border)notice.Template.FindName("NoticeBadge", notice);
+            var noticeGlyph = (TextBlock)notice.Template.FindName("NoticeGlyph", notice);
+            Assert(noticeSurface.CornerRadius == new CornerRadius(8) && noticeSurface.Opacity > .99 &&
+                   ((SolidColorBrush)noticeSurface.Background).Color == Color.FromRgb(0xFF, 0xF7, 0xE8) &&
+                   ((SolidColorBrush)noticeSurface.BorderBrush).Color == Color.FromRgb(0xF0, 0xDD, 0xBD) &&
+                   ((SolidColorBrush)noticeBadge.Background).Color == Color.FromRgb(0xFF, 0xE9, 0xC7) &&
+                   ((SolidColorBrush)noticeGlyph.Foreground).Color == Color.FromRgb(0x9A, 0x64, 0x18) &&
+                   noticeGlyph.Text == "\uE946" && (string)notice.Tag == "\uE946",
+                "the disabled explanation should be a warm information card rather than a dim grey row");
+            Assert(!notice.Focusable && ((SolidColorBrush)notice.Foreground).Color == Color.FromRgb(0x7C, 0x53, 0x1B),
+                "the notice should stay non-focusable and readable");
+
+            var separators = menu.Items.OfType<Separator>().ToArray();
+            Assert(separators.Length == 2 && separators.All(separator =>
+                       ReferenceEquals(separator.Style, main.FindResource("ChatMenuDivider")) &&
+                       separator.Margin == new Thickness(8, 4, 8, 4) && !separator.Focusable),
+                "both command groups should be separated by the quiet themed dividers");
+            Assert(create.IsEnabled && create.FontWeight == FontWeights.SemiBold &&
+                   ((SolidColorBrush)create.Foreground).Color == Color.FromRgb(0, 0x6C, 0x63),
+                "the primary new-conversation action should remain teal and emphasized");
+
+            var row = (Border)image.Template.FindName("Row", image);
+            var tile = (Border)image.Template.FindName("IconTile", image);
+            var glyph = (TextBlock)image.Template.FindName("IconGlyph", image);
+            Assert(row.CornerRadius == new CornerRadius(8) && tile.Width == 28 && tile.Height == 28 &&
+                   tile.CornerRadius == new CornerRadius(8) &&
+                   ((SolidColorBrush)tile.Background).Color == Color.FromRgb(0xED, 0xF6, 0xF4),
+                "each action should have its rounded icon tile");
+            Near(row.Opacity, .42, .002, "disabled upload row opacity");
+
+            // A model that accepts only images should light up that row and keep the file row explained.
+            typeof(MainWindow).GetField("selectedModel", InstanceAny)!.SetValue(main,
+                new ModelInfo("ui-images", "Images", new[] { "low" }, "low", null, null, new ModelCapabilities(true)));
+            Invoke(main, "RefreshAttachmentMenu");
+            Pump(40);
+            Assert(image.IsEnabled && !file.IsEnabled && notice.Visibility != Visibility.Visible &&
+                   image.ToolTip == null && file.ToolTip?.ToString() == "当前模型不支持文件上传（以 API 回报能力为准）。",
+                "refreshing the themed menu should still enable supported uploads and explain unsupported ones");
+            Near(row.Opacity, 1, .002, "enabled upload row opacity");
+
+            // With both capabilities present the warm notice disappears and the rows are all live.
+            typeof(MainWindow).GetField("selectedModel", InstanceAny)!.SetValue(main,
+                new ModelInfo("ui-all", "All", new[] { "low" }, "low", null, null, new ModelCapabilities(true, true)));
+            Invoke(main, "RefreshAttachmentMenu");
+            Pump(40);
+            Assert(image.IsEnabled && file.IsEnabled && notice.Visibility != Visibility.Visible,
+                "a model with image and file support should enable both upload commands without a warning");
+
+            var highlighted = typeof(MenuItem).GetProperty("IsHighlighted", InstanceAny)
+                              ?? throw new Exception("MenuItem.IsHighlighted was not found");
+            highlighted.SetValue(image, true);
+            Pump(30);
+            row = (Border)image.Template.FindName("Row", image);
+            tile = (Border)image.Template.FindName("IconTile", image);
+            glyph = (TextBlock)image.Template.FindName("IconGlyph", image);
+            Assert(((SolidColorBrush)row.Background).Color == Color.FromRgb(0xE8, 0xF5, 0xF1) &&
+                   ((SolidColorBrush)tile.Background).Color == Color.FromRgb(0xCD, 0xEB, 0xE3) &&
+                   ((SolidColorBrush)glyph.Foreground).Color == Color.FromRgb(0x00, 0x5B, 0x54) &&
+                   ((SolidColorBrush)image.Foreground).Color == Color.FromRgb(0, 0x6C, 0x63),
+                "hover or keyboard highlighting should tint the row, icon tile, glyph and label");
+            highlighted.SetValue(image, false);
+            Pump(30);
+            Assert(((SolidColorBrush)row.Background).Color == Colors.Transparent &&
+                   ((SolidColorBrush)tile.Background).Color == Color.FromRgb(0xED, 0xF6, 0xF4) &&
+                   ((SolidColorBrush)glyph.Foreground).Color == Color.FromRgb(0, 0x6C, 0x63),
+                "leaving a row should restore its quiet treatment");
+
+            var prompt = (TextBox)main.FindName("Prompt");
+            prompt.Text = "尚未发送的草稿";
+            clear.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            Pump(40);
+            Assert(prompt.Text.Length == 0, "the themed clear command should still clear the composer");
+        }
+        finally
+        {
+            main.Close();
+            service.Dispose();
+            Pump(40);
+        }
+    }
+
+    private static void SharingFiltersDoNotFlash()
+    {
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(window.Dispatcher));
+        var view = new SharingView
+        {
+            Width = 920,
+            Height = 700,
+            HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Top,
+        };
+        host.Children.Add(view);
+        Pump(120);
+        var stub = new SharingStub();
+        try
+        {
+            var list = (ItemsControl)view.FindName("ShareList");
+            var blank = (Border)view.FindName("Blank");
+            var empty = (TextBlock)view.FindName("ShareEmpty");
+            var status = (TextBlock)view.FindName("SharingStatus");
+            var content = (Grid)view.FindName("ContentArea");
+            var more = (Button)view.FindName("ShareMore");
+            var refresh = (Button)view.FindName("ShareRefresh");
+            var documents = (RadioButton)view.FindName("ShareDocuments");
+            var skills = (RadioButton)view.FindName("ShareSkills");
+            var mine = (CheckBox)view.FindName("ShareMine");
+
+            view.Open(stub, CancellationToken.None);
+            Assert(stub.Requests.Count == 1, "opening sharing should start one browse");
+            var opening = stub.Requests[0];
+            Assert(opening.Kind == "" && opening.Query == "" && !opening.Mine && opening.Cursor == null,
+                "the initial browse should request all resources");
+            Assert(blank.Visibility == Visibility.Visible && empty.Text == "正在加载…",
+                "only the initial page entry shows its loading card");
+            Assert(content.IsEnabled, "opening sharing should not disable its controls");
+
+            stub.Complete(0, "more-documents", Shared("doc-1", "document", "已显示文档"));
+            Pump(90);
+            var documentsShown = list.ItemsSource;
+            Assert(documentsShown != null && list.Items.Count == 1 && IdOf(list) == "doc-1",
+                "the first response should render its resource");
+            Assert(blank.Visibility == Visibility.Collapsed, "the results should cover the blank card");
+            Assert(more.Visibility == Visibility.Visible, "a next cursor should expose load more");
+            Assert(content.IsEnabled && refresh.IsEnabled && status.Text.Contains("已显示 1 项"),
+                "a completed load should be interactive and report its count");
+
+            documents.IsChecked = true;
+            Assert(stub.Requests.Count == 2 && stub.Requests[1] is { Kind: "document", Query: "", Mine: false, Cursor: null },
+                "switching to documents should request that tab");
+            Assert(ReferenceEquals(list.ItemsSource, documentsShown) && list.Items.Count == 1 && IdOf(list) == "doc-1",
+                "switching tabs must keep the current rendered list until its replacement arrives");
+            Assert(blank.Visibility == Visibility.Collapsed, "switching tabs must not show the loading card");
+            Assert(content.IsEnabled && refresh.IsEnabled && status.Text == "正在加载共享资源…",
+                "switching tabs should only report progress in the footer and keep controls enabled");
+
+            skills.IsChecked = true;
+            Assert(stub.Requests.Count == 3 && stub.Requests[2] is { Kind: "skill", Query: "", Mine: false, Cursor: null },
+                "a newer tab switch should request skills");
+            Assert(stub.Requests[1].CancelRequested, "the superseded browse should be canceled");
+            Assert(ReferenceEquals(list.ItemsSource, documentsShown) && IdOf(list) == "doc-1" && blank.Visibility == Visibility.Collapsed,
+                "a superseded request must not blank the list");
+
+            // The stub deliberately ignores cancellation to exercise the late-result guard too.
+            stub.Complete(1, null, Shared("doc-late", "document", "迟到的文档"));
+            Pump(80);
+            Assert(ReferenceEquals(list.ItemsSource, documentsShown) && list.Items.Count == 1 && IdOf(list) == "doc-1",
+                "a late response from an older tab must not replace the displayed resources");
+            Assert(blank.Visibility == Visibility.Collapsed, "a canceled response must not show its empty state");
+
+            stub.Complete(2, null, Shared("skill-1", "skill", "已显示技能"));
+            Pump(90);
+            var skillsShown = list.ItemsSource;
+            Assert(!ReferenceEquals(skillsShown, documentsShown) && list.Items.Count == 1 && IdOf(list) == "skill-1",
+                "the latest response should replace the list in one update");
+            Assert(blank.Visibility == Visibility.Collapsed && more.Visibility == Visibility.Collapsed && status.Text.Contains("已显示 1 项"),
+                "the replacement should settle the empty, load-more and status states");
+
+            mine.IsChecked = true;
+            Assert(stub.Requests.Count == 4 && stub.Requests[3] is { Kind: "skill", Query: "", Mine: true, Cursor: null },
+                "the mine filter should request only my matching resources");
+            stub.Fail(3, new ServiceError("共享服务暂不可用（503）。"));
+            Pump(90);
+            Assert(ReferenceEquals(list.ItemsSource, skillsShown) && IdOf(list) == "skill-1" && blank.Visibility == Visibility.Collapsed,
+                "a failed filter request should keep the already displayed results");
+            Assert(content.IsEnabled && status.Text == "共享服务暂不可用（503）。",
+                "a failed filter request should keep controls enabled and explain the failure");
+
+            refresh.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Assert(stub.Requests.Count == 5 && stub.Requests[4] is { Kind: "skill", Query: "", Mine: true, Cursor: null },
+                "refresh should retry the current filter without resetting its cursor first");
+            stub.Complete(4, "more-skills", Shared("skill-mine", "skill", "我的技能", mine: true));
+            Pump(90);
+            Assert(list.Items.Count == 1 && IdOf(list) == "skill-mine" && more.Visibility == Visibility.Visible,
+                "a successful retry should show the new page and offer pagination");
+
+            var beforeMore = list.ItemsSource;
+            more.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Assert(stub.Requests.Count == 6 &&
+                   stub.Requests[5] is { Kind: "skill", Query: "", Mine: true, Cursor: "more-skills" },
+                "load more should continue the currently displayed filter from its cursor");
+            Assert(ReferenceEquals(list.ItemsSource, beforeMore) && list.Items.Count == 1 && IdOf(list) == "skill-mine",
+                "load more should keep existing rows while it waits");
+            stub.Complete(5, null, Shared("skill-next", "skill", "下一页技能", mine: true));
+            Pump(90);
+            Assert(list.Items.Count == 2 && IdOf(list, 0) == "skill-mine" && IdOf(list, 1) == "skill-next",
+                "load more should append the next page to the existing rows");
+            Assert(!ReferenceEquals(list.ItemsSource, beforeMore) && more.Visibility == Visibility.Collapsed && content.IsEnabled,
+                "the appended page should publish a fresh list and settle the controls");
+        }
+        finally
+        {
+            view.Close();
+            host.Children.Remove(view);
+            Pump(40);
+        }
+    }
+
+    private static string IdOf(ItemsControl list, int index = 0) => ((SharedResource)list.Items[index]).Id;
+
+    private static SharedResource Shared(string id, string kind, string title, bool mine = false) =>
+        new(id, kind, title, $"{title}的简介", $"{id}.md", 2048, new string('a', 64),
+            mine ? "我" : "同学甲", "student", new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero), mine);
+
+    private sealed class SharingStub : ISharingService
+    {
+        public List<SharingRequest> Requests { get; } = [];
+
+        public Task<SharedPage> Browse(string kind, string query, bool mine, string? cursor, CancellationToken ct)
+        {
+            var request = new SharingRequest(kind, query, mine, cursor);
+            Requests.Add(request);
+            ct.Register(() => request.CancelRequested = true);
+            return request.Completion.Task;
+        }
+
+        public Task Publish(string kind, string title, string description, string fileName, byte[] data, CancellationToken ct) =>
+            throw new NotSupportedException();
+        public Task<byte[]> Download(SharedResource item, CancellationToken ct) => throw new NotSupportedException();
+        public Task Withdraw(string id, CancellationToken ct) => throw new NotSupportedException();
+
+        public void Complete(int index, string? next, params SharedResource[] items) =>
+            Requests[index].Completion.TrySetResult(new SharedPage(items, next));
+
+        public void Fail(int index, Exception error) => Requests[index].Completion.TrySetException(error);
+    }
+
+    private sealed class SharingRequest(string kind, string query, bool mine, string? cursor)
+    {
+        public string Kind { get; } = kind;
+        public string Query { get; } = query;
+        public bool Mine { get; } = mine;
+        public string? Cursor { get; } = cursor;
+        public bool CancelRequested { get; set; }
+        public TaskCompletionSource<SharedPage> Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
     private static Visibility JumpPill(bool conversation, bool following, bool follow, bool atEnd)

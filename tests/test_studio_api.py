@@ -75,14 +75,15 @@ class StudioFeatureBase(unittest.IsolatedAsyncioTestCase):
         self.reply = '正文答案。'
         self.thought = None
         self.sse_chunks: list[str] | None = None
+        self.provider_usage: dict | None = None
 
         async def provider(request: httpx.Request):
             if request.url.path == '/models':
                 return httpx.Response(200, json={'object': 'list', 'data': [
                     {'id': MODEL, 'name': 'Test Text', 'input_modalities': ['text'],
-                     'output_modalities': ['text']},
+                     'output_modalities': ['text'], 'max_output_tokens': 4096, 'context_window': 128000},
                     {'id': VISION_MODEL, 'name': 'Test Vision', 'input_modalities': ['text', 'image'],
-                     'output_modalities': ['text']},
+                     'output_modalities': ['text'], 'max_output_tokens': 4096, 'context_window': 128000},
                 ]})
             self.requests.append(json.loads(request.content.decode('utf-8')))
             if self.sse_chunks is not None:
@@ -91,7 +92,10 @@ class StudioFeatureBase(unittest.IsolatedAsyncioTestCase):
             message = {'content': self.reply}
             if self.thought is not None:
                 message['reasoning_content'] = self.thought
-            return httpx.Response(200, json={'choices': [{'message': message}]})
+            payload = {'choices': [{'message': message}]}
+            if self.provider_usage is not None:
+                payload['usage'] = self.provider_usage
+            return httpx.Response(200, json=payload)
 
         api = create_app('studio-feature-session', type('V', (), {
             'load': lambda self, entropy: None,

@@ -101,6 +101,7 @@ class LocalAI:
             self.jobs.pop(oldest)
             self.profiles.pop(oldest, None)
         job = Job(state='running')
+        job.usage.begin()
         self.jobs[job.id] = token, job
         self.running = job.task = asyncio.create_task(self.generate(job, token, payload, data.backend))
         return job.view()
@@ -167,6 +168,7 @@ class LocalAI:
                 raise OSError()
             fields = ('context', 'maxOutput', 'threads', 'cachedTokens', 'gpuLayers')
             self.profiles[job.id] = dict(zip(fields, struct.unpack('<5I', header)))
+            job.usage.context_window = self.profiles[job.id]['context']
             self.profiles[job.id]['backend'] = name
             decoder = codecs.getincrementaldecoder('utf8')('replace')
             while True:

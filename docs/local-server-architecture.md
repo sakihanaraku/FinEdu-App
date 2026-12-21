@@ -10,8 +10,9 @@ WPF
        └─ 远端 C：在线授权、设备/组织管理、共享平台
 ```
 
-本地 C 组件不监听 TCP/HTTP 端口，也不接受远端请求。远端 C 组件不包含
-模型、llama.cpp 或 `/local/*` 路由，因此远端永远不承担推理责任。
+本地 C 组件不监听 TCP/HTTP 端口，也不接受远端请求。远端统一服务端
+`finedu_server_c.exe` 不链接 llama.cpp、不携带模型，也不提供 `/local/*` 路由，
+因此远端永远不承担推理责任。
 
 账户隔离仍以现有 SQLite 账户库、用户名哈希目录和 DPAPI 离线授权文件为
 边界；离线令牌使用 `offline.` 前缀，与在线 bearer token 分开。远端签发
@@ -20,9 +21,13 @@ WPF
 
 ## 构建与开关
 
-`server-c/build.ps1` 只构建远端 `finedu_server_c.exe`。本地校验器、
-llama.cpp worker 和模型属于评委机/桌面端的外部运行包，不进入远端服务端
-仓库，也不进入远端发布包。
+`server-c/build.ps1` 只构建远端 `finedu_server_c.exe`，不会编译或打包本地问答组件。
+负责离线推理的自研 worker 源码（`server-c/local-ai/`）与固定版本的 llama.cpp 上游源码
+子集（`server-c/third_party/llama.cpp/`，MIT）随仓库保存，供桌面端单独运行
+`server-c/build-local.ps1` 构建为 `finedu-local.exe`，不进入远端发布包。本地 C auth
+校验器、已编译的 worker、模型权重及可选的 Vulkan/CUDA 运行库仍是评委机/桌面端的外部
+运行资产，也不进入远端服务端发布包；模型和运行库的许可边界见
+[第三方声明](../THIRD_PARTY_NOTICES.md#llamacpp)。
 
 Python 默认保留原生校验作为兼容回退。要在联调机启用 C 密码校验，设置：
 

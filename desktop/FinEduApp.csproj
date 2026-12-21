@@ -19,6 +19,9 @@
     <Content Include="..\app-meta.json" Link="app-meta.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="MotionChecks" />
+  </ItemGroup>
+  <ItemGroup>
     <Resource Include="Assets\UserAvatar.png" />
   </ItemGroup>
 </Project>

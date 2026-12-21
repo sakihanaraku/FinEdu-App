@@ -45,9 +45,35 @@ internal record AttachmentInfo(string Id, string Name, string Kind, long Size, s
 internal record AttachmentRemoved(bool Removed);
 internal record MultimodalState(string Provider, bool Online, bool Available, string[] Kinds, string Reason);
 internal record InferenceProfile(string Backend, int Context, int MaxOutput, int Threads, int GpuLayers);
+internal record JobUsage(long Steps = 0, long PromptTokens = 0, long CompletionTokens = 0,
+    long TotalTokens = 0, long CacheHitTokens = 0, long CacheMissTokens = 0, bool CacheReported = false,
+    long ReasoningTokens = 0, long LastPromptTokens = 0, int? ContextWindow = null)
+{
+    public static JobUsage Sum(JobUsage? earlier, JobUsage? current)
+    {
+        earlier ??= new();
+        current ??= new();
+        var hasCurrent = current.Steps > 0 || current.TotalTokens > 0 || current.LastPromptTokens > 0;
+        return new(
+            earlier.Steps + current.Steps,
+            earlier.PromptTokens + current.PromptTokens,
+            earlier.CompletionTokens + current.CompletionTokens,
+            earlier.TotalTokens + current.TotalTokens,
+            earlier.CacheHitTokens + current.CacheHitTokens,
+            earlier.CacheMissTokens + current.CacheMissTokens,
+            earlier.CacheReported || current.CacheReported,
+            earlier.ReasoningTokens + current.ReasoningTokens,
+            hasCurrent ? current.LastPromptTokens : earlier.LastPromptTokens,
+            hasCurrent ? current.ContextWindow : earlier.ContextWindow);
+    }
+    public long CacheInputTokens => CacheHitTokens + CacheMissTokens;
+    public double? CacheHitRate => CacheReported && CacheInputTokens > 0
+        ? (double)CacheHitTokens / CacheInputTokens
+        : null;
+}
 internal record JobInfo(string Id, string State, string Answer, string Error, string? Reasoning = null,
     WorkflowStep[]? Steps = null, ArchiveDraft[]? Drafts = null, string? Suggestion = null,
-    InferenceProfile? LocalProfile = null, StudioJobMeta? Meta = null,
+    InferenceProfile? LocalProfile = null, JobUsage? Usage = null, StudioJobMeta? Meta = null,
     StudioJobStatus? Studio = null, string? StudioError = null);
 internal sealed record StudioJobMeta(string? Subject = null, string? Stage = null, string? Topic = null);
 internal sealed record StudioJobStatus(string SessionId, string TurnId, bool Saved = false);

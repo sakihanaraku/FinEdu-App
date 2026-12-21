@@ -28,6 +28,8 @@
                     <GradientStop Color="#105850" Offset="1"/>
                 </LinearGradientBrush>
             </Grid.Background>
+            <!-- Ambient ASCII drift: built in code, drawn under the brand block and the book. -->
+            <Canvas x:Name="AmbientLayer" IsHitTestVisible="False"/>
             <StackPanel Margin="32,52,24,0">
                 <StackPanel Orientation="Horizontal">
                     <Border Background="#96E6CC" CornerRadius="10" Width="38" Height="38">
@@ -40,9 +42,9 @@
                 <TextBlock x:Name="Description" Foreground="#C3E7DF" FontSize="16" Margin="0,16,0,0" TextTrimming="CharacterEllipsis"/>
             </StackPanel>
             <!-- Open book, pages and guiding stars drawn at device-independent resolution. -->
-            <Canvas Height="240" VerticalAlignment="Bottom" IsHitTestVisible="False">
-                <Ellipse Width="326" Height="326" Canvas.Left="-19" Canvas.Top="11" Stroke="#306963"/>
-                <Ellipse Width="260" Height="260" Canvas.Left="14" Canvas.Top="44" Stroke="#35756C"/>
+            <Canvas x:Name="BookArt" Height="240" VerticalAlignment="Bottom" IsHitTestVisible="False">
+                <Ellipse x:Name="RingOuter" Width="326" Height="326" Canvas.Left="-19" Canvas.Top="11" Stroke="#306963"/>
+                <Ellipse x:Name="RingInner" Width="260" Height="260" Canvas.Left="14" Canvas.Top="44" Stroke="#35756C"/>
                 <Path Fill="#96E6CC" Data="M43,96 Q91,85 144,113 Q197,85 245,96 V174 Q196,163 144,191 Q92,163 43,174 Z"/>
                 <Path Fill="#54B69B" Data="M51,87 Q98,79 144,109 Q190,79 237,87 V165 Q187,158 144,185 Q101,158 51,165 Z"/>
                 <Path Fill="#F1FFFA" Data="M60,75 Q102,73 144,105 V180 Q103,150 60,151 Z"/>
@@ -50,9 +52,9 @@
                 <Path Stroke="#77B5A9" StrokeThickness="3" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
                       Data="M77,98 Q102,101 126,117 M77,113 Q102,116 126,132 M77,128 Q94,130 110,138
                             M163,117 Q186,101 211,98 M163,132 Q186,116 211,113 M163,147 Q176,138 191,134"/>
-                <Path Fill="#FFD08B" Data="M147,28 Q149,55 173,56 Q149,59 147,84 Q144,59 121,56 Q144,55 147,28 Z"/>
-                <Path Fill="#96E6CC" Data="M103,39 Q104,51 115,52 Q104,53 103,65 Q101,53 91,52 Q101,51 103,39 Z
-                                          M186,53 Q187,63 197,64 Q187,65 186,75 Q185,65 175,64 Q185,63 186,53 Z"/>
+                <Path x:Name="StarMain" Fill="#FFD08B" Data="M147,28 Q149,55 173,56 Q149,59 147,84 Q144,59 121,56 Q144,55 147,28 Z"/>
+                <Path x:Name="StarLeft" Fill="#96E6CC" Data="M103,39 Q104,51 115,52 Q104,53 103,65 Q101,53 91,52 Q101,51 103,39 Z"/>
+                <Path x:Name="StarRight" Fill="#96E6CC" Data="M186,53 Q187,63 197,64 Q187,65 186,75 Q185,65 175,64 Q185,63 186,53 Z"/>
             </Canvas>
         </Grid>
         <local:CaptionButtons Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Top"/>
@@ -62,9 +64,58 @@
             <TextBlock x:Name="Hint" Text="自动检测服务连接；服务未响应时切换离线模式。" Margin="0,6,0,16" Foreground="{StaticResource Muted}" TextWrapping="Wrap"/>
             <TextBlock x:Name="AccountLabel" Text="账户名" Margin="0,0,0,7"/>
             <Border x:Name="AccountField" Style="{StaticResource Field}">
-                <TextBox x:Name="AccountBox" MaxLength="32" BorderThickness="0" Background="Transparent" Padding="11,0"
-                         VerticalContentAlignment="Center" AutomationProperties.Name="账户名"/>
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBox x:Name="AccountBox" Grid.Column="0" MaxLength="32" BorderThickness="0" Background="Transparent" Padding="11,0"
+                             VerticalContentAlignment="Center" AutomationProperties.Name="账户名"
+                             TextChanged="AccountTextChanged" PreviewKeyDown="AccountBoxPreviewKeyDown"/>
+                    <Button x:Name="AccountHistoryButton" Grid.Column="1" Width="36" Background="Transparent" BorderThickness="0"
+                            Click="ToggleAccountHistory" Visibility="Collapsed" Focusable="False" Cursor="Hand"
+                            ToolTip="选择历史账户" AutomationProperties.AutomationId="AccountHistoryButton"
+                            AutomationProperties.Name="选择历史账户">
+                        <Path Data="M0,0 L5,5 L10,0" Stroke="#607A7D" StrokeThickness="2" StrokeStartLineCap="Round"
+                              StrokeEndLineCap="Round" StrokeLineJoin="Round" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                    </Button>
+                </Grid>
             </Border>
+            <Popup x:Name="AccountHistoryPopup" PlacementTarget="{Binding ElementName=AccountField}" Placement="Bottom"
+                   StaysOpen="False" AllowsTransparency="True" PopupAnimation="None">
+                <Border Background="White" BorderBrush="#C5D4D5" BorderThickness="1" CornerRadius="8" Margin="0,4,0,0"
+                        MaxHeight="220" Padding="4">
+                    <ListBox x:Name="AccountHistoryList" BorderThickness="0" Background="Transparent" MaxHeight="212"
+                             AutomationProperties.AutomationId="AccountHistoryList" AutomationProperties.Name="历史账户列表"
+                             SelectionChanged="AccountHistorySelectionChanged" PreviewKeyDown="AccountHistoryListPreviewKeyDown"
+                             ScrollViewer.VerticalScrollBarVisibility="Auto">
+                        <ListBox.ItemContainerStyle>
+                            <Style TargetType="ListBoxItem">
+                                <Setter Property="Padding" Value="10,8"/>
+                                <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                                <Setter Property="Cursor" Value="Hand"/>
+                                <Setter Property="Template">
+                                    <Setter.Value>
+                                        <ControlTemplate TargetType="ListBoxItem">
+                                            <Border x:Name="ItemBorder" Background="Transparent" CornerRadius="6" Padding="{TemplateBinding Padding}">
+                                                <ContentPresenter/>
+                                            </Border>
+                                            <ControlTemplate.Triggers>
+                                                <Trigger Property="IsMouseOver" Value="True">
+                                                    <Setter TargetName="ItemBorder" Property="Background" Value="#E8F3F1"/>
+                                                </Trigger>
+                                                <Trigger Property="IsSelected" Value="True">
+                                                    <Setter TargetName="ItemBorder" Property="Background" Value="#D5EEE8"/>
+                                                </Trigger>
+                                            </ControlTemplate.Triggers>
+                                        </ControlTemplate>
+                                    </Setter.Value>
+                                </Setter>
+                            </Style>
+                        </ListBox.ItemContainerStyle>
+                    </ListBox>
+                </Border>
+            </Popup>
             <StackPanel x:Name="EmailPanel" Visibility="Collapsed">
                 <TextBlock x:Name="EmailLabel" Text="邮箱" Margin="0,18,0,7"/>
                 <Border Style="{StaticResource Field}">
@@ -77,6 +128,17 @@
                 <PasswordBox x:Name="Password" MaxLength="128" BorderThickness="0" Background="Transparent" Padding="11,0"
                              VerticalContentAlignment="Center" PasswordChar="●" AutomationProperties.Name="账户密码"/>
             </Border>
+            <StackPanel x:Name="LoginOptionsPanel" Margin="0,14,0,0">
+                <StackPanel Orientation="Horizontal">
+                    <CheckBox x:Name="RememberCheck" Content="记住登录信息" Checked="LoginOptionChanged" Unchecked="LoginOptionChanged" FontSize="13"
+                              AutomationProperties.AutomationId="RememberLogin" AutomationProperties.Name="记住登录信息"/>
+                    <CheckBox x:Name="AutoLoginCheck" Content="自动登录" Checked="LoginOptionChanged" Unchecked="LoginOptionChanged" Margin="22,0,0,0" FontSize="13"
+                              AutomationProperties.AutomationId="AutoLogin" AutomationProperties.Name="自动登录"
+                              ToolTip="下次打开 FinEdu 时自动登录已记住的账户"/>
+                </StackPanel>
+                <TextBlock Margin="0,7,0,0" FontSize="12" Foreground="{StaticResource Muted}" TextWrapping="Wrap"
+                           Text="登录信息只保存在本机，密码使用当前 Windows 账户加密。"/>
+            </StackPanel>
             <StackPanel x:Name="ConfirmPasswordPanel" Visibility="Collapsed">
                 <TextBlock x:Name="ConfirmPasswordLabel" Text="确认密码" Margin="0,18,0,7"/>
                 <Border Style="{StaticResource Field}">

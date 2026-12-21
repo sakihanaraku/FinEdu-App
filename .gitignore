@@ -15,11 +15,8 @@ server-c/build/
 server-c/data/
 server-c/sqlite/
 
-# Local-only inference/auth helpers and model build trees are distributed
-# outside the remote service repository.
-server-c/local-ai/
+# The local auth helper, compiled inference workers, GGUF weights and GPU
+# caches stay untracked; local-ai sources and vendored llama.cpp are tracked.
 server-c/local/
-server-c/build-local.ps1
-server-c/build/llama-src/
 server-c/build/local/
 FinEdu-CUDA/

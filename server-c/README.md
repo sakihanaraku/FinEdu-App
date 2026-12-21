@@ -2,6 +2,8 @@
 
 发布：在仓库根目录执行 `powershell -NoProfile -ExecutionPolicy Bypass -File server-c\publish.ps1`。将 `server-c/build/FinEdu-Server-win-x64.zip` 解压到可写目录并运行 `start-server.bat`，无需 Python。升级已有实例时请保留原数据目录并通过 `--data` 指向它；空目录会初始化新身份。构建机可通过 `SQLITE3_DLL` 或 `server-c/vendor/sqlite3.dll` 指定可信的 x64 SQLite 库。
 
+> 本地离线问答的 worker 源码位于 `server-c/local-ai/`，固定版本的 llama.cpp 上游源码子集位于 `server-c/third_party/llama.cpp/`（MIT，见[第三方声明](../THIRD_PARTY_NOTICES.md#llamacpp)）。它由 `server-c/build-local.ps1` 单独构建给桌面端使用，不链接进本目录的远端 `finedu_server_c.exe`，也不进入 `publish.ps1` 的发布包。模型权重、编译产物与 CUDA 缓存不入库；说明见[本地问答与本地构建](../docs/offline-auth.md#本地问答)。
+
 `server-c/` 是正式服务端主线，把**线上授权服务**（`server-c/authority/`）与**共享平台服务端**
 （`server-c/sharing/`）整合进同一个进程、同一个端口：
 

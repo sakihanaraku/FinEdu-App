@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using System.ComponentModel;
+using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -124,6 +125,11 @@ internal sealed class Entry(Mode mode, string prompt, string? owner, string? act
     public bool IsConversation => true;
     public string Prompt { get; } = prompt;
     public ObservableCollection<ChatMessage> Messages { get; } = [];
+    private JobUsage completedUsage = new();
+    public JobUsage Usage => JobUsage.Sum(completedUsage, info.Usage);
+    public int Rounds => IsConversation
+        ? Messages.Count(message => message.Role == "user")
+        : info.Id.Length > 0 || Active ? 1 : 0;
     public ChatMessage? Pending { get; set; }
     public ChatMessage? PendingUser { get; set; }
     public bool Dropped { get; set; }
@@ -240,6 +246,7 @@ internal sealed class Entry(Mode mode, string prompt, string? owner, string? act
     /// <summary>Starts a new turn in an existing tutor conversation (the entry was completed).</summary>
     public void BeginTurn()
     {
+        if (info.Usage is { } usage) completedUsage = JobUsage.Sum(completedUsage, usage);
         DraftDeferred = DraftError = false;
         DraftResult = null;
         ClearSuggestion();
@@ -402,7 +409,9 @@ public partial class MainWindow : Window
         Motion.OnShow(Workflow, DeliveryPanel, PermissionCard, PermissionMenu, JumpToLatest, StudyNotice);
         Run.IsEnabledChanged += (_, e) => { if ((bool)e.NewValue) Motion.Enter(Run, 0, Motion.Feedback); };
         History.PreviewMouseLeftButtonDown += (_, _) => ShowTasks();
-        foreach (var button in new[] { NewTaskButton, SharingButton, Account, Settings })
+        AccountMenu.SettingsRequested += () => _ = OpenSettingsAsync();
+        AccountMenu.LogoutRequested += () => _ = LogoutAsync();
+        foreach (var button in new[] { NewTaskButton, SharingButton, Account })
         {
             button.RenderTransform = new TranslateTransform();
             button.MouseEnter += SidebarButtonHover;
@@ -410,9 +419,9 @@ public partial class MainWindow : Window
         }
         foreach (var element in new FrameworkElement[] { BrandDetails, HistoryHeader, ApiDetails, AccountName })
             element.RenderTransform = sidebarDetailOffset;
-        foreach (var element in new FrameworkElement[] { NewTaskText, SettingsText, SharingLabel, StudyDetails })
+        foreach (var element in new FrameworkElement[] { NewTaskText, SharingLabel, StudyDetails })
             element.RenderTransform = sidebarTextOffset;
-        foreach (var element in new FrameworkElement[] { NewTaskGlyph, SettingsGlyph, StudyGlyph })
+        foreach (var element in new FrameworkElement[] { NewTaskGlyph, StudyGlyph })
             element.RenderTransform = sidebarIconOffset;
         LayoutSidebar(1);
         History.AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler(HistoryScrolled));
@@ -520,7 +529,7 @@ public partial class MainWindow : Window
             ClearAccount();
             SetAccountState("登录已失效");
         }
-        Account.IsEnabled = Settings.IsEnabled = false;
+        Account.IsEnabled = false;
         try
         {
             // A fresh backend needs a new process session; a live one only needs the account again.
@@ -555,14 +564,13 @@ public partial class MainWindow : Window
         catch (Exception ex) when (!lifetime.IsCancellationRequested)
         {
             KeyState.Text = ex is ServiceError ? ex.Message : "本地服务启动失败，请检查依赖后重启。";
-            EmptyText.Text = "本地服务不可用，点击左下角「设置」重试";
+            EmptyText.Text = "本地服务不可用，点击左下角账户菜单中的「设置」重试";
             return false;
         }
         catch (Exception) when (lifetime.IsCancellationRequested) { return false; }
         finally
         {
             Account.IsEnabled = true;
-            Settings.IsEnabled = true;
             RefreshInput();
         }
     }
@@ -577,8 +585,7 @@ public partial class MainWindow : Window
             ClearAccount();
             SetAccountState("未登录");
             Account.IsEnabled = true;
-            Settings.IsEnabled = true;
-            KeyState.Text = "本地服务已断开，点击「设置」重试或重启应用。";
+            KeyState.Text = "本地服务已断开，点击左下角账户菜单中的「设置」重试或重启应用。";
         });
     }
 
@@ -763,7 +770,6 @@ public partial class MainWindow : Window
     {
         if (status == null) return Task.CompletedTask;
         Account.IsEnabled = true;
-        Settings.IsEnabled = true;
         if (service.Username is { } name) SetAccountState(name, $"已登录：{name}");
         else SetAccountState("未登录");
         if (service.Offline)
@@ -814,7 +820,7 @@ public partial class MainWindow : Window
         ClearAccount();
         ApplyAccountModes();
         SetAccountState("离线已锁定");
-        Account.IsEnabled = Settings.IsEnabled = true;
+        Account.IsEnabled = true;
         KeyState.Text = EmptyText.Text = "离线授权到期或无法验证，请点击账户重新登录。";
     }
 
@@ -842,7 +848,7 @@ public partial class MainWindow : Window
         selectedEffort = "none";
         if (status == null)
         {
-            SetModelState("本地服务已断开，点击「设置」重试或重启应用。", false, false, false);
+            SetModelState("本地服务已断开，点击左下角账户菜单中的「设置」重试或重启应用。", false, false, false);
             return;
         }
         if (!service.Offline && !status.Configured)
@@ -920,57 +926,31 @@ public partial class MainWindow : Window
         RefreshInput();
     }
 
-    private async void OpenAccount(object sender, RoutedEventArgs e)
+    private async void ToggleAccountMenu(object sender, RoutedEventArgs e)
     {
-        if (Sharing.IsVisible) ShowTasks();
         CancelSend();
+        // Signed out, auth lost or backend down: the account button reconnects / reopens login directly.
         if (status == null || service.AuthLost)
         {
+            if (Sharing.IsVisible) ShowTasks();
             if (!await ReconnectAsync() || status == null) return;
             await ShowStatusAsync();
             return;
         }
-        // Canceling the sign-in dialog keeps the current session.
-        try
-        {
-            var dialog = new LoginWindow(service, lifetime.Token, this, service.Username);
-            var result = dialog.ShowDialog();
-            if (dialog.LogoutRequested)
-            {
-                await LogoutAsync();
-                return;
-            }
-            if (result != true) return;
-            Account.IsEnabled = Settings.IsEnabled = false;
-            try
-            {
-                foreach (var entry in entries.Where(x => x.Active).ToList())
-                    ApplyUpdate(entry, new("", "cancelled", "", "已切换登录会话，任务已取消。"));
-                // A switch to offline mode can keep the same username but changes permissions.
-                if (activeAccount == service.Username) ResetAccountView();
-                status = new Status(false, false, false);
-                ApplyAccountModes();
-                if (activeAccount is not { } name) return;
-                SetAccountState(name, $"已登录：{name}");
-                KeyState.Text = "正在检查账户配置…";
-                var next = await service.Status(lifetime.Token);
-                if (activeAccount != name || !AccountCurrent || lifetime.IsCancellationRequested) return;
-                status = next;
-            }
-            finally { Account.IsEnabled = Settings.IsEnabled = true; }
-            await ShowStatusAsync();
-        }
-        catch (Exception ex) when (!lifetime.IsCancellationRequested)
-        {
-            KeyState.Text = ex is ServiceError ? ex.Message : "切换账户失败，请重试。";
-        }
-        catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+        AccountMenu.Toggle(Account);
+    }
+
+    private void WindowPreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.OemComma || Keyboard.Modifiers != ModifierKeys.Control) return;
+        e.Handled = true;
+        if (Account.IsEnabled) _ = OpenSettingsAsync();
     }
 
     private async Task LogoutAsync()
     {
+        AccountMenu.Close(animate: false);
         Account.IsEnabled = false;
-        Settings.IsEnabled = false;
         CancelSend();
         // Cancel local work before revoking the token: otherwise an in-flight request can
         // come back 401 and repaint the entry as an auth failure instead of a logout cancellation.
@@ -1001,8 +981,9 @@ public partial class MainWindow : Window
         if (await ReconnectAsync() && status != null) await ShowStatusAsync();
     }
 
-    private async void OpenSettings(object sender, RoutedEventArgs e)
+    private async Task OpenSettingsAsync()
     {
+        AccountMenu.Close(animate: false);
         if (status == null || service.AuthLost)
         {
             if (Sharing.IsVisible) ShowTasks();
@@ -1036,6 +1017,7 @@ public partial class MainWindow : Window
     {
         var from = (double)GetValue(SidebarProgressProperty);
         sidebarCollapsed = !sidebarCollapsed;
+        AccountMenu.Close(animate: false);
         RefreshReminder();
         var label = sidebarCollapsed ? "展开侧栏" : "收起侧栏";
         SidebarToggle.ToolTip = label;
@@ -1070,13 +1052,13 @@ public partial class MainWindow : Window
         var visibility = open ? Visibility.Visible : Visibility.Collapsed;
         BrandDetails.Visibility = HistoryHeader.Visibility = HistoryArea.Visibility = ApiDetails.Visibility =
             AccountName.Visibility = visibility;
-        NewTaskText.Visibility = SettingsText.Visibility = SharingLabel.Visibility = StudyDetails.Visibility = visibility;
-        NewTaskGlyph.Visibility = SettingsGlyph.Visibility = StudyGlyph.Visibility =
+        NewTaskText.Visibility = SharingLabel.Visibility = StudyDetails.Visibility = visibility;
+        NewTaskGlyph.Visibility = StudyGlyph.Visibility =
             progress < .43 ? Visibility.Visible : Visibility.Collapsed;
 
         BrandDetails.Opacity = HistoryHeader.Opacity = HistoryArea.Opacity = ApiDetails.Opacity = AccountName.Opacity = detail;
-        NewTaskText.Opacity = SettingsText.Opacity = SharingLabel.Opacity = StudyDetails.Opacity = text;
-        NewTaskGlyph.Opacity = SettingsGlyph.Opacity = StudyGlyph.Opacity = icon;
+        NewTaskText.Opacity = SharingLabel.Opacity = StudyDetails.Opacity = text;
+        NewTaskGlyph.Opacity = StudyGlyph.Opacity = icon;
         // An invisible history must not keep keyboard or mouse focus while the rail is folded.
         HistoryArea.IsHitTestVisible = detail > .85;
         sidebarDetailOffset.X = Motion.Lerp(-5, 0, detail);
@@ -1424,8 +1406,11 @@ public partial class MainWindow : Window
             bool weekly = due.Weekly != default;
             var title = weekly ? StudyReminders.Week(due.Weekly) + " 学习周报" : $"{due.Daily:MM/dd} 复习提醒";
             var body = weekly ? StudyReminders.Weekly(data, due.Weekly) : StudyReminders.Review(data, due.Daily);
+            var tag = weekly
+                ? data.Reports.Any(r => r.Week == StudyReminders.Week(due.Weekly)) ? "已归档周报" : "本机统计摘要"
+                : "错题复习";
             var action = StudyReviewDialog.Ask(this, title, "内容来自本机学习档案。点击「去讨论」仅填入问题，不会自动发送。",
-                body, "去讨论", "标为已读");
+                body, "去讨论", "标为已读", tag, weekly ? "\uE8A5" : "\uE7C3");
             if (action == null || !ReferenceEquals(state, reminders) || !ActiveStudent) return;
             var updated = weekly ? state with { WeeklyRead = due.Weekly } : state with { DailyRead = due.Daily };
             updated.Save(accountRoot);
@@ -1713,6 +1698,16 @@ public partial class MainWindow : Window
         bool signedIn = activeAccount != null;
         bool welcome = conversation && signedIn && !Following;
         var copy = ActionCopy();
+        // Offline Q&A reuses CoachMode but keeps its external usage row.
+        bool insideCoach = coach && !service.Offline;
+        var usageHost = insideCoach ? ComposerContent : TaskArea;
+        if (UsageBar.Parent != usageHost)
+        {
+            ((Grid)UsageBar.Parent).Children.Remove(UsageBar);
+            usageHost.Children.Add(UsageBar);
+        }
+        Grid.SetRow(UsageBar, insideCoach ? 4 : conversation ? 7 : 3);
+        UsageBar.Margin = new Thickness(0, 5, 0, conversation ? 0 : 11);
         TaskQuestion.Visibility = ClearButton.Visibility = TaskEmptyIcon.Visibility =
             conversation ? Visibility.Collapsed : Visibility.Visible;
         ChatActions.Visibility = ChatWelcome.Visibility = ChatExamples.Visibility =
@@ -2274,6 +2269,7 @@ public partial class MainWindow : Window
         ResultHeader.Visibility = conversationIdle ? Visibility.Collapsed : Visibility.Visible;
         ResultTitle.Text = conversation ? item!.Title : "生成结果";
         ResultStatus.Text = item?.Label ?? "";
+        RenderUsage(item);
         bool canStop = item?.Info.State is "queued" or "running";
         Stop.Visibility = !conversation && canStop ? Visibility.Visible : Visibility.Collapsed;
         chatAction.Sync(conversation, canStop);
@@ -2335,6 +2331,68 @@ public partial class MainWindow : Window
                         : "直接提问，或从下面的例子开始"
                     : ActionCopy().Welcome)
                 : item.Active ? $"{item.Label}，可以继续新建任务" : "已取消，可编辑后重新提交";
+    }
+
+    private static string FormatTokens(long value) => value switch
+    {
+        < 1_000 => value.ToString("N0", CultureInfo.InvariantCulture),
+        < 1_000_000 => (value / 1_000.0).ToString("0.#", CultureInfo.InvariantCulture) + "K",
+        _ => (value / 1_000_000.0).ToString("0.##", CultureInfo.InvariantCulture) + "M"
+    };
+    private static string FormatPercent(double ratio) =>
+        (ratio * 100).ToString("0.#", CultureInfo.InvariantCulture) + "%";
+
+    private void RenderUsage(Entry? item)
+    {
+        UsageBar.Visibility = item == null ? Visibility.Collapsed : Visibility.Visible;
+        if (item == null) return;
+
+        var usage = item.Usage;
+        var total = usage.TotalTokens;
+        var rate = usage.CacheHitRate;
+        var context = usage.LastPromptTokens;
+        var window = usage.ContextWindow is > 0 ? usage.ContextWindow : null;
+        double? occupancy = context > 0 && window is { } limit ? (double)context / limit : null;
+
+        UsageActivity.Text = $"{item.Rounds} 轮 · {usage.Steps} 步";
+        UsageActivity.ToolTip = item.IsConversation
+            ? "当前会话的对话轮次和模型调用次数（包含子代理及汇总调用）"
+            : "本次任务的轮次和模型调用次数（包含子代理及汇总调用）";
+
+        var tokens = total > 0 ? $"{FormatTokens(total)} tok" : "Token —";
+        var cache = rate is { } hit ? FormatPercent(hit) : "—";
+        UsageVolume.Text = $"{tokens} · 缓存命中 {cache}";
+        var tokenDetail = total > 0
+            ? $"输入 {FormatTokens(usage.PromptTokens)} · 输出 {FormatTokens(usage.CompletionTokens)}"
+            : item.Local ? "本地推理未提供 Token 用量" : "模型未提供 Token 用量";
+        if (usage.ReasoningTokens > 0) tokenDetail += $" · 推理 {FormatTokens(usage.ReasoningTokens)}";
+        var cacheDetail = rate != null
+            ? $"缓存命中 {FormatTokens(usage.CacheHitTokens)} / {FormatTokens(usage.CacheInputTokens)}（按已报告的缓存输入计算）"
+            : "未提供缓存数据";
+        UsageVolume.ToolTip = $"{tokenDetail}\n{cacheDetail}";
+
+        var contextText = occupancy is { } ratio ? FormatPercent(ratio)
+            : context > 0 ? $"{FormatTokens(context)} tok" : "—";
+        UsageContext.Text = $"上下文 {contextText}";
+        UsageContext.ToolTip = window is { } known
+            ? context > 0 ? $"最近一次输入 {FormatTokens(context)} / 窗口 {FormatTokens(known)} tok"
+                : $"上下文窗口 {FormatTokens(known)} tok，当前占用未知"
+            : context > 0 ? "仅显示最近一次输入，模型未提供上下文窗口"
+            : "未提供上下文用量";
+        UsageContextArc.Data = ContextRing(occupancy);
+    }
+
+    private static Geometry? ContextRing(double? occupancy)
+    {
+        if (occupancy is not > 0) return null;
+        const double center = 6.5, radius = 4.8;
+        if (occupancy >= 1) return new EllipseGeometry(new Point(center, center), radius, radius);
+        var sweep = occupancy.Value * 2 * Math.PI;
+        var end = new Point(center + radius * Math.Sin(sweep), center - radius * Math.Cos(sweep));
+        var figure = new PathFigure { StartPoint = new Point(center, center - radius) };
+        figure.Segments.Add(new ArcSegment(end, new Size(radius, radius), 0, occupancy > .5,
+            SweepDirection.Clockwise, true));
+        return new PathGeometry([figure]);
     }
 
     private async void StopJob(object sender, RoutedEventArgs e)
