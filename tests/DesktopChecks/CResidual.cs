@@ -5,7 +5,7 @@ using System.Windows.Controls;
 using System.Windows.Markup;
 using FinEduApp;
 
-namespace FinalChecks;
+namespace DesktopChecks;
 
 // C-stage residual checks. Everything here drives the real MainWindow against a loopback fake API
 // and synthetic entries. No user data, external network, clipboard or system dialogs are touched.
@@ -21,16 +21,16 @@ internal static partial class Program
     private static IList StartIsolatedHistory(UiSession s)
     {
         var main = s.Main;
-        var epoch = (int)GetField(main, "phase2HistoryEpoch")!;
-        SetField(main, "phase2HistoryEpoch", epoch + 1);
-        SetField(main, "phase2HistoryLoadedKey", null);
-        SetField(main, "phase2HistoryLoading", false);
-        SetField(main, "finalPendingOwner", "");
+        var epoch = (int)GetField(main, "chatHistoryEpoch")!;
+        SetField(main, "chatHistoryEpoch", epoch + 1);
+        SetField(main, "chatHistoryLoadedKey", null);
+        SetField(main, "chatHistoryLoading", false);
+        SetField(main, "taskSidebarPendingOwner", "");
         ((IList)GetField(main, "entries")!).Clear();
-        ((IList)GetField(main, "finalPendingSessions")!).Clear();
-        var links = GetField(main, "phase2EntryLinks")!;
+        ((IList)GetField(main, "taskSidebarPendingSessions")!).Clear();
+        var links = GetField(main, "chatEntryLinks")!;
         links.GetType().GetMethod("Clear")!.Invoke(links, null);
-        var method = typeof(MainWindow).GetMethod("Phase2EnsureHistoryLoadedAsync", AnyInstance)
+        var method = typeof(MainWindow).GetMethod("ChatEnsureHistoryLoadedAsync", AnyInstance)
                      ?? throw new Exception("history loader missing");
         var task = (Task)method.Invoke(main, null)!;
         WaitTask(task, "isolated sidebar history");
@@ -38,13 +38,13 @@ internal static partial class Program
         return (IList)GetField(main, "entries")!;
     }
 
-    private static IList NoteEntries(UiSession s) => (IList)GetField(s.Main, "finalNotebookEntries")!;
-    private static StackPanel NoteCards(UiSession s) => (StackPanel)GetField(s.Main, "finalNotebookCards")!;
-    private static string NoteStatus(UiSession s) => (string)GetField(s.Main, "finalNotebookStatus")!;
+    private static IList NoteEntries(UiSession s) => (IList)GetField(s.Main, "notebookEntries")!;
+    private static StackPanel NoteCards(UiSession s) => (StackPanel)GetField(s.Main, "notebookCards")!;
+    private static string NoteStatus(UiSession s) => (string)GetField(s.Main, "notebookStatus")!;
 
     private static string PhaseLinkSession(MainWindow main, object entry)
     {
-        var links = GetField(main, "phase2EntryLinks")!;
+        var links = GetField(main, "chatEntryLinks")!;
         var args = new object?[] { entry, null };
         var found = (bool)links.GetType().GetMethod("TryGetValue")!.Invoke(links, args)!;
         if (!found || args[1] == null) throw new Exception("entry has no session link");
@@ -55,8 +55,8 @@ internal static partial class Program
     {
         var button = (Button)s.Main.FindName("NotebookButton")!;
         Click(button);
-        WaitFor(() => ((FrameworkElement)s.Main.FindName("FinalNotebookHost")!).Visibility == Visibility.Visible &&
-                      NoteEntries(s).Count == expected && !(bool)GetField(s.Main, "finalNotebookBusy")! && NoteCards(s).Children.Count == expected,
+        WaitFor(() => ((FrameworkElement)s.Main.FindName("NotebookHost")!).Visibility == Visibility.Visible &&
+                      NoteEntries(s).Count == expected && !(bool)GetField(s.Main, "notebookBusy")! && NoteCards(s).Children.Count == expected,
             $"embedded notebook did not load {expected} fixture entries (status: {NoteStatus(s)})");
         s.Main.UpdateLayout();
     }
@@ -88,13 +88,13 @@ internal static partial class Program
         Pump(100);
         Assert(ReferenceEquals(history.SelectedItem, second), "selecting the second duplicate-title entry must keep exact identity");
 
-        var loadMore = (Button)s.Main.FindName("FinalLoadMoreButton")!;
+        var loadMore = (Button)s.Main.FindName("TaskSidebarLoadMoreButton")!;
         Assert(loadMore.Visibility == Visibility.Visible && ((string)loadMore.Content!).Contains("还有 25 条"),
             "sidebar must advertise exactly the remaining 25 conversations");
         Click(loadMore);
-        WaitFor(() => entries.Count == 125 && !(bool)GetField(s.Main, "finalNotebookBusy")!, "loading conversations beyond 100 did not reach 125");
+        WaitFor(() => entries.Count == 125 && !(bool)GetField(s.Main, "notebookBusy")!, "loading conversations beyond 100 did not reach 125");
         Pump(120);
-        Assert(((IList)GetField(s.Main, "finalPendingSessions")!).Count == 0 && loadMore.Visibility != Visibility.Visible,
+        Assert(((IList)GetField(s.Main, "taskSidebarPendingSessions")!).Count == 0 && loadMore.Visibility != Visibility.Visible,
             "after paging all 125 conversations the load-more action must be hidden with no pending items");
         Assert(entries.Cast<object>().Select(e => PhaseLinkSession(s.Main, e)).Distinct().Count() == 125,
             "paged sidebar must contain 125 distinct session ids without replacement or duplication");
@@ -111,14 +111,14 @@ internal static partial class Program
         var cards = NoteCards(s);
         WaitFor(() => Descendants<MarkdownView>((DependencyObject)cards.Children[0]!).Any(v => Descendants<FlowDocumentScrollViewer>(v).Any(d => ContentText(d).Contains("整理本第 001 条", StringComparison.Ordinal))),
             "first notebook page must show its first entry");
-        var loadMore = (Button)GetField(s.Main, "finalNotebookLoadMore")!;
-        Assert(loadMore.Visibility == Visibility.Visible && (int)GetField(s.Main, "finalNotebookTotal")! == 125,
+        var loadMore = (Button)GetField(s.Main, "notebookLoadMore")!;
+        Assert(loadMore.Visibility == Visibility.Visible && (int)GetField(s.Main, "notebookTotal")! == 125,
             "notebook must expose load-more for 125 entries after page one");
         Click(loadMore);
-        WaitFor(() => NoteEntries(s).Count == 100 && !(bool)GetField(s.Main, "finalNotebookBusy")!, "notebook second page did not append to 100");
+        WaitFor(() => NoteEntries(s).Count == 100 && !(bool)GetField(s.Main, "notebookBusy")!, "notebook second page did not append to 100");
         Assert(loadMore.Visibility == Visibility.Visible, "notebook load-more must stay visible while the third page remains");
         Click(loadMore);
-        WaitFor(() => NoteEntries(s).Count == 125 && !(bool)GetField(s.Main, "finalNotebookBusy")!, "notebook third page did not append to 125");
+        WaitFor(() => NoteEntries(s).Count == 125 && !(bool)GetField(s.Main, "notebookBusy")!, "notebook third page did not append to 125");
         Assert(loadMore.Visibility != Visibility.Visible &&
                server.Requests().Count(r => r.Method == "GET" && r.Path.Contains("/studio/notebook/entries?", StringComparison.Ordinal) && r.Path.Contains("pageSize=50", StringComparison.Ordinal)) >= 3 &&
                server.Requests().Any(r => r.Path.Contains("page=2&", StringComparison.Ordinal)) &&
@@ -127,14 +127,14 @@ internal static partial class Program
         Assert(NoteEntries(s).Cast<object>().Select(e => (string)GetProp(e, "Id")!).Distinct().Count() == 125,
             "paged notebook entries must stay distinct");
 
-        var rows = (StackPanel)GetField(s.Main, "finalNotebookTagRows")!;
+        var rows = (StackPanel)GetField(s.Main, "notebookTagRows")!;
         WaitFor(() => rows.Children.Count >= 2, "tag manager rows were not built from metadata");
         var firstRow = (WrapPanel)rows.Children[0];
         var renameBox = firstRow.Children.OfType<TextBox>().Single();
         var rename = firstRow.Children.OfType<Button>().Single(b => b.Content?.ToString() == "重命名");
         renameBox.Text = "易错";
         Click(rename);
-        WaitFor(() => !(bool)GetField(s.Main, "finalNotebookBusy")! && NoteStatus(s).Contains("重命名失败", StringComparison.Ordinal),
+        WaitFor(() => !(bool)GetField(s.Main, "notebookBusy")! && NoteStatus(s).Contains("重命名失败", StringComparison.Ordinal),
             "duplicate tag rename must show a failure, not claim success");
         var renameRequest = server.Requests().LastOrDefault(r => r.Method == "PATCH" && r.Path.EndsWith("/studio/notebook/tags/tag-1", StringComparison.Ordinal));
         Assert(renameRequest != null && JsonDocument.Parse(renameRequest.Body).RootElement.GetProperty("name").GetString() == "易错",
@@ -148,13 +148,13 @@ internal static partial class Program
         var add = newRow.Children.OfType<Button>().Single(b => b.Content?.ToString() == "新建标签");
         newBox.Text = "方法";
         Click(add);
-        WaitFor(() => !(bool)GetField(s.Main, "finalNotebookBusy")! && NoteStatus(s).Contains("新建标签失败", StringComparison.Ordinal),
+        WaitFor(() => !(bool)GetField(s.Main, "notebookBusy")! && NoteStatus(s).Contains("新建标签失败", StringComparison.Ordinal),
             "duplicate tag creation must be rejected with visible feedback");
         Assert(rows.Children.Count == 2, "rejected duplicate tag must not appear in the manager");
 
         newBox.Text = "错题本";
         Click(add);
-        WaitFor(() => !(bool)GetField(s.Main, "finalNotebookBusy")! && NoteStatus(s).Contains("已新建标签", StringComparison.Ordinal) && rows.Children.Count == 3,
+        WaitFor(() => !(bool)GetField(s.Main, "notebookBusy")! && NoteStatus(s).Contains("已新建标签", StringComparison.Ordinal) && rows.Children.Count == 3,
             "valid new tag was not created and refreshed in the inline manager");
         var createRequest = server.Requests().LastOrDefault(r => r.Method == "POST" && r.Path.EndsWith("/studio/notebook/tags", StringComparison.Ordinal));
         Assert(createRequest != null && JsonDocument.Parse(createRequest.Body).RootElement.GetProperty("name").GetString() == "错题本",
@@ -170,19 +170,19 @@ internal static partial class Program
             s.UseServer(server);
             OpenNotebook(s, 2);
             Click(NoteCardButton(s, 0, "编辑"));
-            WaitFor(() => GetField(s.Main, "finalNotebookEditState") != null, "inline editor did not open for restart test");
-            ((TextBox)GetField(s.Main, "finalNoteEditContent")!).Text = "重启后仍只读到这一句。";
-            ((TextBox)GetField(s.Main, "finalNoteEditNote")!).Text = "重启读回备注";
-            ((TextBox)GetField(s.Main, "finalNoteEditSubject")!).Text = "物理";
-            ((TextBox)GetField(s.Main, "finalNoteEditTopic")!).Text = "动量守恒";
-            var mastery = (ComboBox)GetField(s.Main, "finalNoteEditMastery")!;
+            WaitFor(() => GetField(s.Main, "notebookEditState") != null, "inline editor did not open for restart test");
+            ((TextBox)GetField(s.Main, "studyNoteEditContent")!).Text = "重启后仍只读到这一句。";
+            ((TextBox)GetField(s.Main, "studyNoteEditNote")!).Text = "重启读回备注";
+            ((TextBox)GetField(s.Main, "studyNoteEditSubject")!).Text = "物理";
+            ((TextBox)GetField(s.Main, "studyNoteEditTopic")!).Text = "动量守恒";
+            var mastery = (ComboBox)GetField(s.Main, "studyNoteEditMastery")!;
             mastery.SelectedItem = mastery.Items.Cast<object>().Single(x => x.ToString() == "模糊");
-            var tags = (Panel)GetField(s.Main, "finalNoteEditTags")!;
+            var tags = (Panel)GetField(s.Main, "studyNoteEditTags")!;
             var extra = tags.Children.OfType<CheckBox>().Single(x => x.Content?.ToString() == "易错");
             extra.IsChecked = true;
             var patchCount = server.Requests().Count(r => r.Method == "PATCH" && r.Path.EndsWith("/entries/note-1", StringComparison.Ordinal));
-            Click((Button)GetField(s.Main, "finalNoteEditSave")!);
-            WaitFor(() => !(bool)GetField(s.Main, "finalNotebookBusy")! && GetField(s.Main, "finalNotebookEditState") == null &&
+            Click((Button)GetField(s.Main, "studyNoteEditSave")!);
+            WaitFor(() => !(bool)GetField(s.Main, "notebookBusy")! && GetField(s.Main, "notebookEditState") == null &&
                            server.NoteContent == "重启后仍只读到这一句。" && NoteCards(s).Children.Count == 2, "confirmed inline edit did not finish before restart");
             Assert(server.NoteRemark == "重启读回备注" && server.NoteSubject == "物理" && server.NoteTopic == "动量守恒" && server.NoteMastery == "fuzzy",
                 "confirmed inline edit must persist all edited metadata through the notebook API");
@@ -232,7 +232,7 @@ internal static partial class Program
                 var messages = ((IEnumerable)GetProp(selected, "Messages")!).Cast<object>().ToList();
                 return messages.Any(m => (string)GetProp(m, "TurnId")! == "turn-source-answer" && (bool)GetProp(m, "IsLocated")!);
             }, "valid notebook source did not select and locate the exact original answer turn");
-            Assert(((FrameworkElement)s.Main.FindName("FinalNotebookHost")!).Visibility != Visibility.Visible,
+            Assert(((FrameworkElement)s.Main.FindName("NotebookHost")!).Visibility != Visibility.Visible,
                 "valid source jump must return from the notebook to the original chat in MainWindow");
             Assert(server.Requests().Any(r => r.Method == "GET" && r.Path.EndsWith("/studio/sessions/sess-source", StringComparison.Ordinal)),
                 "source jump must load the real source session through the local API when it is not in the sidebar yet");
@@ -262,13 +262,13 @@ internal static partial class Program
             Assert(sourceCard != null, "source fixture card missing");
             server.SourceMode = "invalid";
             Click(NoteCardButton(s, 0, "回到原对话这一轮"));
-            WaitFor(() => !(bool)GetField(s.Main, "finalNotebookBusy")! && NoteStatus(s).Contains("来源已失效", StringComparison.Ordinal),
+            WaitFor(() => !(bool)GetField(s.Main, "notebookBusy")! && NoteStatus(s).Contains("来源已失效", StringComparison.Ordinal),
                 "stale source must report that the original answer is unavailable");
             Assert(ReferenceEquals(history.SelectedItem, kept),
                 "stale source must not fall back to another conversation or another answer");
             Assert(!((IEnumerable)GetProp(history.SelectedItem!, "Messages")!).Cast<object>().Any(m => (bool)GetProp(m, "IsLocated")!),
                 "stale source must leave every unrelated answer unhighlighted");
-            Assert(((FrameworkElement)s.Main.FindName("FinalNotebookHost")!).Visibility == Visibility.Visible &&
+            Assert(((FrameworkElement)s.Main.FindName("NotebookHost")!).Visibility == Visibility.Visible &&
                    NoteEntries(s).Cast<object>().Any(e => (string)GetProp(e, "SourceState")! == "invalid"),
                 "failed source jump must leave the excerpt intact and report invalid provenance");
             Assert(server.Requests().Any(r => r.Method == "POST" && r.Path.EndsWith("/entries/note-1/source", StringComparison.Ordinal) && r.Body.Contains("\"check\"")),

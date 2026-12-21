@@ -15,10 +15,10 @@ using System.Windows.Threading;
 using FinEduApp;
 using static System.Reflection.BindingFlags;
 
-namespace FinalChecks;
+namespace DesktopChecks;
 
 /// <summary>
-/// Phase 3B focused offline checks: exact excerpt composer, student-only toolbar, in-window preview,
+/// Focused offline excerpt checks: exact excerpt composer, student-only toolbar, in-window preview,
 /// append/cancel/failure/duplicate handling and the real StudioApi wire payload. No backend process,
 /// login, real keys or user data are used; the loopback stub only returns fixture JSON.
 /// </summary>
@@ -83,7 +83,7 @@ internal static partial class Program
             failed.Add("harness");
         }
         Console.WriteLine();
-        Console.WriteLine($"FinalChecks: {passed} passed, {failed.Count} failed");
+        Console.WriteLine($"DesktopChecks: {passed} passed, {failed.Count} failed");
         if (failed.Count > 0)
         {
             Console.WriteLine("Failed: " + string.Join(", ", failed));
@@ -235,14 +235,14 @@ internal static partial class Program
         }
         var firstSummary = Summary("session-1", "复利入门", "数学", "复利");
         var secondSummary = Summary("session-2", "英语时态", "英语", "一般现在时");
-        Invoke(s.Main, "FinalApplySessionSummary", first.Entry, firstSummary);
-        Invoke(s.Main, "FinalApplySessionSummary", second.Entry, secondSummary);
+        Invoke(s.Main, "TaskSidebarApplySessionSummary", first.Entry, firstSummary);
+        Invoke(s.Main, "TaskSidebarApplySessionSummary", second.Entry, secondSummary);
         Assert((string)GetProp(first.Entry, "SubjectTag")! == "数学" && (string)GetProp(first.Entry, "SidebarTopic")! == "复利" &&
                (string)GetProp(first.Entry, "SidebarTitle")! == "复利入门", "student sidebar must show subject, topic and safe title from summary");
         Assert(((string)GetProp(first.Entry, "SidebarTitleHint")!).Contains("知识点：复利"), "hover hint must expose topic");
         s.Select(first);
-        var subject = (ComboBox)s.Main.FindName("FinalSubjectFilter")!;
-        var topic = (ComboBox)s.Main.FindName("FinalTopicFilter")!;
+        var subject = (ComboBox)s.Main.FindName("TaskSidebarSubjectFilter")!;
+        var topic = (ComboBox)s.Main.FindName("TaskSidebarTopicFilter")!;
         Assert(((IEnumerable<string>)subject.ItemsSource).Contains("数学") && ((IEnumerable<string>)subject.ItemsSource).Contains("英语") &&
                ((IEnumerable<string>)topic.ItemsSource).Contains("复利"), "filter values must derive from hydrated summaries");
         subject.SelectedItem = "数学";
@@ -255,13 +255,13 @@ internal static partial class Program
         Pump(80);
         Assert(((ListBox)s.Main.FindName("History")!).Items.Count == 2, "clearing the subject filter must restore both conversations");
         var expand = new Button { Tag = second.Entry };
-        Invoke(s.Main, "FinalExpandClick", expand, new RoutedEventArgs(Button.ClickEvent, expand));
+        Invoke(s.Main, "TaskSidebarExpandClick", expand, new RoutedEventArgs(Button.ClickEvent, expand));
         Assert((bool)GetProp(second.Entry, "SidebarExpanded")! && ReferenceEquals(s.Main.FindName("History") is ListBox box ? box.SelectedItem : null, first.Entry),
             "expanding details must not switch the selected conversation");
-        Invoke(s.Main, "FinalExpandClick", expand, new RoutedEventArgs(Button.ClickEvent, expand));
+        Invoke(s.Main, "TaskSidebarExpandClick", expand, new RoutedEventArgs(Button.ClickEvent, expand));
         Assert(!(bool)GetProp(second.Entry, "SidebarExpanded")!, "second expand click must collapse independently");
         var action = new Button { Tag = second.Messages[1] };
-        Invoke(s.Main, "FinalActionClick", action, new RoutedEventArgs(Button.ClickEvent, action));
+        Invoke(s.Main, "TaskSidebarActionClick", action, new RoutedEventArgs(Button.ClickEvent, action));
         Pump(300);
         Assert(ReferenceEquals(((ListBox)s.Main.FindName("History")!).SelectedItem, second.Entry), "action detail must open its owning conversation");
         Assert((bool)GetProp(second.Messages[1], "IsLocated")!, "action detail must highlight the clicked message");
@@ -282,41 +282,41 @@ internal static partial class Program
         var export = (Button)s.Main.FindName("ExportConversation")!;
         Assert(export.Visibility != Visibility.Visible && !export.IsEnabled, "unlinked conversation must not offer export");
 
-        var link = typeof(MainWindow).GetMethod("Phase2LinkFor", AnyInstance)!.Invoke(s.Main, new[] { conv.Entry })!;
+        var link = typeof(MainWindow).GetMethod("ChatLinkFor", AnyInstance)!.Invoke(s.Main, new[] { conv.Entry })!;
         SetField(link, "SessionId", "session-fixture-1");
         s.Select(conv);
         Invoke(s.Main, "Render");
         Pump(80);
         Assert(export.Visibility == Visibility.Visible && export.IsEnabled, "persisted selected conversation must offer local export");
         Click(export);
-        WaitFor(() => GetField(s.Main, "finalExportData") != null && !(bool)GetField(s.Main, "finalExportBusy")!,
-            "export preview did not finish local read; loading=" + ((TextBlock)GetField(s.Main, "finalExportLoading")!).Text);
+        WaitFor(() => GetField(s.Main, "conversationExportData") != null && !(bool)GetField(s.Main, "conversationExportBusy")!,
+            "export preview did not finish local read; loading=" + ((TextBlock)GetField(s.Main, "conversationExportLoading")!).Text);
         var requests = server.Requests().Where(r => r.Path.Contains("/export", StringComparison.Ordinal)).ToList();
         Assert(requests.Count == 1 && requests[0].Method == "GET" &&
                requests[0].Path.EndsWith("/studio/sessions/session-fixture-1/export?includeResults=false", StringComparison.Ordinal),
             "export must read only the selected conversation through existing local endpoint");
         Assert(Descendants<Window>(s.Main).Count() == 0, "export preview must live inside MainWindow, never old StudioWindow");
-        Assert(((TextBlock)GetField(s.Main, "finalExportSummary")!).Text.Contains("2 轮对话") &&
-               ((TextBlock)GetField(s.Main, "finalExportSummary")!).Text.Contains("4 条消息") &&
-               ((TextBlock)GetField(s.Main, "finalExportSummary")!).Text.Contains("生成结果未附加"), "wrong export summary");
-        var notice = ((TextBlock)GetField(s.Main, "finalExportNotice")!).Text;
+        Assert(((TextBlock)GetField(s.Main, "conversationExportSummary")!).Text.Contains("2 轮对话") &&
+               ((TextBlock)GetField(s.Main, "conversationExportSummary")!).Text.Contains("4 条消息") &&
+               ((TextBlock)GetField(s.Main, "conversationExportSummary")!).Text.Contains("生成结果未附加"), "wrong export summary");
+        var notice = ((TextBlock)GetField(s.Main, "conversationExportNotice")!).Text;
         Assert(notice.Contains("明文") && notice.Contains("妥善保管"), "privacy reminder must be visible before saving");
-        var name = (TextBox)GetField(s.Main, "finalExportName")!;
+        var name = (TextBox)GetField(s.Main, "conversationExportName")!;
         Assert(name.Text.Length > 0 && name.Text.IndexOfAny(Path.GetInvalidFileNameChars()) < 0, "unsafe default filename");
-        Assert(name.IsEnabled && ((Button)GetField(s.Main, "finalExportWordButton")!).IsEnabled &&
-               ((Button)GetField(s.Main, "finalExportMarkdownButton")!).IsEnabled, "export actions must enable only after data loaded");
+        Assert(name.IsEnabled && ((Button)GetField(s.Main, "conversationExportWordButton")!).IsEnabled &&
+               ((Button)GetField(s.Main, "conversationExportMarkdownButton")!).IsEnabled, "export actions must enable only after data loaded");
 
-        var include = (CheckBox)GetField(s.Main, "finalExportIncludeResults")!;
+        var include = (CheckBox)GetField(s.Main, "conversationExportIncludeResults")!;
         include.IsChecked = true;
         include.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent, include));
         Pump(40);
         WaitFor(() => server.Requests().Any(r => r.Path.EndsWith("includeResults=true", StringComparison.Ordinal)) &&
-                      GetField(s.Main, "finalExportData") != null && !(bool)GetField(s.Main, "finalExportBusy")!,
+                      GetField(s.Main, "conversationExportData") != null && !(bool)GetField(s.Main, "conversationExportBusy")!,
             "attaching results did not reload");
-        Assert(((TextBlock)GetField(s.Main, "finalExportSummary")!).Text.Contains("附加 1 轮生成结果") &&
-               ((TextBlock)GetField(s.Main, "finalExportSummary")!).Text.Contains("附加 1 轮生成结果"), "result inclusion summary missing");
-        var data = GetField(s.Main, "finalExportData")!;
-        var map = typeof(MainWindow).GetMethod("FinalExportMap", AnyStatic)!;
+        Assert(((TextBlock)GetField(s.Main, "conversationExportSummary")!).Text.Contains("附加 1 轮生成结果") &&
+               ((TextBlock)GetField(s.Main, "conversationExportSummary")!).Text.Contains("附加 1 轮生成结果"), "result inclusion summary missing");
+        var data = GetField(s.Main, "conversationExportData")!;
+        var map = typeof(MainWindow).GetMethod("ConversationExportMap", AnyStatic)!;
         var doc = map.Invoke(null, new[] { data })!;
         var exporter = Product.GetType("FinEduApp.StudioExport", true)!;
         var md = (string)exporter.GetMethod("BuildMarkdown", AnyStatic)!.Invoke(null, new[] { doc })!;
@@ -326,8 +326,8 @@ internal static partial class Program
         Assert(md.Contains("明文") && md.Contains("妥善保管"), "Markdown privacy/privacy reminder missing");
         var bytes = (byte[])exporter.GetMethod("BuildDocx", AnyStatic)!.Invoke(null, new[] { doc })!;
         Assert(bytes.Length > 2000 && bytes[0] == (byte)'P' && bytes[1] == (byte)'K', "Word export must be a valid docx package");
-        Click((Button)GetField(s.Main, "finalExportCancelButton")!);
-        Assert(!(bool)GetField(s.Main, "finalExportOpen")! && GetField(s.Main, "finalExportData") == null, "cancel must close preview without retaining data");
+        Click((Button)GetField(s.Main, "conversationExportCancelButton")!);
+        Assert(!(bool)GetField(s.Main, "conversationExportOpen")! && GetField(s.Main, "conversationExportData") == null, "cancel must close preview without retaining data");
         Assert(server.Requests().All(r => r.Method == "GET"), "preview/cancel must not call model or write backend");
     }
 
@@ -890,70 +890,70 @@ internal static partial class Program
         s.Select(conv);
         var prompt = (TextBox)s.Main.FindName("Prompt")!;
         prompt.Text = "未发送的原聊天草稿";
-        var journalCount = s.Main.GetType().GetField("finalVisibleEntries", AnyInstance | BindingFlags.DeclaredOnly);
-        Assert(journalCount != null, "final sidebar visible collection missing");
+        var journalCount = s.Main.GetType().GetField("taskSidebarVisibleEntries", AnyInstance | BindingFlags.DeclaredOnly);
+        Assert(journalCount != null, "sidebar visible collection missing");
         var numbers = server.Requests().Count;
         var notebookButton = (Button)s.Main.FindName("NotebookButton")!;
         Click(notebookButton);
-        WaitFor(() => ((System.Collections.ICollection)GetField(s.Main, "finalNotebookEntries")!).Count == 2 &&
+        WaitFor(() => ((System.Collections.ICollection)GetField(s.Main, "notebookEntries")!).Count == 2 &&
             Descendants<Button>(s.Main).Any(b => b.Content?.ToString() == "编辑"), "embedded notebook did not load two entries");
-        var host = (FrameworkElement)s.Main.FindName("FinalNotebookHost")!;
+        var host = (FrameworkElement)s.Main.FindName("NotebookHost")!;
         Assert(host.Visibility == Visibility.Visible, "notebook should replace content in MainWindow");
         Assert(Descendants<Window>(s.Main).Count() == 0 && !Application.Current.Windows.OfType<Window>().Any(w => w.GetType().Name is "StudioWindow" or "NotebookWindow" or "EntryEditorWindow"), "notebook must not open old windows");
         Assert(Descendants<TextBlock>(host).Any(t => t.Text.Contains("共 2 条摘录", StringComparison.Ordinal)), "notebook metadata total not shown");
         WaitFor(() => Descendants<MarkdownView>(host).Any(v => Descendants<FlowDocumentScrollViewer>(v).Any(d => ContentText(d).Contains("复利只取半句。", StringComparison.Ordinal))), "stored excerpt not rendered");
-        WaitFor(() => Descendants<Image>((DependencyObject)((StackPanel)GetField(s.Main, "finalNotebookCards")!).Children[0]).Any(i => i.Source != null), "stored locally encrypted image did not load from the authenticated API");
-        Assert(Descendants<TextBlock>((DependencyObject)((StackPanel)GetField(s.Main, "finalNotebookCards")!).Children[0]).Any(t => t.Text.Contains("本地加密图片：复习图.png", StringComparison.Ordinal)), "notebook image needs a local encrypted image caption");
+        WaitFor(() => Descendants<Image>((DependencyObject)((StackPanel)GetField(s.Main, "notebookCards")!).Children[0]).Any(i => i.Source != null), "stored locally encrypted image did not load from the authenticated API");
+        Assert(Descendants<TextBlock>((DependencyObject)((StackPanel)GetField(s.Main, "notebookCards")!).Children[0]).Any(t => t.Text.Contains("本地加密图片：复习图.png", StringComparison.Ordinal)), "notebook image needs a local encrypted image caption");
 
-        Button CardButton(int card, string text) => Descendants<Button>((DependencyObject)((StackPanel)GetField(s.Main, "finalNotebookCards")!).Children[card]).Single(b => b.Content?.ToString() == text);
+        Button CardButton(int card, string text) => Descendants<Button>((DependencyObject)((StackPanel)GetField(s.Main, "notebookCards")!).Children[card]).Single(b => b.Content?.ToString() == text);
         Click(CardButton(0, "遮住复现"));
-        Assert(!Descendants<MarkdownView>((DependencyObject)((StackPanel)GetField(s.Main, "finalNotebookCards")!).Children[0]).Any(), "masked card must hide stored excerpt");
-        Assert(Descendants<TextBlock>((DependencyObject)((StackPanel)GetField(s.Main, "finalNotebookCards")!).Children[0]).Any(t => t.Text.Contains("内容已遮挡", StringComparison.Ordinal)), "masked card needs recall prompt");
+        Assert(!Descendants<MarkdownView>((DependencyObject)((StackPanel)GetField(s.Main, "notebookCards")!).Children[0]).Any(), "masked card must hide stored excerpt");
+        Assert(Descendants<TextBlock>((DependencyObject)((StackPanel)GetField(s.Main, "notebookCards")!).Children[0]).Any(t => t.Text.Contains("内容已遮挡", StringComparison.Ordinal)), "masked card needs recall prompt");
         Click(CardButton(0, "显示答案"));
-        Assert(Descendants<MarkdownView>((DependencyObject)((StackPanel)GetField(s.Main, "finalNotebookCards")!).Children[0]).Any(), "revealing masked card did not restore excerpt");
+        Assert(Descendants<MarkdownView>((DependencyObject)((StackPanel)GetField(s.Main, "notebookCards")!).Children[0]).Any(), "revealing masked card did not restore excerpt");
 
-        var search = (TextBox)GetField(s.Main, "finalNotebookSearch")!;
+        var search = (TextBox)GetField(s.Main, "notebookSearch")!;
         search.Text = "不存在的检索词";
         Click(Descendants<Button>(host).Single(b => b.Content?.ToString() == "搜索"));
-        WaitFor(() => ((System.Collections.ICollection)GetField(s.Main, "finalNotebookEntries")!).Count == 0 && !(bool)GetField(s.Main, "finalNotebookBusy")!, "empty notebook search did not finish");
+        WaitFor(() => ((System.Collections.ICollection)GetField(s.Main, "notebookEntries")!).Count == 0 && !(bool)GetField(s.Main, "notebookBusy")!, "empty notebook search did not finish");
         Assert(server.Requests().Any(r => r.Method == "GET" && r.Path.Contains("query=", StringComparison.Ordinal)), "search must query the local API, not filter a stale list");
         search.Text = "";
         Click(Descendants<Button>(host).Single(b => b.Content?.ToString() == "搜索"));
-        WaitFor(() => ((System.Collections.ICollection)GetField(s.Main, "finalNotebookEntries")!).Count == 2, "clearing notebook search did not restore entries");
+        WaitFor(() => ((System.Collections.ICollection)GetField(s.Main, "notebookEntries")!).Count == 2, "clearing notebook search did not restore entries");
 
         var patchBefore = server.Requests().Count(r => r.Method == "PATCH");
         Click(CardButton(0, "不熟"));
-        WaitFor(() => !(bool)GetField(s.Main, "finalNotebookBusy")! && server.NoteMastery == "unfamiliar" &&
-            Descendants<TextBlock>((DependencyObject)((StackPanel)GetField(s.Main, "finalNotebookCards")!).Children[0]).Any(t => t.Text == "掌握：不熟"), "quick mastery was not saved and re-rendered");
+        WaitFor(() => !(bool)GetField(s.Main, "notebookBusy")! && server.NoteMastery == "unfamiliar" &&
+            Descendants<TextBlock>((DependencyObject)((StackPanel)GetField(s.Main, "notebookCards")!).Children[0]).Any(t => t.Text == "掌握：不熟"), "quick mastery was not saved and re-rendered");
 
         Click(CardButton(0, "编辑"));
-        WaitFor(() => GetField(s.Main, "finalNotebookEditState") != null, "inline editor did not open");
+        WaitFor(() => GetField(s.Main, "notebookEditState") != null, "inline editor did not open");
         Assert(Descendants<Window>(s.Main).Count() == 0 && !Application.Current.Windows.OfType<Window>().Any(w => w.GetType().Name is "StudioWindow" or "NotebookWindow" or "EntryEditorWindow"), "inline editor must not open EntryEditorWindow");
-        var content = (TextBox)GetField(s.Main, "finalNoteEditContent")!;
-        var note = (TextBox)GetField(s.Main, "finalNoteEditNote")!;
-        var subject = (TextBox)GetField(s.Main, "finalNoteEditSubject")!;
-        var topic = (TextBox)GetField(s.Main, "finalNoteEditTopic")!;
+        var content = (TextBox)GetField(s.Main, "studyNoteEditContent")!;
+        var note = (TextBox)GetField(s.Main, "studyNoteEditNote")!;
+        var subject = (TextBox)GetField(s.Main, "studyNoteEditSubject")!;
+        var topic = (TextBox)GetField(s.Main, "studyNoteEditTopic")!;
         Assert(content.Text == "复利只取半句。" && note.Text == "原备注" && subject.Text == "数学" && topic.Text == "复利", "inline editor did not carry stored editable fields");
         content.Text = "取消时不应写入的变化";
         note.Text = "取消时不应写入的备注";
         Click(Descendants<Button>(host).Single(b => b.Content?.ToString() == "取消"));
-        Assert(GetField(s.Main, "finalNotebookEditState") == null && server.NoteContent == "复利只取半句。" && server.NoteRemark == "原备注", "cancel must discard edits without any write");
+        Assert(GetField(s.Main, "notebookEditState") == null && server.NoteContent == "复利只取半句。" && server.NoteRemark == "原备注", "cancel must discard edits without any write");
         Assert(server.Requests().Count(r => r.Method == "PATCH") == patchBefore + 1, "cancel issued an unexpected PATCH");
 
         Click(CardButton(0, "编辑"));
-        WaitFor(() => GetField(s.Main, "finalNotebookEditState") != null, "second inline editor did not open");
-        content = (TextBox)GetField(s.Main, "finalNoteEditContent")!;
-        note = (TextBox)GetField(s.Main, "finalNoteEditNote")!;
-        subject = (TextBox)GetField(s.Main, "finalNoteEditSubject")!;
-        topic = (TextBox)GetField(s.Main, "finalNoteEditTopic")!;
+        WaitFor(() => GetField(s.Main, "notebookEditState") != null, "second inline editor did not open");
+        content = (TextBox)GetField(s.Main, "studyNoteEditContent")!;
+        note = (TextBox)GetField(s.Main, "studyNoteEditNote")!;
+        subject = (TextBox)GetField(s.Main, "studyNoteEditSubject")!;
+        topic = (TextBox)GetField(s.Main, "studyNoteEditTopic")!;
         content.Text = "复利只取半句（已改）";
         note.Text = "修改后备注";
         subject.Text = "数学";
         topic.Text = "复利";
         var patchCount = server.Requests().Count(r => r.Method == "PATCH" && r.Path.EndsWith("/entries/note-1", StringComparison.Ordinal));
-        Click((Button)GetField(s.Main, "finalNoteEditSave")!);
-        WaitFor(() => !(bool)GetField(s.Main, "finalNotebookBusy")! && GetField(s.Main, "finalNotebookEditState") == null &&
-            Descendants<TextBlock>((DependencyObject)((StackPanel)GetField(s.Main, "finalNotebookCards")!).Children[0]).Any(t => t.Text.Contains("修改后备注", StringComparison.Ordinal)), "inline notebook save did not persist and re-render");
+        Click((Button)GetField(s.Main, "studyNoteEditSave")!);
+        WaitFor(() => !(bool)GetField(s.Main, "notebookBusy")! && GetField(s.Main, "notebookEditState") == null &&
+            Descendants<TextBlock>((DependencyObject)((StackPanel)GetField(s.Main, "notebookCards")!).Children[0]).Any(t => t.Text.Contains("修改后备注", StringComparison.Ordinal)), "inline notebook save did not persist and re-render");
         var patches = server.Requests().Where(r => r.Method == "PATCH" && r.Path.EndsWith("/entries/note-1", StringComparison.Ordinal)).ToList();
         Assert(patches.Count == patchCount + 1 && server.NoteContent == "复利只取半句（已改）" && server.NoteRemark == "修改后备注", "confirmed save did not send edited values");
         using (var doc = JsonDocument.Parse(patches[^1].Body))
@@ -1043,7 +1043,7 @@ internal static partial class Program
                 new MsgSpec("assistant", "前文略。复利是把利息计入本金，再计算下一期。后文略。", "coach", "学习教练", "turn-shot-1"),
                 new MsgSpec("user", "追问：为什么按年复利？", "coach", "学习教练", "turn-shot-2"),
                 new MsgSpec("assistant", "因为每个计息期末才结算一次。", "coach", "学习教练", "turn-shot-2"));
-            Invoke(s.Main, "FinalApplySessionSummary", conv.Entry, Summary("session-shot-s1", "数学", "", "复利"));
+            Invoke(s.Main, "TaskSidebarApplySessionSummary", conv.Entry, Summary("session-shot-s1", "数学", "", "复利"));
             s.Select(conv);
             var view = s.ViewFor(conv, 1);
             SelectPhrase(view, "再计算下一期");
@@ -1077,12 +1077,12 @@ internal static partial class Program
             var conv = s.AddConversation("请解释复利。",
                 new MsgSpec("user", "请解释复利。", "coach", "学习教练", "turn-note-shot"),
                 new MsgSpec("assistant", "复利是把利息计入本金。", "coach", "学习教练", "turn-note-shot"));
-            Invoke(s.Main, "FinalApplySessionSummary", conv.Entry, Summary("session-note-shot", "数学", "", "复利"));
+            Invoke(s.Main, "TaskSidebarApplySessionSummary", conv.Entry, Summary("session-note-shot", "数学", "", "复利"));
             s.Select(conv);
             Click((Button)s.Main.FindName("NotebookButton")!);
-            WaitFor(() => ((ICollection)GetField(s.Main, "finalNotebookEntries")!).Count == 2 &&
+            WaitFor(() => ((ICollection)GetField(s.Main, "notebookEntries")!).Count == 2 &&
                 Descendants<Button>(s.Main).Any(b => b.Content?.ToString() == "编辑"), "notebook fixture did not load");
-            WaitFor(() => Descendants<MarkdownView>(s.Main.FindName("FinalNotebookHost") as DependencyObject ?? s.Main)
+            WaitFor(() => Descendants<MarkdownView>(s.Main.FindName("NotebookHost") as DependencyObject ?? s.Main)
                 .Any(v => Descendants<FlowDocumentScrollViewer>(v).Any(d => ContentText(d).Contains("复利只取半句。", StringComparison.Ordinal))),
                 "notebook text not rendered for visual evidence");
             WaitFor(() => Descendants<Image>(s.Main).Any(i => i.Source != null && i.ActualWidth > 0), "notebook image not rendered for visual evidence");
@@ -1099,11 +1099,11 @@ internal static partial class Program
             var second = s.AddConversation("准备函数单调性练习",
                 new MsgSpec("user", "准备函数单调性练习", "tutor", "备课讨论", "turn-teach-3"),
                 new MsgSpec("assistant", "由浅入深安排三道题。", "tutor", "备课讨论", "turn-teach-3"));
-            Invoke(s.Main, "FinalApplySessionSummary", first.Entry, Summary("session-shot-t1", "数学", "高一", "函数概念"));
-            Invoke(s.Main, "FinalApplySessionSummary", second.Entry, Summary("session-shot-t2", "数学", "高一", "函数单调性"));
+            Invoke(s.Main, "TaskSidebarApplySessionSummary", first.Entry, Summary("session-shot-t1", "数学", "高一", "函数概念"));
+            Invoke(s.Main, "TaskSidebarApplySessionSummary", second.Entry, Summary("session-shot-t2", "数学", "高一", "函数单调性"));
             s.Select(first);
             Invoke(first.Entry, "ToggleSidebarExpanded");
-            Invoke(s.Main, "FinalRefreshHistoryRows");
+            Invoke(s.Main, "TaskSidebarRefreshHistoryRows");
             Pump(120);
             SaveUi(s.Main, "05-teacher-sidebar-expanded.png");
             var teacherShot = s.ViewFor(first, 1);
@@ -1124,18 +1124,18 @@ internal static partial class Program
             var jobInfo = Product.GetType("FinEduApp.JobInfo", true)!;
             SetField(conv.Entry, "info", Activator.CreateInstance(jobInfo,
                 new object?[] { "turn-1", "completed", "复利是把利息计入本金。", "", null, null, null, null, null, null, null, null, null })!);
-            var link = typeof(MainWindow).GetMethod("Phase2LinkFor", AnyInstance)!.Invoke(s.Main, new[] { conv.Entry })!;
+            var link = typeof(MainWindow).GetMethod("ChatLinkFor", AnyInstance)!.Invoke(s.Main, new[] { conv.Entry })!;
             SetField(link, "SessionId", "session-fixture-1");
             s.Select(conv);
             Invoke(s.Main, "Render");
             Pump(80);
             Click((Button)s.Main.FindName("ExportConversation")!);
-            WaitFor(() => GetField(s.Main, "finalExportData") != null && !(bool)GetField(s.Main, "finalExportBusy")!, "export preview did not load for visual evidence");
-            var include = (CheckBox)GetField(s.Main, "finalExportIncludeResults")!;
+            WaitFor(() => GetField(s.Main, "conversationExportData") != null && !(bool)GetField(s.Main, "conversationExportBusy")!, "export preview did not load for visual evidence");
+            var include = (CheckBox)GetField(s.Main, "conversationExportIncludeResults")!;
             include.IsChecked = true;
             include.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent, include));
-            WaitFor(() => ((TextBlock)GetField(s.Main, "finalExportSummary")!).Text.Contains("附加 1 轮生成结果") &&
-                GetField(s.Main, "finalExportData") != null && !(bool)GetField(s.Main, "finalExportBusy")!, "export with results did not load");
+            WaitFor(() => ((TextBlock)GetField(s.Main, "conversationExportSummary")!).Text.Contains("附加 1 轮生成结果") &&
+                GetField(s.Main, "conversationExportData") != null && !(bool)GetField(s.Main, "conversationExportBusy")!, "export with results did not load");
             SaveUi(s.Main, "07-export-preview-in-mainwindow.png");
         }
         foreach (var file in Directory.GetFiles(shots, "*.png"))
@@ -1178,7 +1178,7 @@ internal static partial class Program
         private readonly CancellationTokenSource cts = new();
         private readonly List<Captured> requests = new();
         private static readonly string NotebookSampleBase64 = Convert.ToBase64String(File.ReadAllBytes(
-            Path.Combine(RepoRoot(), "tests", "FinalChecks", "assets", "notebook-sample.png")));
+            Path.Combine(RepoRoot(), "tests", "DesktopChecks", "assets", "notebook-sample.png")));
         private int tagSeq = 100;
         private int assetSeq = 1;
         public readonly string Origin;
@@ -1714,7 +1714,7 @@ internal static partial class Program
     {
         var configured = Environment.GetEnvironmentVariable("FINEDU_PROOF_DIR");
         var root = string.IsNullOrWhiteSpace(configured)
-            ? Path.Combine(RepoRoot(), "desktop", "obj", "final-proof")
+            ? Path.Combine(RepoRoot(), "desktop", "obj", "desktop-checks")
             : Path.GetFullPath(configured);
         Directory.CreateDirectory(root);
         return root;

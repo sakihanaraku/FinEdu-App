@@ -1,4 +1,4 @@
-"""Phase 3A：Studio 引用字段的精确存储、回显、边界拒绝与隔离回归。"""
+"""Studio 引用字段的精确存储、回显、边界拒绝与隔离回归。"""
 from __future__ import annotations
 
 import unittest
@@ -13,8 +13,8 @@ class StudioQuoteTests(StudioBase):
     def test_quote_is_separate_exact_and_survives_restart(self) -> None:
         learning = self.root / 'learning.sqlite3'
         account = self.root / 'account.sqlite3'
-        learning.write_bytes(b'LEARNING-SENTINEL-PHASE3')
-        account.write_bytes(b'ACCOUNT-SENTINEL-PHASE3')
+        learning.write_bytes(b'LEARNING-SENTINEL-QUOTE')
+        account.write_bytes(b'ACCOUNT-SENTINEL-QUOTE')
         notebook_before = self.student.notebook_meta()
 
         quote = '•\t第一年利息是 30 元。\n•\t每年结算一次。\n\n复利是把前一期的利息也计入本金。'
@@ -80,8 +80,8 @@ class StudioQuoteTests(StudioBase):
         self.assertEqual(teacher_turn['userMessage']['content'], teacher_prompt)
 
         # 引用只属于 Studio 对话：不写学习档案/账号库，也不产生整理本条目或标签。
-        self.assertEqual(learning.read_bytes(), b'LEARNING-SENTINEL-PHASE3')
-        self.assertEqual(account.read_bytes(), b'ACCOUNT-SENTINEL-PHASE3')
+        self.assertEqual(learning.read_bytes(), b'LEARNING-SENTINEL-QUOTE')
+        self.assertEqual(account.read_bytes(), b'ACCOUNT-SENTINEL-QUOTE')
         self.assertEqual(self.student.notebook_meta(), notebook_before)
         self.assertEqual(self.student.notebook_meta()['total'], 0)
 

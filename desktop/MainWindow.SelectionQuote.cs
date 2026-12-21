@@ -8,15 +8,15 @@ using System.Windows.Threading;
 namespace FinEduApp;
 
 /// <summary>
-/// Phase 3A: exact text selection inside rendered assistant bubbles, a transient action pill,
-/// and one replaceable pending quote above the existing composer. No second window or UI stack.
-/// The selection API is intentionally reusable by Phase B (整理本) through
+/// Exact text selection inside rendered assistant bubbles, a transient action pill, and one
+/// replaceable pending quote above the existing composer. No second window or UI stack.
+/// The notebook excerpt flow reuses this selection API through
 /// <see cref="CurrentSelectionSnapshot"/>, <see cref="CurrentSelectionFragments"/> and
 /// <see cref="SelectionSnapshotChanged"/>.
 /// </summary>
 public partial class MainWindow
 {
-    private const int Phase3MaxQuoteLength = 2000;
+    private const int QuoteMaxLength = 2000;
 
     private sealed record PendingQuote(TextSelectionSnapshot Snapshot, string Text);
 
@@ -28,7 +28,7 @@ public partial class MainWindow
     private Point quoteReleasePoint;
     private bool hasQuoteReleasePoint;
     private bool settlingQuoteLayout;
-    private long phase3IgnoreScrollUntil;
+    private long quoteIgnoreScrollUntil;
     private readonly HashSet<MarkdownView> observedSelectionViews = new();
 
     /// <summary>Raised whenever the reusable selection snapshot changes (null when collapsed).</summary>
@@ -39,12 +39,12 @@ public partial class MainWindow
     internal string CurrentQuoteText => pendingQuote?.Text ?? "";
     internal bool IsSelectionToolbarVisible => SelectionToolbar.Visibility == Visibility.Visible;
 
-    private void InitializePhase3Quote()
+    private void InitializeQuoteWorkflow()
     {
-        PreviewMouseDown += Phase3PreviewMouseDown;
-        PreviewMouseUp += Phase3PreviewMouseUp;
-        PreviewMouseWheel += Phase3PreviewMouseWheel;
-        PreviewKeyDown += Phase3PreviewKeyDown;
+        PreviewMouseDown += QuotePreviewMouseDown;
+        PreviewMouseUp += QuotePreviewMouseUp;
+        PreviewMouseWheel += QuotePreviewMouseWheel;
+        PreviewKeyDown += QuotePreviewKeyDown;
         TaskArea.SizeChanged += (_, _) =>
         {
             if (IsSelectionToolbarVisible) PositionSelectionToolbar();
@@ -94,15 +94,15 @@ public partial class MainWindow
         snapshot.SourceRole = message.Role;
         snapshot.SourceTurnId = message.TurnId;
         snapshot.SourceActionCode = message.ActionCode;
-        snapshot.SourceActionLabel = Phase2SavedActionLabel(message.ActionCode, entry.Owner, message.ActionLabel);
-        snapshot.SourceTurnOrdinal = Phase3TurnOrdinal(entry.Messages, index);
+        snapshot.SourceActionLabel = ChatSavedActionLabel(message.ActionCode, entry.Owner ?? "", message.ActionLabel);
+        snapshot.SourceTurnOrdinal = QuoteTurnOrdinal(entry.Messages, index);
         snapshot.SourceMessageIndex = index;
         snapshot.ReplyToTurnId = message.ReplyToTurnId;
         snapshot.IsFollowUp = message.ReplyToTurnId.Length > 0 || message.FollowMark.Length > 0;
 
         activeSelectionView = view;
         activeSelectionSnapshot = snapshot;
-        phase3IgnoreScrollUntil = 0;
+        quoteIgnoreScrollUntil = 0;
         if (hasQuoteReleasePoint)
         {
             try
@@ -117,7 +117,7 @@ public partial class MainWindow
         SelectionSnapshotChanged?.Invoke(snapshot);
     }
 
-    private static int Phase3TurnOrdinal(IList<ChatMessage> messages, int index)
+    private static int QuoteTurnOrdinal(IList<ChatMessage> messages, int index)
     {
         var ordinal = 0;
         for (var i = 0; i <= index && i < messages.Count; i++)
@@ -125,14 +125,14 @@ public partial class MainWindow
         return Math.Max(1, ordinal);
     }
 
-    private void Phase3PreviewMouseUp(object sender, MouseButtonEventArgs e)
+    private void QuotePreviewMouseUp(object sender, MouseButtonEventArgs e)
     {
         if (e.ChangedButton != MouseButton.Left) return;
         quoteReleasePoint = e.GetPosition(SelectionToolbarLayer);
         hasQuoteReleasePoint = true;
     }
 
-    private void Phase3PreviewMouseDown(object sender, MouseButtonEventArgs e)
+    private void QuotePreviewMouseDown(object sender, MouseButtonEventArgs e)
     {
         if (!IsSelectionToolbarVisible) return;
         var source = e.OriginalSource as DependencyObject;
@@ -141,7 +141,7 @@ public partial class MainWindow
         DismissSelection();
     }
 
-    private void Phase3PreviewMouseWheel(object sender, MouseWheelEventArgs e)
+    private void QuotePreviewMouseWheel(object sender, MouseWheelEventArgs e)
     {
         if (!IsSelectionToolbarVisible) return;
         if (IsWithin(e.OriginalSource as DependencyObject, SelectionToolbar)) return;
@@ -149,7 +149,7 @@ public partial class MainWindow
     }
 
     /// <summary>Esc dismisses the transient selection pill regardless of which bubble or menu has focus.</summary>
-    private void Phase3PreviewKeyDown(object sender, KeyEventArgs e)
+    private void QuotePreviewKeyDown(object sender, KeyEventArgs e)
     {
         if (e.Key == Key.Escape && TryCancelExcerptEditorForEscape())
         {
@@ -282,15 +282,15 @@ public partial class MainWindow
         if (activeSelectionSnapshot is not { } snapshot || snapshot.Text.Length == 0) return;
         // The card and notice resize the transcript viewport; the resulting layout/scroll events
         // must not be mistaken for the reader scrolling away while this toolbar click is handled.
-        phase3IgnoreScrollUntil = Environment.TickCount64 + 600;
+        quoteIgnoreScrollUntil = Environment.TickCount64 + 600;
         if (Selected is not { } entry || snapshot.SourceConversationId != entry.ConversationId)
         {
             DismissSelection();
             return;
         }
-        if (snapshot.Text.Length > Phase3MaxQuoteLength)
+        if (snapshot.Text.Length > QuoteMaxLength)
         {
-            ShowQuoteNotice($"选中文本 {snapshot.Text.Length} 字，超过单条引用上限 {Phase3MaxQuoteLength} 字，未添加。请缩短选区后重试。");
+            ShowQuoteNotice($"选中文本 {snapshot.Text.Length} 字，超过单条引用上限 {QuoteMaxLength} 字，未添加。请缩短选区后重试。");
             QueueSelectionToolbarReposition();
             return;
         }
@@ -344,7 +344,7 @@ public partial class MainWindow
         if (quote == null || pendingQuote != null || !AccountCurrent || Selected != entry ||
             entry.Owner != activeAccount || entry.Dropped) return;
         pendingQuote = quote;
-        phase3IgnoreScrollUntil = Environment.TickCount64 + 400;
+        quoteIgnoreScrollUntil = Environment.TickCount64 + 400;
         UpdateQuoteUi();
         HideQuoteNotice();
         RefreshInput();

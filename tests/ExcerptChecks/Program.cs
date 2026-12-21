@@ -14,10 +14,10 @@ using System.Windows.Threading;
 using FinEduApp;
 using static System.Reflection.BindingFlags;
 
-namespace Phase3BChecks;
+namespace ExcerptChecks;
 
 /// <summary>
-/// Phase 3B focused offline checks: exact excerpt composer, student-only toolbar, in-window preview,
+/// Focused offline excerpt checks: exact excerpt composer, student-only toolbar, in-window preview,
 /// append/cancel/failure/duplicate handling and the real StudioApi wire payload. No backend process,
 /// login, real keys or user data are used; the loopback stub only returns fixture JSON.
 /// </summary>
@@ -72,7 +72,7 @@ internal static class Program
             failed.Add("harness");
         }
         Console.WriteLine();
-        Console.WriteLine($"Phase3BChecks: {passed} passed, {failed.Count} failed");
+        Console.WriteLine($"ExcerptChecks: {passed} passed, {failed.Count} failed");
         if (failed.Count > 0)
         {
             Console.WriteLine("Failed: " + string.Join(", ", failed));

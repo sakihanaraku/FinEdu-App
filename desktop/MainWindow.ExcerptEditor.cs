@@ -25,8 +25,8 @@ internal sealed class ExcerptDraftImage
 }
 
 /// <summary>
-/// Phase 3B: student-only exact excerpt preview/save inside MainWindow. The source snapshot
-/// already contains only selected fragments; this partial never reads a whole answer as fallback.
+/// Student-only exact excerpt preview and save inside MainWindow. The source snapshot contains
+/// only selected fragments; this partial never reads a whole answer as a fallback.
 /// </summary>
 public partial class MainWindow
 {
@@ -55,7 +55,7 @@ public partial class MainWindow
     internal StudioSource? ExcerptDraftSource => excerptDraftSource;
     internal string ExcerptDraftMarkdown => ExcerptContent.Text ?? "";
 
-    private void InitializePhase3Excerpt()
+    private void InitializeExcerptEditor()
     {
         ExcerptMastery.ItemsSource = NotebookShared.MasteryChoices;
         excerptSuppressEvents = true;

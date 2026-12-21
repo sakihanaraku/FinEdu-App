@@ -226,7 +226,7 @@ public partial class MarkdownView : UserControl
     }
 
     /// <summary>
-    /// Collapse the live WPF selection and notify listeners. Phase 3A uses this when the
+    /// Collapse the live WPF selection and notify listeners. The quote flow uses this when the
     /// transient quote pill is dismissed, so a later re-selection of the same text still fires.
     /// </summary>
     internal void ClearSelection()

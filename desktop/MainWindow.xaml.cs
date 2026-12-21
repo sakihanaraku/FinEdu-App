@@ -42,8 +42,8 @@ internal sealed class ChatMessage(string role, string text, string state = "norm
     public string Role { get; } = role;
     /// <summary>Display-only summary of attachments sent with this user message (history stays text-only).</summary>
     public string Attachments { get; } = attachments;
-    // Phase 2 turn metadata lives on the messages, not on Entry: an Entry is the conversation
-    // identity; each question/answer pair can use a different action without changing it.
+    // Turn metadata lives on the messages, not on Entry: an Entry is the conversation identity;
+    // each question/answer pair can use a different action without changing it.
     public string TurnId { get; internal set; } = Guid.NewGuid().ToString("N");
     public string ActionCode { get; init; } = "";
     public string ActionLabel { get; init; } = "";
@@ -341,7 +341,7 @@ public partial class MainWindow : Window
     /// <summary>True when the composer is asking a follow-up inside the selected conversation.</summary>
     private bool Following => Selected is { IsConversation: true };
     private bool FollowingActive => Selected is { IsConversation: true, Active: true };
-    private bool phase2KeepCurrentActionOnSelect;
+    private bool chatKeepCurrentActionOnSelect;
 
     internal MainWindow(Backend service, Status status)
     {
@@ -385,8 +385,8 @@ public partial class MainWindow : Window
         };
         ApplyMeta();
         FitToWorkArea();
-        History.ItemsSource = finalVisibleEntries;
-        FinalInitSidebar();
+        History.ItemsSource = taskSidebarVisibleEntries;
+        TaskSidebarInit();
         Study.PreviewChanged += text => StudyPreview.Text = text;
         Study.Back += ShowTasks;
         Archive.Back += ShowTasks;
@@ -439,8 +439,8 @@ public partial class MainWindow : Window
         Render();
         RenderModelMenu();
         RefreshInput();
-        InitializePhase3Quote();
-        InitializePhase3Excerpt();
+        InitializeQuoteWorkflow();
+        InitializeExcerptEditor();
     }
 
     private void ApplyMeta()
@@ -654,7 +654,7 @@ public partial class MainWindow : Window
         // Clicking an already active page (e.g. ShowTasks on every history selection) must not
         // replay its entrance or restart a reveal that is still in flight.
         var wasVisible = page.Visibility == Visibility.Visible;
-        foreach (var candidate in new FrameworkElement[] { TaskArea, Study, Archive, Sharing, FinalNotebookHost })
+        foreach (var candidate in new FrameworkElement[] { TaskArea, Study, Archive, Sharing, NotebookHost })
         {
             if (ReferenceEquals(candidate, page) || candidate.Visibility != Visibility.Visible) continue;
             candidate.BeginAnimation(UIElement.OpacityProperty, null);
@@ -665,8 +665,8 @@ public partial class MainWindow : Window
             }
             candidate.Visibility = Visibility.Collapsed;
         }
-        if (!ReferenceEquals(page, FinalNotebookHost)) FinalNotebookLeave();
-        if (!ReferenceEquals(page, TaskArea)) FinalExportClose();
+        if (!ReferenceEquals(page, NotebookHost)) NotebookLeave();
+        if (!ReferenceEquals(page, TaskArea)) ConversationExportClose();
         if (wasVisible) return;
         page.Visibility = Visibility.Visible;
         if (!IsLoaded || !Motion.Enabled) return;
@@ -680,10 +680,10 @@ public partial class MainWindow : Window
         ResetPermissions();
         DismissSelection();
         ClearPendingQuote();
-        ClearPhase2FollowTarget(cancelPending: true);
+        ClearChatFollowTarget(cancelPending: true);
         History.SelectedItem = null;
-        ResetPhase2HistoryView();
-        FinalNotebookReset();
+        ResetChatHistoryView();
+        NotebookReset();
         menuEntry = null;
         ModelSelector.SetDelegation(false);
         Workflow.Visibility = Visibility.Collapsed;
@@ -763,7 +763,7 @@ public partial class MainWindow : Window
         menuEntry = null;
         UpdateComposer();
         Render();
-        if (AccountCurrent) _ = Phase2EnsureHistoryLoadedAsync();
+        if (AccountCurrent) _ = ChatEnsureHistoryLoadedAsync();
     }
 
     private Task ShowStatusAsync()
@@ -1251,7 +1251,7 @@ public partial class MainWindow : Window
             DismissSelection();
             newChatAccess = CoachAccess.Ask;
             ModelSelector.SetDelegation(Selected?.AutoDelegate == true);
-            EnsurePhase2TargetBelongsTo(Selected);
+            EnsureChatTargetBelongsTo(Selected);
         }
         UpdateComposer();
         RefreshWorkflow();
@@ -1312,7 +1312,7 @@ public partial class MainWindow : Window
         ClearPendingQuote();
         newChatAccess = CoachAccess.Ask;
         ClearAllSuggestions();
-        ClearPhase2FollowTarget(cancelPending: true);
+        ClearChatFollowTarget(cancelPending: true);
         ShowTasks();
         History.SelectedItem = null;
         ModelSelector.SetDelegation(false);
@@ -1722,12 +1722,12 @@ public partial class MainWindow : Window
         ActionWelcomeSub.Text = copy.Caption;
         StudyArchiveButton.Visibility = coach && ActiveStudent ? Visibility.Visible : Visibility.Collapsed;
         NotebookButton.Visibility = ActiveStudent && !service.Offline ? Visibility.Visible : Visibility.Collapsed;
-        if (!ActiveStudent && FinalNotebookHost.Visibility == Visibility.Visible)
+        if (!ActiveStudent && NotebookHost.Visibility == Visibility.Visible)
         {
-            FinalNotebookLeave();
+            NotebookLeave();
             EnterPage(TaskArea);
         }
-        FinalExportRefresh();
+        ConversationExportRefresh();
         ChatWelcomeTitle.Text = service.Offline ? "本地问答 · 仅本次离线会话" : mode.ActionCode(activeAccount) switch
         {
             "design" => "今天想设计哪节课？",
@@ -1850,9 +1850,9 @@ public partial class MainWindow : Window
             quoteText = "";
             RefreshInput();
         }
-        if (quoteText.Length > Phase3MaxQuoteLength)
+        if (quoteText.Length > QuoteMaxLength)
         {
-            ShowQuoteNotice($"引用文本 {quoteText.Length} 字，超过单条引用上限 {Phase3MaxQuoteLength} 字，未发送。请缩短选区后重试。");
+            ShowQuoteNotice($"引用文本 {quoteText.Length} 字，超过单条引用上限 {QuoteMaxLength} 字，未发送。请缩短选区后重试。");
             return;
         }
 
@@ -1905,7 +1905,7 @@ public partial class MainWindow : Window
         Entry entry;
         ChatMessage? turnUser = null;
         ChatMessage? turnAnswer = null;
-        Phase2TurnRoute? turnRoute = null;
+        ChatTurnRoute? turnRoute = null;
         var accepted = false;
         if (followUp)
         {
@@ -1925,9 +1925,9 @@ public partial class MainWindow : Window
                 entries.Remove(entries.Last(x => x.Owner == activeAccount && !x.Active));
             // The new entry already carries this turn's actual action; don't replay a mode
             // selection as if the user clicked another action while submitting.
-            phase2KeepCurrentActionOnSelect = true;
+            chatKeepCurrentActionOnSelect = true;
             try { History.SelectedItem = entry; }
-            finally { phase2KeepCurrentActionOnSelect = false; }
+            finally { chatKeepCurrentActionOnSelect = false; }
             History.ScrollIntoView(entry);
             QueueHistoryMotion(historyBefore, added: entry);
         }
@@ -1959,10 +1959,10 @@ public partial class MainWindow : Window
             entry.PendingUser = userMessage;
             turnUser = userMessage;
             turnAnswer = pending;
-            turnRoute = Phase2TurnStarted(entry, userMessage, pending, target, sentAttachments, attachmentIds,
+            turnRoute = ChatTurnStarted(entry, userMessage, pending, target, sentAttachments, attachmentIds,
                 model.Id, effort);
             // The target belongs to this turn now; clear only the composer selection.
-            if (target != null) ClearPhase2FollowTarget(cancelPending: false);
+            if (target != null) ClearChatFollowTarget(cancelPending: false);
             ClearPendingQuote();
             DismissSelection();
             Prompt.Clear();
@@ -1978,8 +1978,8 @@ public partial class MainWindow : Window
             JobInfo submitted;
             if (turnRoute is { UsesStudioJob: true })
             {
-                var studioTurn = await Phase2BeginStudioTurnAsync(turnRoute, ct);
-                submitted = await Phase2SubmitStudioJobAsync(turnRoute, studioTurn, ct);
+                var studioTurn = await ChatBeginStudioTurnAsync(turnRoute, ct);
+                submitted = await ChatSubmitStudioJobAsync(turnRoute, studioTurn, ct);
             }
             else
             {
@@ -1993,12 +1993,12 @@ public partial class MainWindow : Window
                 RefreshAttachmentUI();
             }
             if (!entry.Active) return;
-            if (turnRoute is { UsesStudioJob: true } && Phase2JobTerminal(submitted.State))
-                submitted = await Phase2ReconcileStudioTerminalAsync(turnRoute, submitted, ct);
+            if (turnRoute is { UsesStudioJob: true } && ChatJobTerminal(submitted.State))
+                submitted = await ChatReconcileStudioTerminalAsync(turnRoute, submitted, ct);
             if (!entry.Active) return;
             if (turnUser != null) turnUser.JobId = submitted.Id;
             if (turnAnswer != null) turnAnswer.JobId = submitted.Id;
-            if (turnAnswer != null) Phase2TurnAccepted(entry, turnAnswer, submitted);
+            if (turnAnswer != null) ChatTurnAccepted(entry, turnAnswer, submitted);
             ApplyUpdate(entry, submitted);
             accepted = true;
             var failures = 0;
@@ -2013,12 +2013,12 @@ public partial class MainWindow : Window
                 try
                 {
                     JobInfo snapshot = turnRoute is { UsesStudioJob: true }
-                        ? await Phase2PollStudioJobAsync(turnRoute, submitted.Id, ct)
+                        ? await ChatPollStudioJobAsync(turnRoute, submitted.Id, ct)
                         : await service.Poll(submitted.Id, ct);
                     if (!entry.Active || entry.Dropped || entry.Info.Id != submitted.Id) break;
                     if (!Owns(entry)) continue;
-                    if (turnRoute is { UsesStudioJob: true } && Phase2JobTerminal(snapshot.State))
-                        snapshot = await Phase2ReconcileStudioTerminalAsync(turnRoute, snapshot, ct);
+                    if (turnRoute is { UsesStudioJob: true } && ChatJobTerminal(snapshot.State))
+                        snapshot = await ChatReconcileStudioTerminalAsync(turnRoute, snapshot, ct);
                     if (!entry.Active || entry.Dropped || entry.Info.Id != submitted.Id) break;
                     if (!Owns(entry)) continue;
                     ApplyUpdate(entry, snapshot);
@@ -2031,16 +2031,16 @@ public partial class MainWindow : Window
                     if (++failures < 3) continue;
                     // Stop polling a job we can no longer observe; tell the backend to free its slot.
                     JobInfo? cancelled = null;
-                    try { cancelled = await Phase2CancelJobAsync(entry, submitted.Id, ct); } catch { }
+                    try { cancelled = await ChatCancelJobAsync(entry, submitted.Id, ct); } catch { }
                     if (entry.Info.Id != submitted.Id) break;
                     var failure = ex is ServiceError ? ex.Message : "无法获取本地任务状态，请检查服务。";
-                    if (turnRoute is { UsesStudioJob: true } && cancelled is { } ended && Phase2JobTerminal(ended.State))
+                    if (turnRoute is { UsesStudioJob: true } && cancelled is { } ended && ChatJobTerminal(ended.State))
                     {
                         if (!entry.Dropped && Owns(entry)) ApplyUpdate(entry, ended);
                     }
                     else
                     {
-                        await Phase2AbortStudioTurnAsync(turnRoute, "failed", failure);
+                        await ChatAbortStudioTurnAsync(turnRoute, "failed", failure);
                         if (!ct.IsCancellationRequested && entry.Active && Owns(entry))
                             ApplyUpdate(entry, new("", "failed", "", failure));
                     }
@@ -2048,15 +2048,15 @@ public partial class MainWindow : Window
                 }
             }
             var alreadyDeleted = turnRoute is { UsesStudioJob: true } &&
-                phase2EntryLinks.TryGetValue(entry, out var deletedLink) && deletedLink.Deleted;
+                chatEntryLinks.TryGetValue(entry, out var deletedLink) && deletedLink.Deleted;
             if (entry.Dropped && entry.Active && entry.Info.Id == submitted.Id && Owns(entry) && !alreadyDeleted)
             {
-                try { await Phase2CancelJobAsync(entry, entry.Info.Id, ct); } catch { }
+                try { await ChatCancelJobAsync(entry, entry.Info.Id, ct); } catch { }
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
-            await Phase2AbortStudioTurnAsync(turnRoute, "cancelled", "");
+            await ChatAbortStudioTurnAsync(turnRoute, "cancelled", "");
         }
         catch (Exception ex)
         {
@@ -2066,7 +2066,7 @@ public partial class MainWindow : Window
             RefreshInput();
             var failure = ex is ServiceError ? ex.Message : "无法提交任务，请检查本地服务。";
             if (!ct.IsCancellationRequested)
-                await Phase2AbortStudioTurnAsync(turnRoute, "failed", failure);
+                await ChatAbortStudioTurnAsync(turnRoute, "failed", failure);
             if (!ct.IsCancellationRequested && entry.Active)
                 ApplyUpdate(entry, new("", "failed", "", failure));
         }
@@ -2140,8 +2140,8 @@ public partial class MainWindow : Window
             }
             entry.Pending = null;
             entry.PendingUser = null;
-            if (state == "completed") EnsurePhase2Delivery(entry, pending);
-            Phase2TurnFinished(entry, finishedUser ?? pending, pending);
+            if (state == "completed") EnsureChatDelivery(entry, pending);
+            ChatTurnFinished(entry, finishedUser ?? pending, pending);
             entry.RefreshSidebarActions();
             if (ReferenceEquals(Selected, entry))
             {
@@ -2162,8 +2162,8 @@ public partial class MainWindow : Window
 
     private void SelectJob(object sender, SelectionChangedEventArgs e)
     {
-        if (finalRebindingHistory) return;
-        FinalClearLocated();
+        if (taskSidebarRebindingHistory) return;
+        TaskSidebarClearLocated();
         ClosePermissions();
         DismissSelection();
         ClearPendingQuote();
@@ -2175,9 +2175,9 @@ public partial class MainWindow : Window
         if (item is { } selectedEntry)
         {
             ShowTasks();
-            if (!phase2KeepCurrentActionOnSelect)
+            if (!chatKeepCurrentActionOnSelect)
             {
-                var selectedMode = Phase2ActionFor(selectedEntry);
+                var selectedMode = ChatActionFor(selectedEntry);
                 var radio = (RadioButton)Modes.Children[Array.IndexOf(Options, selectedMode)];
                 if (radio.IsChecked != true) radio.IsChecked = true;
             }
@@ -2186,7 +2186,7 @@ public partial class MainWindow : Window
             // carried over when switching to a different entry (new entries clear after capture).
             if (Prompt.Text.Length > 0) Prompt.Clear();
         }
-        EnsurePhase2TargetBelongsTo(item);
+        EnsureChatTargetBelongsTo(item);
         if (item is not null)
             ScrollConversationToEnd();
         else
@@ -2226,7 +2226,7 @@ public partial class MainWindow : Window
     private void ConversationScrolled(object sender, ScrollChangedEventArgs e)
     {
         if (e.OriginalSource != ConversationScroll) return;
-        if (IsSelectionToolbarVisible && Environment.TickCount64 >= phase3IgnoreScrollUntil &&
+        if (IsSelectionToolbarVisible && Environment.TickCount64 >= quoteIgnoreScrollUntil &&
             (Math.Abs(e.VerticalChange) > 0.01 || Math.Abs(e.HorizontalChange) > 0.01))
             DismissSelection();
         if (e.VerticalChange < -0.5 && e.ExtentHeightChange >= -0.01)
@@ -2287,7 +2287,7 @@ public partial class MainWindow : Window
             Empty.Visibility = Visibility.Collapsed;
             AnswerLabel.Visibility = Visibility.Collapsed;
             // A quiz answer owns its own delivery. Later turns in another action do not hide it.
-            var chatDeliveryMessage = Phase2DeliveryMessage(item);
+            var chatDeliveryMessage = ChatDeliveryMessage(item);
             var chatDelivery = chatDeliveryMessage?.Delivery;
             var chatExporting = chatDeliveryMessage?.Exporting == true;
             DeliveryHint.Text = chatExporting
@@ -2401,7 +2401,7 @@ public partial class MainWindow : Window
         var id = item.Info.Id;
         try
         {
-            var result = await Phase2CancelJobAsync(item, id, lifetime.Token);
+            var result = await ChatCancelJobAsync(item, id, lifetime.Token);
             if (item.Info.Id == id) ApplyUpdate(item, result);
         }
         catch (Exception) { if (!lifetime.IsCancellationRequested && Owns(item)) MessageBox.Show(this, "未能确认取消，请重试。"); }
@@ -2528,7 +2528,7 @@ public partial class MainWindow : Window
     private void OpenDeliveryFile(object sender, RoutedEventArgs e)
     {
         if (sender is not Button { Tag: DeliveryFile file } ||
-            Phase2DeliveryMessage(Selected)?.Delivery?.Files.Contains(file) != true) return;
+            ChatDeliveryMessage(Selected)?.Delivery?.Files.Contains(file) != true) return;
         try
         {
             if (file.InApp) new DocumentWindow(file.Path) { Owner = this }.ShowDialog();
@@ -2542,7 +2542,7 @@ public partial class MainWindow : Window
 
     private void OpenDeliveryFolder(object sender, RoutedEventArgs e)
     {
-        if (Phase2DeliveryMessage(Selected)?.Delivery?.Folder is not { Length: > 0 } folder) return;
+        if (ChatDeliveryMessage(Selected)?.Delivery?.Folder is not { Length: > 0 } folder) return;
         try { DeliveryOpen.Reveal(folder); }
         catch (Exception ex)
         {
@@ -2589,7 +2589,7 @@ public partial class MainWindow : Window
         menuEntry = null;
         var dialog = new RenameWindow(Shorten(entry.Title, 80)) { Owner = this };
         if (dialog.ShowDialog() != true) return;
-        if (!await Phase2RenameRemoteAsync(entry, dialog.NewTitle) || !Owns(entry)) return;
+        if (!await ChatRenameRemoteAsync(entry, dialog.NewTitle) || !Owns(entry)) return;
         entry.Rename(dialog.NewTitle);
         Render();
         QueueHistoryMotion(renamed: entry);
@@ -2628,11 +2628,11 @@ public partial class MainWindow : Window
         foreach (var entry in visible)
         {
             if (!Owns(entry)) return;
-            if (!await Phase2DeleteRemoteAsync(entry) || !Owns(entry)) return;
+            if (!await ChatDeleteRemoteAsync(entry) || !Owns(entry)) return;
             entry.Dropped = true;
-            if (entry.Active && entry.Info.Id.Length > 0 && !Phase2DeleteAlreadyCancelledStudio(entry))
+            if (entry.Active && entry.Info.Id.Length > 0 && !ChatDeleteAlreadyCancelledStudio(entry))
             {
-                try { entry.Update(await Phase2CancelJobAsync(entry, entry.Info.Id, lifetime.Token)); } catch { }
+                try { entry.Update(await ChatCancelJobAsync(entry, entry.Info.Id, lifetime.Token)); } catch { }
             }
             entries.Remove(entry);
         }
@@ -2645,11 +2645,11 @@ public partial class MainWindow : Window
     private async Task DropEntryAsync(Entry entry)
     {
         if (!Owns(entry)) return;
-        if (!await Phase2DeleteRemoteAsync(entry) || !Owns(entry)) return;
+        if (!await ChatDeleteRemoteAsync(entry) || !Owns(entry)) return;
         entry.Dropped = true;
-        if (entry.Active && entry.Info.Id.Length > 0 && !Phase2DeleteAlreadyCancelledStudio(entry))
+        if (entry.Active && entry.Info.Id.Length > 0 && !ChatDeleteAlreadyCancelledStudio(entry))
         {
-            try { entry.Update(await Phase2CancelJobAsync(entry, entry.Info.Id, lifetime.Token)); } catch { }
+            try { entry.Update(await ChatCancelJobAsync(entry, entry.Info.Id, lifetime.Token)); } catch { }
         }
         var index = History.Items.IndexOf(entry);
         var historyBefore = CaptureHistoryRows();

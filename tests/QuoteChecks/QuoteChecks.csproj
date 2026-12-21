@@ -5,8 +5,8 @@
     <UseWPF>true</UseWPF>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <AssemblyName>Phase3Checks</AssemblyName>
-    <RootNamespace>Phase3Checks</RootNamespace>
+    <AssemblyName>QuoteChecks</AssemblyName>
+    <RootNamespace>QuoteChecks</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
     <Resource Include="..\..\desktop\Assets\UserAvatar.png" Link="Assets\UserAvatar.png" />

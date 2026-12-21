@@ -6,11 +6,11 @@ using System.Windows;
 
 namespace FinEduApp;
 
-// Phase 2B keeps the existing unified chat UI and uses Studio only as its persisted history
-// and turn store. Entry is still one conversation; every turn keeps its own action and target.
+// The unified chat UI uses Studio as its persisted history and turn store. Entry is still one
+// conversation; every turn keeps its own action and target.
 public partial class MainWindow
 {
-    private sealed class Phase2EntryLink
+    private sealed class ChatEntryLink
     {
         public string SessionId = "";
         public bool StudioBacked;
@@ -18,7 +18,7 @@ public partial class MainWindow
         public int Epoch;
     }
 
-    private sealed class Phase2TurnRoute
+    private sealed class ChatTurnRoute
     {
         public Entry Entry = null!;
         public ChatMessage User = null!;
@@ -41,41 +41,41 @@ public partial class MainWindow
         public Task<bool>? ImportTask;
     }
 
-    private StudioApi? phase2StudioApi;
-    private readonly ConditionalWeakTable<Entry, Phase2EntryLink> phase2EntryLinks = new();
-    private readonly ConditionalWeakTable<ChatMessage, Phase2TurnRoute> phase2Turns = new();
-    private int phase2HistoryEpoch;
-    private int phase2HistoryLoadVersion;
-    private string? phase2HistoryLoadedKey;
-    private bool phase2HistoryLoading;
-    private const int Phase2MaxPages = 1000;
+    private StudioApi? chatStudioApi;
+    private readonly ConditionalWeakTable<Entry, ChatEntryLink> chatEntryLinks = new();
+    private readonly ConditionalWeakTable<ChatMessage, ChatTurnRoute> chatTurns = new();
+    private int chatHistoryEpoch;
+    private int chatHistoryLoadVersion;
+    private string? chatHistoryLoadedKey;
+    private bool chatHistoryLoading;
+    private const int ChatMaxPages = 1000;
 
-    private StudioApi Phase2Studio => phase2StudioApi ??= new StudioApi(service);
-    private static bool Phase2JobTerminal(string state) => state is "completed" or "failed" or "cancelled" or "skipped";
+    private StudioApi ChatStudio => chatStudioApi ??= new StudioApi(service);
+    private static bool ChatJobTerminal(string state) => state is "completed" or "failed" or "cancelled" or "skipped";
 
-    private Phase2EntryLink Phase2LinkFor(Entry entry) => phase2EntryLinks.GetValue(entry,
-        static _ => new Phase2EntryLink());
+    private ChatEntryLink ChatLinkFor(Entry entry) => chatEntryLinks.GetValue(entry,
+        static _ => new ChatEntryLink());
 
-    private bool Phase2RouteIsCurrent(Phase2TurnRoute route) =>
-        route.Epoch == phase2HistoryEpoch && AccountCurrent && !route.Entry.Dropped &&
+    private bool ChatRouteIsCurrent(ChatTurnRoute route) =>
+        route.Epoch == chatHistoryEpoch && AccountCurrent && !route.Entry.Dropped &&
         route.Entry.Owner == activeAccount;
 
-    private void Phase2RequireCurrent(Phase2TurnRoute route, CancellationToken ct)
+    private void ChatRequireCurrent(ChatTurnRoute route, CancellationToken ct)
     {
-        if (ct.IsCancellationRequested || !Phase2RouteIsCurrent(route))
+        if (ct.IsCancellationRequested || !ChatRouteIsCurrent(route))
             throw new OperationCanceledException(ct);
     }
 
-    private Phase2TurnRoute? Phase2ActiveRoute(Entry entry) =>
-        entry.Pending is { } pending && phase2Turns.TryGetValue(pending, out var route) ? route : null;
+    private ChatTurnRoute? ChatActiveRoute(Entry entry) =>
+        entry.Pending is { } pending && chatTurns.TryGetValue(pending, out var route) ? route : null;
 
-    private Phase2TurnRoute Phase2TurnStarted(Entry entry, ChatMessage user, ChatMessage answer,
+    private ChatTurnRoute ChatTurnStarted(Entry entry, ChatMessage user, ChatMessage answer,
         ChatMessage? target, List<StudioAttachmentRef> attachments, string[] attachmentIds, string model, string effort)
     {
-        var link = Phase2LinkFor(entry);
-        var route = new Phase2TurnRoute
+        var link = ChatLinkFor(entry);
+        var route = new ChatTurnRoute
         {
-            Entry = entry, User = user, Answer = answer, Target = target, Epoch = phase2HistoryEpoch,
+            Entry = entry, User = user, Answer = answer, Target = target, Epoch = chatHistoryEpoch,
             UsesStudioJob = !service.Offline && !entry.AutoDelegate,
             SessionId = link.SessionId, Prompt = user.SourcePrompt, Action = user.ActionCode,
             Quote = user.Quote,
@@ -84,43 +84,43 @@ public partial class MainWindow
         };
         link.Epoch = route.Epoch;
         if (route.UsesStudioJob) link.StudioBacked = true;
-        phase2Turns.Add(answer, route);
+        chatTurns.Add(answer, route);
         return route;
     }
 
-    private void Phase2TurnAccepted(Entry entry, ChatMessage answer, JobInfo job) { }
+    private void ChatTurnAccepted(Entry entry, ChatMessage answer, JobInfo job) { }
 
-    private void Phase2TurnFinished(Entry entry, ChatMessage user, ChatMessage answer)
+    private void ChatTurnFinished(Entry entry, ChatMessage user, ChatMessage answer)
     {
         if (entry.Dropped || answer.State != "normal" || answer.Failed || answer.Text.Length == 0) return;
-        if (!phase2Turns.TryGetValue(answer, out var route) || route.UsesStudioJob || route.Imported ||
+        if (!chatTurns.TryGetValue(answer, out var route) || route.UsesStudioJob || route.Imported ||
             route.ImportTask != null) return;
         var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         route.ImportTask = completion.Task;
-        _ = Phase2ImportLegacyAsync(route, completion);
+        _ = ChatImportLegacyAsync(route, completion);
     }
 
     // The original offline/delegated path stays responsible for the model request; only its
     // completed turn is imported once, into the bound Studio session or a newly created one.
-    private async Task Phase2ImportLegacyAsync(Phase2TurnRoute route, TaskCompletionSource<bool> completion)
+    private async Task ChatImportLegacyAsync(ChatTurnRoute route, TaskCompletionSource<bool> completion)
     {
         var imported = false;
         try
         {
-            if (!Phase2RouteIsCurrent(route) || route.Entry.Pending != null) return;
-            var link = Phase2LinkFor(route.Entry);
+            if (!ChatRouteIsCurrent(route) || route.Entry.Pending != null) return;
+            var link = ChatLinkFor(route.Entry);
             if (link.Deleted) return;
             var suggestion = SuggestionText.Normalize(route.Entry.Info.Suggestion);
             var ids = route.AttachmentIds.Length > 0 ? route.AttachmentIds : null;
             var refs = route.Attachments.Count > 0 ? route.Attachments : null;
             StudioTurnEnvelope? env;
             if (!string.IsNullOrWhiteSpace(link.SessionId) && !link.Deleted)
-                env = await Phase2Studio.ImportTurnAsync(link.SessionId, route.Action, route.Prompt,
+                env = await ChatStudio.ImportTurnAsync(link.SessionId, route.Action, route.Prompt,
                     route.Answer.Text, suggestion, ids, refs, route.Quote, lifetime.Token);
             else
-                env = await Phase2Studio.ImportAnyAsync(route.Action, route.Prompt, route.Answer.Text,
+                env = await ChatStudio.ImportAnyAsync(route.Action, route.Prompt, route.Answer.Text,
                     suggestion, refs, route.Quote, lifetime.Token);
-            if (!Phase2RouteIsCurrent(route) || link.Deleted) return;
+            if (!ChatRouteIsCurrent(route) || link.Deleted) return;
             if (env?.Turn is not { } turn || string.IsNullOrWhiteSpace(turn.Id)) return;
             var sessionId = string.IsNullOrWhiteSpace(turn.SessionId) ? env.Session?.Id ?? link.SessionId : turn.SessionId;
             if (string.IsNullOrWhiteSpace(sessionId)) return;
@@ -132,7 +132,7 @@ public partial class MainWindow
             route.User.TurnId = turn.Id;
             route.Answer.TurnId = turn.Id;
             imported = true;
-            if (ReferenceEquals(Selected, route.Entry)) UpdatePhase2FollowTargetUi();
+            if (ReferenceEquals(Selected, route.Entry)) UpdateChatFollowTargetUi();
         }
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
         catch (Exception) { }
@@ -140,10 +140,10 @@ public partial class MainWindow
     }
 
     /// <summary>The target must already have a real Studio turn id before it can be sent.</summary>
-    private async Task<bool> Phase2WaitForTargetAsync(ChatMessage? target, CancellationToken ct)
+    private async Task<bool> ChatWaitForTargetAsync(ChatMessage? target, CancellationToken ct)
     {
         if (target == null) return true;
-        if (!phase2Turns.TryGetValue(target, out var route) || route.UsesStudioJob)
+        if (!chatTurns.TryGetValue(target, out var route) || route.UsesStudioJob)
             return !string.IsNullOrWhiteSpace(target.TurnId);
         if (route.ImportTask != null)
         {
@@ -153,10 +153,10 @@ public partial class MainWindow
         return route.Imported && route.PendingTurnId.Length > 0 && target.TurnId == route.PendingTurnId;
     }
 
-    private async Task<List<StudioContextItem>> Phase2ContextForAsync(Phase2TurnRoute route, CancellationToken ct)
+    private async Task<List<StudioContextItem>> ChatContextForAsync(ChatTurnRoute route, CancellationToken ct)
     {
         var context = new List<StudioContextItem>();
-        var api = Phase2Studio;
+        var api = ChatStudio;
         if (!api.IsStudent || route.Action is not ("coach" or "practice")) return context;
         StudioContextItem? item = null;
         try
@@ -164,14 +164,14 @@ public partial class MainWindow
             if (route.Action == "coach")
             {
                 var archive = await api.StudyArchiveAsync(ct);
-                var summary = Phase2SummarizeProfile(archive?.Profile, route.Prompt);
+                var summary = ChatSummarizeProfile(archive?.Profile, route.Prompt);
                 if (summary.Length > 0)
                     item = new StudioContextItem { Kind = "profile", Label = "学习画像摘要", Excerpt = summary };
             }
             else
             {
                 var memories = await api.MemoriesAsync(ct);
-                item = Phase2MemoryContext(memories?.Entries, route.Prompt);
+                item = ChatMemoryContext(memories?.Entries, route.Prompt);
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
@@ -185,17 +185,17 @@ public partial class MainWindow
         return context;
     }
 
-    private static readonly Regex Phase2ProfileMetaLine = new(
+    private static readonly Regex ChatProfileMetaLine = new(
         @"^(上次更新|更新时间|生成时间|导出时间|数据来源|完整档案|原始档案|证据|依据)\s*[：:]",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
-    private static readonly string[] Phase2ProfileKeywords =
+    private static readonly string[] ChatProfileKeywords =
     [
         "目标", "薄弱", "偏好", "掌握", "错", "计划", "卡", "困难", "注意", "习惯", "基础", "方法", "建议", "需要"
     ];
 
-    // Bounded on-demand summaries identical in scope to StudioWindow: never the full archive.
-    private static string Phase2SummarizeProfile(string? profile, string prompt)
+    // Bounded on-demand summaries identical in scope to the original chat summaries: never the full archive.
+    private static string ChatSummarizeProfile(string? profile, string prompt)
     {
         if (string.IsNullOrWhiteSpace(profile)) return "";
         var candidates = new List<string>();
@@ -208,7 +208,7 @@ public partial class MainWindow
             line = line.TrimStart('#').Trim();
             if (line.StartsWith('>')) line = line.TrimStart('>').Trim();
             if (line.StartsWith("- ")) line = "- " + line[2..].Trim();
-            if (line.Length == 0 || line is "学习者画像" or "学习画像" || Phase2ProfileMetaLine.IsMatch(line)) continue;
+            if (line.Length == 0 || line is "学习者画像" or "学习画像" || ChatProfileMetaLine.IsMatch(line)) continue;
             candidates.Add(line);
         }
         if (candidates.Count == 0) return "";
@@ -231,24 +231,24 @@ public partial class MainWindow
         }
 
         if (rawLength <= 900) return Compose(candidates, 900);
-        var terms = Phase2PromptTerms(prompt);
+        var terms = ChatPromptTerms(prompt);
         var relevant = candidates.Where(line => terms.Any(term => line.Contains(term, StringComparison.OrdinalIgnoreCase)));
-        var key = relevant.Concat(candidates.Where(line => Phase2ProfileKeywords.Any(line.Contains))).Distinct().ToList();
+        var key = relevant.Concat(candidates.Where(line => ChatProfileKeywords.Any(line.Contains))).Distinct().ToList();
         return Compose(key.Count > 0 ? key : candidates, 900);
     }
 
-    private static readonly Regex Phase2AsciiWord = new(@"[A-Za-z][A-Za-z0-9_+#.-]{1,}",
+    private static readonly Regex ChatAsciiWord = new(@"[A-Za-z][A-Za-z0-9_+#.-]{1,}",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
-    private static readonly Regex Phase2CjkRun = new(@"[\u4e00-\u9fff]+",
+    private static readonly Regex ChatCjkRun = new(@"[\u4e00-\u9fff]+",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
-    private static List<string> Phase2PromptTerms(string? prompt)
+    private static List<string> ChatPromptTerms(string? prompt)
     {
         var terms = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var text = prompt ?? "";
-        foreach (Match match in Phase2AsciiWord.Matches(text))
+        foreach (Match match in ChatAsciiWord.Matches(text))
             if (match.Value.Length >= 2) terms.Add(match.Value);
-        foreach (Match match in Phase2CjkRun.Matches(text))
+        foreach (Match match in ChatCjkRun.Matches(text))
         {
             var run = match.Value;
             for (var i = 0; i + 1 < run.Length && terms.Count < 80; i++) terms.Add(run.Substring(i, 2));
@@ -256,11 +256,11 @@ public partial class MainWindow
         return terms.Take(80).ToList();
     }
 
-    private static StudioContextItem? Phase2MemoryContext(IEnumerable<MemoryEntry>? source, string prompt)
+    private static StudioContextItem? ChatMemoryContext(IEnumerable<MemoryEntry>? source, string prompt)
     {
         var entries = (source ?? []).Where(e => e != null && !string.IsNullOrWhiteSpace(e.Content)).ToList();
         if (entries.Count == 0) return null;
-        var terms = Phase2PromptTerms(prompt);
+        var terms = ChatPromptTerms(prompt);
         int Score(MemoryEntry e)
         {
             var score = 0;
@@ -299,45 +299,45 @@ public partial class MainWindow
     }
 
     // The Studio request is always history-free. Only the explicitly selected target turn is sent.
-    private async Task<StudioTurn> Phase2BeginStudioTurnAsync(Phase2TurnRoute route, CancellationToken ct)
+    private async Task<StudioTurn> ChatBeginStudioTurnAsync(ChatTurnRoute route, CancellationToken ct)
     {
-        var link = Phase2LinkFor(route.Entry);
-        Phase2RequireCurrent(route, ct);
+        var link = ChatLinkFor(route.Entry);
+        ChatRequireCurrent(route, ct);
         if (route.TargetId.Length > 0)
         {
-            if (!await Phase2WaitForTargetAsync(route.Target, ct))
+            if (!await ChatWaitForTargetAsync(route.Target, ct))
                 throw new ServiceError("被追问的历史结果尚未成功保存，请稍后重试。");
-            Phase2RequireCurrent(route, ct);
+            ChatRequireCurrent(route, ct);
             if (route.Target != null && !string.IsNullOrWhiteSpace(route.Target.TurnId))
                 route.TargetId = route.Target.TurnId;
         }
-        var context = await Phase2ContextForAsync(route, ct);
-        Phase2RequireCurrent(route, ct);
+        var context = await ChatContextForAsync(route, ct);
+        ChatRequireCurrent(route, ct);
         if (link.Deleted) throw new OperationCanceledException(ct);
         var sessionId = !string.IsNullOrWhiteSpace(link.SessionId) ? link.SessionId : route.SessionId;
         if (string.IsNullOrWhiteSpace(sessionId))
         {
-            var created = await Phase2Studio.CreateSessionAsync(null, null, null, null, ct);
+            var created = await ChatStudio.CreateSessionAsync(null, null, null, null, ct);
             if (created?.Session is not { } session || string.IsNullOrWhiteSpace(session.Id))
                 throw new ServiceError("服务端未返回有效会话，请稍后重试。");
-            Phase2RequireCurrent(route, ct);
+            ChatRequireCurrent(route, ct);
             if (link.Deleted) throw new OperationCanceledException(ct);
             sessionId = session.Id;
             link.SessionId = sessionId;
             link.StudioBacked = true;
             route.SessionId = sessionId;
-            FinalApplySessionSummary(route.Entry, session);
+            TaskSidebarApplySessionSummary(route.Entry, session);
         }
-        var env = await Phase2Studio.BeginTurnAsync(sessionId, route.Action, route.Prompt,
+        var env = await ChatStudio.BeginTurnAsync(sessionId, route.Action, route.Prompt,
             route.Quote.Length > 0 ? route.Quote : null,
             context.Count > 0 ? context : null, followUp: route.TargetId.Length > 0,
             targetTurnId: route.TargetId.Length > 0 ? route.TargetId : null,
             attachmentIds: route.AttachmentIds.Length > 0 ? route.AttachmentIds : null, ct: ct);
         if (env?.Turn is not { } turn || string.IsNullOrWhiteSpace(turn.Id))
             throw new ServiceError("服务端未返回有效轮次，请稍后重试。");
-        Phase2RequireCurrent(route, ct);
+        ChatRequireCurrent(route, ct);
         if (link.Deleted) throw new OperationCanceledException(ct);
-        FinalApplySessionSummary(route.Entry, env?.Session);
+        TaskSidebarApplySessionSummary(route.Entry, env?.Session);
         var boundSession = string.IsNullOrWhiteSpace(turn.SessionId) ? sessionId : turn.SessionId;
         link.SessionId = boundSession;
         route.SessionId = boundSession;
@@ -347,40 +347,40 @@ public partial class MainWindow
         return turn;
     }
 
-    private async Task<JobInfo> Phase2SubmitStudioJobAsync(Phase2TurnRoute route, StudioTurn turn, CancellationToken ct)
+    private async Task<JobInfo> ChatSubmitStudioJobAsync(ChatTurnRoute route, StudioTurn turn, CancellationToken ct)
     {
-        Phase2RequireCurrent(route, ct);
-        var job = await Phase2Studio.SubmitStudioJobAsync(turn, route.Model, route.Effort,
+        ChatRequireCurrent(route, ct);
+        var job = await ChatStudio.SubmitStudioJobAsync(turn, route.Model, route.Effort,
             route.AttachmentIds.Length > 0 ? route.AttachmentIds : null, ct);
         if (job == null || string.IsNullOrWhiteSpace(job.Id))
             throw new ServiceError("服务端未返回有效任务，请稍后重试。");
-        Phase2RequireCurrent(route, ct);
+        ChatRequireCurrent(route, ct);
         return job;
     }
 
-    private async Task<JobInfo> Phase2PollStudioJobAsync(Phase2TurnRoute route, string jobId, CancellationToken ct)
+    private async Task<JobInfo> ChatPollStudioJobAsync(ChatTurnRoute route, string jobId, CancellationToken ct)
     {
-        var job = await Phase2Studio.PollJobAsync(jobId, ct);
-        Phase2RequireCurrent(route, ct);
+        var job = await ChatStudio.PollJobAsync(jobId, ct);
+        ChatRequireCurrent(route, ct);
         return job;
     }
 
-    private async Task<JobInfo> Phase2CancelJobAsync(Entry entry, string jobId, CancellationToken ct)
+    private async Task<JobInfo> ChatCancelJobAsync(Entry entry, string jobId, CancellationToken ct)
     {
-        var route = Phase2ActiveRoute(entry);
+        var route = ChatActiveRoute(entry);
         if (route is not { UsesStudioJob: true }) return await service.Cancel(jobId, ct);
-        var result = await Phase2Studio.CancelJobAsync(jobId, ct);
+        var result = await ChatStudio.CancelJobAsync(jobId, ct);
         if (result.State is "completed" or "cancelled" or "failed" or "skipped")
-            result = await Phase2ReconcileStudioTerminalAsync(route, result, ct);
+            result = await ChatReconcileStudioTerminalAsync(route, result, ct);
         return result;
     }
 
     // Never overwrite a turn that already reached a server terminal state. On local failures the
     // caller explicitly marks a pending turn failed/cancelled once; successful jobs are reconciled
-    // from the saved Studio turn before the unified timeline is finalized.
-    private async Task<JobInfo> Phase2ReconcileStudioTerminalAsync(Phase2TurnRoute route, JobInfo job, CancellationToken ct)
+            // from the saved Studio turn before the unified timeline is finalized.
+    private async Task<JobInfo> ChatReconcileStudioTerminalAsync(ChatTurnRoute route, JobInfo job, CancellationToken ct)
     {
-        if (!Phase2JobTerminal(job.State)) return job;
+        if (!ChatJobTerminal(job.State)) return job;
         route.Finalized = true;
         if (job.State == "completed")
         {
@@ -389,17 +389,17 @@ public partial class MainWindow
             StudioSessionSummary? refreshedSession = null;
             try
             {
-                var env = await Phase2Studio.GetTurnAsync(route.PendingTurnId, ct);
-                Phase2RequireCurrent(route, ct);
+                var env = await ChatStudio.GetTurnAsync(route.PendingTurnId, ct);
+                ChatRequireCurrent(route, ct);
                 saved = env?.Turn;
                 refreshedSession = env?.Session;
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
             catch (ServiceError) { }
             catch (Exception) { }
-            if (refreshedSession != null && AccountCurrent && route.Epoch == phase2HistoryEpoch &&
+            if (refreshedSession != null && AccountCurrent && route.Epoch == chatHistoryEpoch &&
                 route.Entry.Owner == activeAccount && !route.Entry.Dropped)
-                FinalApplySessionSummary(route.Entry, refreshedSession);
+                TaskSidebarApplySessionSummary(route.Entry, refreshedSession);
             if (saved != null)
             {
                 if (saved.State == "completed" && saved.AssistantMessage is { } stored &&
@@ -425,40 +425,40 @@ public partial class MainWindow
         return job;
     }
 
-    private async Task Phase2AbortStudioTurnAsync(Phase2TurnRoute? route, string state, string error)
+    private async Task ChatAbortStudioTurnAsync(ChatTurnRoute? route, string state, string error)
     {
         if (route is not { UsesStudioJob: true, Finalized: false } || string.IsNullOrWhiteSpace(route.PendingTurnId)) return;
-        if (!AccountCurrent || route.Epoch != phase2HistoryEpoch || route.Entry.Owner != activeAccount) return;
+        if (!AccountCurrent || route.Epoch != chatHistoryEpoch || route.Entry.Owner != activeAccount) return;
         route.Finalized = true;
         try
         {
-            await Phase2Studio.FailTurnAsync(route.PendingTurnId,
+            await ChatStudio.FailTurnAsync(route.PendingTurnId,
                 string.IsNullOrWhiteSpace(error) ? "生成失败，请稍后重试。" : error,
                 state == "cancelled" ? "cancelled" : "failed", CancellationToken.None);
         }
         catch (Exception) { }
     }
 
-    private void ResetPhase2HistoryView()
+    private void ResetChatHistoryView()
     {
-        phase2HistoryEpoch++;
-        phase2HistoryLoadVersion++;
-        FinalResetSidebar();
+        chatHistoryEpoch++;
+        chatHistoryLoadVersion++;
+        TaskSidebarReset();
         foreach (var entry in entries) entry.Dropped = true;
         entries.Clear();
         History.SelectedItem = null;
-        phase2HistoryLoadedKey = null;
-        phase2HistoryLoading = false;
+        chatHistoryLoadedKey = null;
+        chatHistoryLoading = false;
     }
 
-    private static Mode Phase2ModeFor(string? action, string owner)
+    private static Mode ChatModeFor(string? action, string owner)
     {
         var known = Options.FirstOrDefault(m => m.ActionCode(owner) == action || m.Code == action);
         if (known != null) return known;
         return owner == "student" ? Options.First(m => m.Code == "coach") : Options.First(m => m.Code == "tutor");
     }
 
-    private static string Phase2SavedActionLabel(string? action, string owner, string? serverLabel = null)
+    private static string ChatSavedActionLabel(string? action, string owner, string? serverLabel = null)
     {
         action = action?.Trim();
         serverLabel = serverLabel?.Trim();
@@ -469,44 +469,44 @@ public partial class MainWindow
         return !string.IsNullOrWhiteSpace(serverLabel) ? serverLabel! : action ?? "";
     }
 
-    private static string Phase2SavedTime(string? iso)
+    private static string ChatSavedTime(string? iso)
     {
         if (string.IsNullOrWhiteSpace(iso)) return "";
         return DateTimeOffset.TryParse(iso, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var when)
             ? when.ToLocalTime().ToString("HH:mm") : "";
     }
 
-    private static string Phase2SavedSize(long size) => size < 1024 ? $"{size} B"
+    private static string ChatSavedSize(long size) => size < 1024 ? $"{size} B"
         : size < 1024 * 1024 ? $"{size / 1024.0:0.#} KB" : $"{size / (1024.0 * 1024.0):0.##} MB";
 
-    private static string Phase2SavedAttachments(List<StudioAttachmentRef>? attachments)
+    private static string ChatSavedAttachments(List<StudioAttachmentRef>? attachments)
     {
         if (attachments is not { Count: > 0 }) return "";
         return string.Join("，", attachments.Where(a => a != null).Select(a =>
-            $"{a.Name}（{StudioAttachmentInfo.KindLabel(a.Kind)} · {Phase2SavedSize(a.Size)}）"));
+            $"{a.Name}（{StudioAttachmentInfo.KindLabel(a.Kind)} · {ChatSavedSize(a.Size)}）"));
     }
 
     // History is read from Studio's existing paginated endpoints, never from local user data.
     // All existing items are detached first so an in-flight poll can never mutate a reloaded Entry.
-    private async Task Phase2EnsureHistoryLoadedAsync()
+    private async Task ChatEnsureHistoryLoadedAsync()
     {
         if (!AccountCurrent || activeAccount is not ("student" or "teacher") || service.Offline) return;
         var key = activeAccount;
-        if (phase2HistoryLoadedKey == key || phase2HistoryLoading) return;
-        phase2HistoryLoading = true;
-        var epoch = phase2HistoryEpoch;
-        var version = ++phase2HistoryLoadVersion;
+        if (chatHistoryLoadedKey == key || chatHistoryLoading) return;
+        chatHistoryLoading = true;
+        var epoch = chatHistoryEpoch;
+        var version = ++chatHistoryLoadVersion;
         var ct = lifetime.Token;
-        finalPendingSessions.Clear();
-        finalPendingOwner = "";
-        FinalUpdateLoadMoreUi();
+        taskSidebarPendingSessions.Clear();
+        taskSidebarPendingOwner = "";
+        TaskSidebarUpdateLoadMoreUi();
         try
         {
             var sessions = new List<StudioSessionSummary>();
-            for (var page = 1; page <= Phase2MaxPages; page++)
+            for (var page = 1; page <= ChatMaxPages; page++)
             {
-                var result = await Phase2Studio.ListSessionsAsync(page, 50, null, ct);
-                if (epoch != phase2HistoryEpoch || !AccountCurrent || key != activeAccount) return;
+                var result = await ChatStudio.ListSessionsAsync(page, 50, null, ct);
+                if (epoch != chatHistoryEpoch || !AccountCurrent || key != activeAccount) return;
                 if (result?.Items is not { Count: > 0 }) break;
                 foreach (var session in result.Items)
                     if (session != null && session.TurnCount > 0 && !string.IsNullOrWhiteSpace(session.Id) &&
@@ -521,7 +521,7 @@ public partial class MainWindow
             foreach (var summary in ordered)
             {
                 ct.ThrowIfCancellationRequested();
-                if (epoch != phase2HistoryEpoch || !AccountCurrent || key != activeAccount) return;
+                if (epoch != chatHistoryEpoch || !AccountCurrent || key != activeAccount) return;
                 if (!seenSessions.Add(summary.Id) || string.IsNullOrWhiteSpace(summary.Id)) continue;
                 if (hydrated >= MaxEntries)
                 {
@@ -529,16 +529,16 @@ public partial class MainWindow
                     continue;
                 }
                 var alreadyBound = entries.Any(e => e.Owner == key && !e.Dropped &&
-                    phase2EntryLinks.TryGetValue(e, out var existing) &&
+                    chatEntryLinks.TryGetValue(e, out var existing) &&
                     existing.SessionId.Length > 0 && existing.SessionId == summary.Id);
                 if (alreadyBound) continue;
 
                 var allTurns = new List<StudioTurn>();
                 var ids = new HashSet<string>(StringComparer.Ordinal);
-                for (var page = 1; page <= Phase2MaxPages; page++)
+                for (var page = 1; page <= ChatMaxPages; page++)
                 {
-                    var result = await Phase2Studio.GetTurnsAsync(summary.Id, page, 50, ct);
-                    if (epoch != phase2HistoryEpoch || !AccountCurrent || key != activeAccount) return;
+                    var result = await ChatStudio.GetTurnsAsync(summary.Id, page, 50, ct);
+                    if (epoch != chatHistoryEpoch || !AccountCurrent || key != activeAccount) return;
                     if (result?.Items is not { Count: > 0 }) break;
                     foreach (var turn in result.Items)
                         if (turn != null && !string.IsNullOrWhiteSpace(turn.Id) && ids.Add(turn.Id)) allTurns.Add(turn);
@@ -546,18 +546,18 @@ public partial class MainWindow
                 }
                 if (allTurns.Count == 0) continue;
                 allTurns = allTurns.OrderBy(t => t.Ordinal).ThenBy(t => t.CreatedAt, StringComparer.Ordinal).ToList();
-                var entry = Phase2HydrateEntry(summary, allTurns, key);
+                var entry = ChatHydrateEntry(summary, allTurns, key);
                 if (entry == null) continue;
                 entries.Add(entry);
                 hydrated++;
             }
-            if (epoch != phase2HistoryEpoch || !AccountCurrent || key != activeAccount) return;
-            phase2HistoryLoadedKey = key;
-            finalPendingSessions.Clear();
-            finalPendingSessions.AddRange(remaining);
-            finalPendingOwner = key;
-            FinalPopulateFilters();
-            FinalUpdateLoadMoreUi();
+            if (epoch != chatHistoryEpoch || !AccountCurrent || key != activeAccount) return;
+            chatHistoryLoadedKey = key;
+            taskSidebarPendingSessions.Clear();
+            taskSidebarPendingSessions.AddRange(remaining);
+            taskSidebarPendingOwner = key;
+            TaskSidebarPopulateFilters();
+            TaskSidebarUpdateLoadMoreUi();
             Render();
             if (History.SelectedItem == null && entries.Count > 0) History.SelectedIndex = 0;
         }
@@ -566,30 +566,30 @@ public partial class MainWindow
         catch (Exception) { }
         finally
         {
-            if (version == phase2HistoryLoadVersion) phase2HistoryLoading = false;
+            if (version == chatHistoryLoadVersion) chatHistoryLoading = false;
         }
     }
 
-    private Entry? Phase2HydrateEntry(StudioSessionSummary summary, List<StudioTurn> turns, string owner)
+    private Entry? ChatHydrateEntry(StudioSessionSummary summary, List<StudioTurn> turns, string owner)
     {
         var modelTurns = turns.Where(t => t.UserMessage != null && !string.IsNullOrWhiteSpace(t.UserMessage.Content))
             .ToList();
         if (modelTurns.Count == 0) return null;
         var first = modelTurns[0];
         var prompt = first.UserMessage!.Content;
-        var anchor = Phase2ModeFor(first.Action?.Trim(), owner);
+        var anchor = ChatModeFor(first.Action?.Trim(), owner);
         var labels = turns.Where(t => !string.IsNullOrWhiteSpace(t.Id)).GroupBy(t => t.Id)
-            .ToDictionary(g => g.Key, g => Phase2SavedActionLabel(g.First().Action?.Trim(), owner,
+            .ToDictionary(g => g.Key, g => ChatSavedActionLabel(g.First().Action?.Trim(), owner,
                 g.First().ActionLabel), StringComparer.Ordinal);
-        var epoch = phase2HistoryEpoch;
-        var entry = new Entry(anchor, prompt, owner, first.Action?.Trim(), Phase2SavedActionLabel(first.Action?.Trim(), owner,
+        var epoch = chatHistoryEpoch;
+        var entry = new Entry(anchor, prompt, owner, first.Action?.Trim(), ChatSavedActionLabel(first.Action?.Trim(), owner,
             first.ActionLabel)) { Local = false, AutoDelegate = false };
         entry.SetSidebarMeta(summary.Subject, summary.Stage, summary.Topic);
         if (!string.IsNullOrWhiteSpace(summary.Title)) entry.Rename(summary.Title);
-        var captionTime = Phase2SavedTime(summary.UpdatedAt);
-        if (captionTime.Length == 0) captionTime = Phase2SavedTime(first.CreatedAt);
-        if (captionTime.Length > 0) entry.Caption = $"{Phase2SavedActionLabel(first.Action?.Trim(), owner, first.ActionLabel)} · {captionTime}";
-        var link = Phase2LinkFor(entry);
+        var captionTime = ChatSavedTime(summary.UpdatedAt);
+        if (captionTime.Length == 0) captionTime = ChatSavedTime(first.CreatedAt);
+        if (captionTime.Length > 0) entry.Caption = $"{ChatSavedActionLabel(first.Action?.Trim(), owner, first.ActionLabel)} · {captionTime}";
+        var link = ChatLinkFor(entry);
         link.SessionId = summary.Id;
         link.StudioBacked = true;
         link.Epoch = epoch;
@@ -601,20 +601,20 @@ public partial class MainWindow
         {
             var userText = turn.UserMessage?.Content ?? "";
             var action = turn.Action?.Trim() ?? "";
-            var actionLabel = Phase2SavedActionLabel(action, owner, turn.ActionLabel);
+            var actionLabel = ChatSavedActionLabel(action, owner, turn.ActionLabel);
             var follow = turn.IsFollowUp || !string.IsNullOrWhiteSpace(turn.TargetTurnId);
             var targetId = turn.TargetTurnId?.Trim() ?? "";
             var targetLabel = targetId.Length > 0 && labels.TryGetValue(targetId, out var found) ? found : "历史结果";
             var user = new ChatMessage("user", userText, "normal",
-                Phase2SavedAttachments(turn.UserMessage?.Attachments))
+                ChatSavedAttachments(turn.UserMessage?.Attachments))
             {
                 TurnId = turn.Id, ActionCode = action, ActionLabel = actionLabel,
                 FollowMark = follow ? "定向追问" : "", ReplyToTurnId = targetId,
                 ReplyToActionLabel = follow ? targetLabel : "", SourcePrompt = userText,
                 Quote = turn.UserMessage?.Quote ?? turn.Quote ?? ""
             };
-            var createdTime = Phase2SavedTime(turn.UserMessage?.CreatedAt);
-            if (createdTime.Length == 0) createdTime = Phase2SavedTime(turn.CreatedAt);
+            var createdTime = ChatSavedTime(turn.UserMessage?.CreatedAt);
+            if (createdTime.Length == 0) createdTime = ChatSavedTime(turn.CreatedAt);
             user.MarkSaved(createdTime);
             entry.Messages.Add(user);
 
@@ -639,8 +639,8 @@ public partial class MainWindow
                     _ => "此回复在重新打开时仍未完成；可待原任务结束后重新打开查看。"
                 };
             }
-            var answeredTime = Phase2SavedTime(turn.CompletedAt);
-            if (answeredTime.Length == 0) answeredTime = Phase2SavedTime(turn.AssistantMessage?.CreatedAt);
+            var answeredTime = ChatSavedTime(turn.CompletedAt);
+            if (answeredTime.Length == 0) answeredTime = ChatSavedTime(turn.AssistantMessage?.CreatedAt);
             if (answeredTime.Length == 0) answeredTime = createdTime;
             answer.MarkSaved(answeredTime);
             entry.Messages.Add(answer);
@@ -658,23 +658,23 @@ public partial class MainWindow
         if (suggestion.Length > 0) entry.SetSuggestion(suggestion, lastServerTurn.Id);
         // Every restored practice/exercise result keeps its own local delivery; a later
         // discussion turn must not hide the document panel of an earlier quiz answer.
-        foreach (var quizAnswer in quizAnswers) EnsurePhase2Delivery(entry, quizAnswer);
+        foreach (var quizAnswer in quizAnswers) EnsureChatDelivery(entry, quizAnswer);
         entry.RefreshSidebarActions();
         return entry;
     }
 
-    private async Task<bool> Phase2DeleteRemoteAsync(Entry entry)
+    private async Task<bool> ChatDeleteRemoteAsync(Entry entry)
     {
         if (!AccountCurrent || entry.Owner != activeAccount) return false;
         var ct = lifetime.Token;
-        if (entry.Active && !string.IsNullOrWhiteSpace(entry.Info.Id) && Phase2ActiveRoute(entry) is { UsesStudioJob: true })
+        if (entry.Active && !string.IsNullOrWhiteSpace(entry.Info.Id) && ChatActiveRoute(entry) is { UsesStudioJob: true })
         {
-            try { await Phase2CancelJobAsync(entry, entry.Info.Id, ct); }
+            try { await ChatCancelJobAsync(entry, entry.Info.Id, ct); }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { return false; }
             catch (Exception) { }
         }
         if (!AccountCurrent || entry.Owner != activeAccount) return false;
-        if (!phase2EntryLinks.TryGetValue(entry, out var link)) return true;
+        if (!chatEntryLinks.TryGetValue(entry, out var link)) return true;
         if (string.IsNullOrWhiteSpace(link.SessionId))
         {
             // A deleted entry may still have an import/create in flight. Never let that response
@@ -685,7 +685,7 @@ public partial class MainWindow
         var id = link.SessionId;
         try
         {
-            await Phase2Studio.DeleteSessionAsync(id, ct);
+            await ChatStudio.DeleteSessionAsync(id, ct);
             link.SessionId = "";
             link.Deleted = true;
             return true;
@@ -699,16 +699,16 @@ public partial class MainWindow
         }
     }
 
-    private bool Phase2DeleteAlreadyCancelledStudio(Entry entry) =>
-        Phase2ActiveRoute(entry) is { UsesStudioJob: true } &&
-        phase2EntryLinks.TryGetValue(entry, out var link) && link.Deleted;
+    private bool ChatDeleteAlreadyCancelledStudio(Entry entry) =>
+        ChatActiveRoute(entry) is { UsesStudioJob: true } &&
+        chatEntryLinks.TryGetValue(entry, out var link) && link.Deleted;
 
-    private async Task<bool> Phase2RenameRemoteAsync(Entry entry, string title)
+    private async Task<bool> ChatRenameRemoteAsync(Entry entry, string title)
     {
-        if (!phase2EntryLinks.TryGetValue(entry, out var link) || string.IsNullOrWhiteSpace(link.SessionId)) return true;
+        if (!chatEntryLinks.TryGetValue(entry, out var link) || string.IsNullOrWhiteSpace(link.SessionId)) return true;
         try
         {
-            await Phase2Studio.PatchSessionAsync(link.SessionId,
+            await ChatStudio.PatchSessionAsync(link.SessionId,
                 new Dictionary<string, object?> { ["title"] = title.Trim() }, lifetime.Token);
             return true;
         }

@@ -87,10 +87,17 @@ Body：`{action, prompt, answer, suggestion?, attachments?: [{name, kind?, size?
 - 完成后服务器自动保存助手消息、可见建议与识别字段；`Job.view()` 对 studio 任务增加 `meta`、`studio:{sessionId,turnId,saved:boolean}`，保存失败给 `studioError`（不改写可见回答）。失败/取消由调度器回调落库为 failed/cancelled，错误信息安全且长度有限。重启后遗留 queued/running 轮次在下次打开时标记为 failed（`上次生成已中断，请重新发送。`），不会卡在生成中。
 - 旧 `/jobs` 行为与响应完全兼容；无 `studio` 字段走原逻辑。
 
+### 实际用量与上下文窗口
+`POST /jobs`、`GET /jobs/{job_id}` 及取消/确认草稿的响应都带 `usage`；它来自供应商响应中的实际计量，不是按字数估算，也不会为显示用量额外请求模型。字段为：
+`{steps, promptTokens, completionTokens, totalTokens, cacheHitTokens, cacheMissTokens, cacheReported, reasoningTokens, lastPromptTokens, contextWindow}`。
+- `steps` 是服务端为一个任务启动的模型调用步数（`Usage.begin`），`promptTokens/completionTokens/totalTokens` 是所有已回报调用的累计值；`totalTokens` 优先用供应商的 `total_tokens`，缺失时用输入加输出。`reasoningTokens` 若存在是输出用量的明细，不重复加到总 token。
+- `cacheHitTokens/cacheMissTokens` 只在供应商标明缓存计量时累加；`cacheReported=false` 时不能把零当成真实缓存命中率。`lastPromptTokens` 是最近一次回报的输入 token，`contextWindow` 优先取本任务所用模型配置的正整数上下文窗口，未知为 `null`；两者只用于估算最近一次上下文占比。
+- `studio` 任务同样返回这些字段；服务端会按实际模型调用聚合，不因带 `meta`/建议/流式输出而重复调用或重复计量。当前加密的 Studio 会话/轮次视图与导出不持久化、不返回 `usage`；任务记录过期或应用重启后不显示旧任务数量，不能将内存统计当作历史账单。
+
 ### 导出数据
 `GET /studio/sessions/{sid}/export?includeResults=false`：
 `{title, role, exportedAt, includeResults, dialogue:[ExportTurn], results:[ExportTurn]}`。`ExportTurn`：`{turnId, action, actionLabel, isFollowUp, targetTurnId, at, messages:[{role, roleLabel, content, at, quote?, attachments?: [{name,kind,size}]}]}`；用户消息有附件时带 `attachments` 名称列表（不含原图/base64）。
-- 学生只导出 `coach` 对话；教师只导出 `discussion` 对话；`dialogue` 始终是这些动作的所有轮次（含追问）。`results` 仅在 `includeResults=true` 时包含 practice/review（学生）或 design/exercise/feedback 及针对它们的追问；不混入 dialogue。内容只来自已存储可见正文与引用文本；不含建议、隐藏标记、思考过程、内部 ID（`turnId` 仅用于结构/可选附注，不写入正文）。标题/默认文件名不含用户名/学生姓名。
+- 学生只导出 `coach` 对话；教师只导出 `discussion` 对话；`dialogue` 始终是这些动作的所有轮次（含追问）。`results` 仅在 `includeResults=true` 时包含 practice/review（学生）或 design/exercise/feedback 及针对它们的追问；不混入 dialogue。`exportedAt` 是服务端 UTC 时间戳；导出视图没有 `usage`、`meta`、`suggestion` 或内部加密原文字段。内容只来自已存储可见正文与引用文本；不含建议、隐藏标记、思考过程、内部 ID（`turnId` 仅用于结构/可选附注，不写入正文）。标题/默认文件名不含用户名/学生姓名。桌面端拿到该 JSON 后在本地生成 `.docx` / `.md`，保存为明文文件不再受本地加密保护。
 
 ## 3. 学生整理本（教师所有 `/studio/notebook*` → 403）
 

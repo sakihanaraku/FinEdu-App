@@ -280,7 +280,7 @@ internal static class MarkdownSelectionCapture
         }
         catch { return inexact; }
 
-        // Paragraph fragments retain the old rendered-plain mapping for Phase3A callers.
+        // Paragraph fragments retain the rendered-plain mapping for existing quote callers.
         var plainParts = parts.Where(p => p.PlainRaw.Length > 0).ToList();
         var plainJoined = string.Join("\n", plainParts.Select(p => p.PlainRaw));
         var plainTrimmed = plainJoined.Trim();

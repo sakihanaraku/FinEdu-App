@@ -15,10 +15,10 @@ using System.Windows.Threading;
 using FinEduApp;
 using static System.Reflection.BindingFlags;
 
-namespace Phase3Checks;
+namespace QuoteChecks;
 
 /// <summary>
-/// Offline Phase 3A checks: exact quote selections, transient toolbar, single quote card and the
+/// Offline quote checks: exact selections, transient toolbar, single quote card and the
 /// existing Studio quote wire fields. No backend process, login, real account files or user data.
 /// </summary>
 internal static class Program
@@ -86,7 +86,7 @@ internal static class Program
         }
 
         Console.WriteLine();
-        Console.WriteLine($"Phase3Checks: {passed} passed, {failed.Count} failed");
+        Console.WriteLine($"QuoteChecks: {passed} passed, {failed.Count} failed");
         if (failed.Count > 0)
         {
             Console.WriteLine("Failed: " + string.Join(", ", failed));
@@ -607,12 +607,12 @@ internal static class Program
     private static void NoSecondUi()
     {
         var desktop = Path.Combine(RepoRoot(), "desktop");
-        var source = File.ReadAllText(Path.Combine(desktop, "MainWindow.Phase3Quote.cs"));
-        Assert(!source.Contains("StudioWindow", StringComparison.Ordinal), "Phase 3A main-window quote must not introduce StudioWindow");
-        Assert(!source.Contains("new Window", StringComparison.Ordinal), "Phase 3A quote UI must stay inside the original MainWindow");
-        Assert(!source.Contains("加入整理本", StringComparison.Ordinal), "Phase 3A must leave 加入整理本 to Phase B");
+        var source = File.ReadAllText(Path.Combine(desktop, "MainWindow.SelectionQuote.cs"));
+        Assert(!source.Contains("StudioWindow", StringComparison.Ordinal), "quote selection must not introduce StudioWindow");
+        Assert(!source.Contains("new Window", StringComparison.Ordinal), "quote UI must stay inside the original MainWindow");
+        Assert(!source.Contains("加入整理本", StringComparison.Ordinal), "the quote-selection partial must not add the notebook action");
         Assert(source.Contains("SelectionSnapshotChanged", StringComparison.Ordinal) &&
-               source.Contains("CurrentSelectionFragments", StringComparison.Ordinal), "Phase 3A must expose reusable selection snapshots for Phase B");
+               source.Contains("CurrentSelectionFragments", StringComparison.Ordinal), "quote selection must expose snapshots for the excerpt action");
     }
 
     // ------------------------------------------------------------------ Studio quote wire test

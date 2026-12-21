@@ -506,22 +506,22 @@
                     <TextBlock Text="会话记录" Foreground="#BCD1D2" FontSize="13" ToolTip="右键会话可重命名、复制或删除"/>
                     <TextBlock x:Name="Counter" Foreground="#96E6CC" HorizontalAlignment="Right" FontSize="12"/>
                 </DockPanel>
-                <Grid x:Name="FinalSidebarTools" Margin="3,0,3,12">
+                <Grid x:Name="TaskSidebarTools" Margin="3,0,3,12">
                     <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
-                    <Button x:Name="FinalFilterToggle" Grid.Column="0" Click="FinalFilterToggleClick" Style="{StaticResource SidebarToolButton}"
+                    <Button x:Name="TaskSidebarFilterToggle" Grid.Column="0" Click="TaskSidebarFilterToggleClick" Style="{StaticResource SidebarToolButton}"
                             Content="筛选" Margin="0,0,3,0" ToolTip="按主学科、年级、课题/知识点筛选会话" AutomationProperties.Name="筛选会话"/>
-                    <Button x:Name="FinalEditMetaButton" Grid.Column="1" Click="FinalEditMetaClick" Style="{StaticResource SidebarToolButton}"
+                    <Button x:Name="TaskSidebarEditMetaButton" Grid.Column="1" Click="TaskSidebarEditMetaClick" Style="{StaticResource SidebarToolButton}"
                             Content="编辑分类" Margin="3,0,0,0" ToolTip="修改当前会话的学科、年级和课题/知识点" AutomationProperties.Name="编辑当前会话分类"/>
                 </Grid>
             </StackPanel>
             <Grid x:Name="HistoryArea" Grid.Row="1" Margin="12,0">
                 <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-                <StackPanel x:Name="FinalFilterPanel" Grid.Row="0" Margin="3,0,3,8" Visibility="Collapsed">
-                    <ComboBox x:Name="FinalSubjectFilter" Style="{StaticResource FieldComboBox}" SelectionChanged="FinalFilterChanged"
+                <StackPanel x:Name="TaskSidebarFilterPanel" Grid.Row="0" Margin="3,0,3,8" Visibility="Collapsed">
+                    <ComboBox x:Name="TaskSidebarSubjectFilter" Style="{StaticResource FieldComboBox}" SelectionChanged="TaskSidebarFilterChanged"
                               Height="32" FontSize="12" Foreground="#173A36" Background="#EAF4F1" BorderBrush="#7EBDB2" ToolTip="按主学科筛选"/>
-                    <ComboBox x:Name="FinalStageFilter" Style="{StaticResource FieldComboBox}" SelectionChanged="FinalFilterChanged"
+                    <ComboBox x:Name="TaskSidebarStageFilter" Style="{StaticResource FieldComboBox}" SelectionChanged="TaskSidebarFilterChanged"
                               Height="32" FontSize="12" Margin="0,6,0,0" Foreground="#173A36" Background="#EAF4F1" BorderBrush="#7EBDB2" ToolTip="按学段/年级筛选"/>
-                    <ComboBox x:Name="FinalTopicFilter" Style="{StaticResource FieldComboBox}" SelectionChanged="FinalFilterChanged"
+                    <ComboBox x:Name="TaskSidebarTopicFilter" Style="{StaticResource FieldComboBox}" SelectionChanged="TaskSidebarFilterChanged"
                               Height="32" FontSize="12" Margin="0,6,0,0" Foreground="#173A36" Background="#EAF4F1" BorderBrush="#7EBDB2" ToolTip="按课题/知识点筛选"/>
                 </StackPanel>
                 <TextBlock x:Name="NoHistory" Grid.Row="1" Text="还没有会话" Margin="12,9" Foreground="#9EB8BB" FontSize="13"/>
@@ -581,7 +581,7 @@
                                         ToolTip="{Binding SidebarSubjectHint}">
                                     <TextBlock Text="{Binding SubjectTag}" Foreground="#112F35" FontSize="11" FontWeight="SemiBold"/>
                                 </Border>
-                                <Button DockPanel.Dock="Right" Click="FinalExpandClick" Tag="{Binding}" Style="{StaticResource SidebarLink}"
+                                <Button DockPanel.Dock="Right" Click="TaskSidebarExpandClick" Tag="{Binding}" Style="{StaticResource SidebarLink}"
                                         Padding="6,1" FontSize="10" Margin="4,0,0,0" Content="{Binding ExpandLabel}"
                                         ToolTip="{Binding ExpandHint}" AutomationProperties.Name="{Binding ExpandHint}"/>
                                 <TextBlock Text="{Binding SidebarTitle}" Foreground="White" TextTrimming="CharacterEllipsis"
@@ -595,7 +595,7 @@
                             <StackPanel Visibility="{Binding SidebarDetailsVisibility}" Margin="0,4,0,0">
                                 <ItemsControl ItemsSource="{Binding ActionRows}" Focusable="False">
                                     <ItemsControl.ItemTemplate><DataTemplate>
-                                        <Button Click="FinalActionClick" Tag="{Binding}" Style="{StaticResource SidebarLink}"
+                                        <Button Click="TaskSidebarActionClick" Tag="{Binding}" Style="{StaticResource SidebarLink}"
                                                 Background="Transparent" Padding="3,4" HorizontalAlignment="Stretch"
                                                 ToolTip="回到同一会话并滚动高亮这条回答" AutomationProperties.Name="定位并高亮此动作回答">
                                             <StackPanel Orientation="Horizontal">
@@ -612,7 +612,7 @@
                         </StackPanel>
                     </DataTemplate></ListBox.ItemTemplate>
                 </ListBox>
-                <Button x:Name="FinalLoadMoreButton" Grid.Row="2" Visibility="Collapsed" Click="FinalLoadMoreClick"
+                <Button x:Name="TaskSidebarLoadMoreButton" Grid.Row="2" Visibility="Collapsed" Click="TaskSidebarLoadMoreClick"
                         Style="{StaticResource SidebarToolButton}" Margin="3,7,3,2" Content="加载更早会话"
                         ToolTip="继续加载更早的本地加密会话" AutomationProperties.Name="加载更早会话"/>
             </Grid>
@@ -649,31 +649,31 @@
                 <!-- Settings and sign-out live in the account button's popup menu. -->
                 <local:AccountMenu x:Name="AccountMenu"/>
             </StackPanel>
-            <Border x:Name="FinalMetaPanel" Grid.RowSpan="3" Panel.ZIndex="50" Visibility="Collapsed"
+            <Border x:Name="TaskSidebarMetaPanel" Grid.RowSpan="3" Panel.ZIndex="50" Visibility="Collapsed"
                     Background="#173F47" BorderBrush="#4B7C80" BorderThickness="1" CornerRadius="12" Padding="14"
                     Margin="14,130,14,46" VerticalAlignment="Top" ToolTip="会话分类只保存到当前本地加密会话，不发送给模型">
                 <StackPanel>
                     <DockPanel Margin="0,0,0,8">
                         <TextBlock Text="编辑当前会话分类" Foreground="White" FontWeight="SemiBold" FontSize="13"/>
-                        <Button DockPanel.Dock="Right" Content="×" Click="FinalMetaCancelClick" Style="{StaticResource SidebarToolButton}"
+                        <Button DockPanel.Dock="Right" Content="×" Click="TaskSidebarMetaCancelClick" Style="{StaticResource SidebarToolButton}"
                                 Padding="6,1" ToolTip="取消编辑" AutomationProperties.Name="取消编辑分类"/>
                     </DockPanel>
-                    <TextBlock x:Name="FinalMetaSubjectLabel" Text="主学科" Foreground="#BCD1D2" FontSize="11"/>
-                    <TextBox x:Name="FinalMetaSubjectBox" Style="{StaticResource FieldTextBox}" MaxLength="40" Margin="0,3,0,7" Padding="7,5" FontSize="12"
+                    <TextBlock x:Name="TaskSidebarMetaSubjectLabel" Text="主学科" Foreground="#BCD1D2" FontSize="11"/>
+                    <TextBox x:Name="TaskSidebarMetaSubjectBox" Style="{StaticResource FieldTextBox}" MaxLength="40" Margin="0,3,0,7" Padding="7,5" FontSize="12"
                              Foreground="#112F35" Background="#F1F8F6" BorderBrush="#4F8588" ToolTip="例如：数学"/>
-                    <TextBlock x:Name="FinalMetaStageLabel" Text="学段 / 年级（教师）" Foreground="#BCD1D2" FontSize="11"/>
-                    <TextBox x:Name="FinalMetaStageBox" Style="{StaticResource FieldTextBox}" MaxLength="40" Margin="0,3,0,7" Padding="7,5" FontSize="12"
+                    <TextBlock x:Name="TaskSidebarMetaStageLabel" Text="学段 / 年级（教师）" Foreground="#BCD1D2" FontSize="11"/>
+                    <TextBox x:Name="TaskSidebarMetaStageBox" Style="{StaticResource FieldTextBox}" MaxLength="40" Margin="0,3,0,7" Padding="7,5" FontSize="12"
                              Foreground="#112F35" Background="#F1F8F6" BorderBrush="#4F8588" ToolTip="例如：八年级"/>
-                    <TextBlock x:Name="FinalMetaTopicLabel" Text="知识点 / 课题" Foreground="#BCD1D2" FontSize="11"/>
-                    <TextBox x:Name="FinalMetaTopicBox" Style="{StaticResource FieldTextBox}" MaxLength="40" Margin="0,3,0,7" Padding="7,5" FontSize="12"
+                    <TextBlock x:Name="TaskSidebarMetaTopicLabel" Text="知识点 / 课题" Foreground="#BCD1D2" FontSize="11"/>
+                    <TextBox x:Name="TaskSidebarMetaTopicBox" Style="{StaticResource FieldTextBox}" MaxLength="40" Margin="0,3,0,7" Padding="7,5" FontSize="12"
                              Foreground="#112F35" Background="#F1F8F6" BorderBrush="#4F8588" ToolTip="例如：一次函数图像"/>
                     <TextBlock Text="首次回答会自动识别默认值；你手动保存后，后续回答不再覆盖。" Foreground="#9EC4C2"
                                FontSize="10.5" TextWrapping="Wrap" Margin="0,0,0,5"/>
-                    <TextBlock x:Name="FinalMetaStatus" Foreground="#F5C87A" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,5"/>
+                    <TextBlock x:Name="TaskSidebarMetaStatus" Foreground="#F5C87A" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,5"/>
                     <StackPanel Orientation="Horizontal">
-                        <Button x:Name="FinalMetaSaveButton" Click="FinalMetaSaveClick" Style="{StaticResource SidebarToolButton}"
+                        <Button x:Name="TaskSidebarMetaSaveButton" Click="TaskSidebarMetaSaveClick" Style="{StaticResource SidebarToolButton}"
                                 Background="#96E6CC" Foreground="#112F35" Content="保存分类" ToolTip="只更新此会话的本地分类"/>
-                        <Button Click="FinalMetaCancelClick" Style="{StaticResource SidebarToolButton}" Content="取消" Margin="6,0,0,0"
+                        <Button Click="TaskSidebarMetaCancelClick" Style="{StaticResource SidebarToolButton}" Content="取消" Margin="6,0,0,0"
                                 ToolTip="不改动会话分类"/>
                     </StackPanel>
                 </StackPanel>
@@ -703,7 +703,7 @@
                         WindowChrome.IsHitTestVisibleInChrome="True"
                         ToolTip="查看学习方法论、学习者画像、周计划、进度、错题本与周报"
                         AutomationProperties.Name="学习档案" AutomationProperties.AutomationId="StudyArchiveButton"/>
-                <Button x:Name="NotebookButton" Click="FinalNotebookOpenClick" Content="我的整理本" Padding="12,6" FontSize="13"
+                <Button x:Name="NotebookButton" Click="NotebookOpenClick" Content="我的整理本" Padding="12,6" FontSize="13"
                         Margin="8,0,0,0" VerticalAlignment="Center" Foreground="{StaticResource Teal}"
                         BorderBrush="#B9D8D4" Background="#F2FAF8" Visibility="Collapsed"
                         WindowChrome.IsHitTestVisibleInChrome="True"
@@ -827,8 +827,8 @@
                         <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
                     </Grid.RowDefinitions>
                     <StackPanel Grid.Row="0">
-                        <!-- Phase 3A: one replaceable quote card above the composer. It is independent
-                             from the typed draft, attachments and the Phase 2 follow-up target. -->
+                        <!-- One replaceable quote card above the composer. It is independent from
+                             the typed draft, attachments and the directed follow-up target. -->
                         <Border x:Name="QuoteBar" Visibility="Collapsed" Margin="2,0,2,9"
                                 Background="#EAF7F4" BorderBrush="#B7DDD6" BorderThickness="1" CornerRadius="9" Padding="9,6"
                                 AutomationProperties.AutomationId="QuoteBar"
@@ -857,8 +857,8 @@
                             <TextBlock x:Name="Question" FontWeight="SemiBold" FontSize="16"/>
                             <Button x:Name="Example" Content="填入示例" Click="UseExample" Padding="9,3" BorderThickness="0" Foreground="{StaticResource Teal}" HorizontalAlignment="Right" FontSize="13"/>
                         </DockPanel>
-                        <!-- Phase 2: one explicit, cancellable target for a directed follow-up. It shares
-                             the row with the hidden legacy task prompt, so no existing chat layout moves. -->
+                        <!-- One explicit, cancellable target for a directed follow-up. It shares the
+                             row with the hidden legacy task prompt, so no existing chat layout moves. -->
                         <Border x:Name="FollowTargetBar" Visibility="Collapsed" Margin="2,0,2,9"
                                 Background="#EAF7F4" BorderBrush="#B7DDD6" BorderThickness="1" CornerRadius="9" Padding="9,6"
                                 AutomationProperties.AutomationId="FollowTargetBar"
@@ -1063,7 +1063,7 @@
                         </DockPanel>
                         <StackPanel Grid.Column="1" Orientation="Horizontal">
                             <Button x:Name="Stop" Visibility="Collapsed" Click="StopJob" Content="取消任务" FontSize="13" Padding="12,5"/>
-                            <Button x:Name="ExportConversation" Visibility="Collapsed" IsEnabled="False" Click="FinalExportOpenClick"
+                            <Button x:Name="ExportConversation" Visibility="Collapsed" IsEnabled="False" Click="ConversationExportOpenClick"
                                     Content="导出对话" FontSize="13" Padding="12,5" Margin="8,0,0,0"
                                     ToolTip="将当前对话在本地导出为 Word 或 Markdown（不调用模型）"
                                     AutomationProperties.Name="导出当前对话" AutomationProperties.AutomationId="ExportConversation"/>
@@ -1358,9 +1358,9 @@
             <local:CoachPermissions x:Name="PermissionMenu" Grid.Row="4" Grid.RowSpan="3" Grid.ColumnSpan="2"
                                     Margin="50,0,0,52" VerticalAlignment="Bottom" HorizontalAlignment="Left"
                                     Visibility="Collapsed"/>
-            <!-- Phase 3A: transient, selection-aware action pill above the thread. The layer has no
-                 background so it never blocks the conversation; Phase B can append its own action
-                 to SelectionToolbarActions without replacing this toolbar. -->
+            <!-- Transient, selection-aware action pill above the thread. The layer has no
+                 background so it never blocks the conversation; the excerpt action appends to
+                 SelectionToolbarActions without replacing this toolbar. -->
             <Canvas x:Name="SelectionToolbarLayer" Grid.RowSpan="7" Grid.ColumnSpan="2"
                     Panel.ZIndex="50" ClipToBounds="False" Background="{x:Null}">
                 <Border x:Name="SelectionToolbar" Visibility="Collapsed" Background="{StaticResource Teal}"
@@ -1382,7 +1382,7 @@
                                 <TextBlock Text="添加到对话" VerticalAlignment="Center"/>
                             </StackPanel>
                         </Button>
-                        <!-- Phase 3B: student-only exact excerpt. Teacher accounts keep only the dialogue action. -->
+                        <!-- Student-only exact excerpt. Teacher accounts keep only the dialogue action. -->
                         <Button x:Name="AddToNotebook" Style="{StaticResource SelectionAction}"
                                 Visibility="Collapsed" IsEnabled="False"
                                 Click="AddToNotebookClick" Focusable="False"
@@ -1398,7 +1398,7 @@
                     </StackPanel>
                 </Border>
             </Canvas>
-            <!-- Phase 3B: lightweight inline excerpt editor. No old notebook/studio window is opened. -->
+            <!-- Lightweight inline excerpt editor; no separate window is opened. -->
             <Border x:Name="ExcerptEditor" Grid.RowSpan="7" Grid.ColumnSpan="2" Panel.ZIndex="45"
                     Visibility="Collapsed" HorizontalAlignment="Right" VerticalAlignment="Center"
                     Width="432" MaxHeight="680" Margin="0,12,12,12" Padding="18,15"
@@ -1525,8 +1525,8 @@
         <local:StudentWorkspace x:Name="Study" Margin="30,22,30,20" Visibility="Collapsed"/>
         <local:StudyArchiveView x:Name="Archive" Margin="30,22,30,20" Visibility="Collapsed"/>
         <local:SharingView x:Name="Sharing" Margin="30,22,30,20" Visibility="Collapsed"/>
-        <Grid x:Name="FinalNotebookHost" Margin="30,22,30,20" Visibility="Collapsed"/>
-        <Grid x:Name="FinalExportHost" Visibility="Collapsed" Panel.ZIndex="60" Background="#990F2B28"/>
+        <Grid x:Name="NotebookHost" Margin="30,22,30,20" Visibility="Collapsed"/>
+        <Grid x:Name="ConversationExportHost" Visibility="Collapsed" Panel.ZIndex="60" Background="#990F2B28"/>
         </Grid>
         <local:CaptionButtons Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Top"/>
         <Button x:Name="SidebarToggle" Grid.Column="1" HorizontalAlignment="Left" VerticalAlignment="Center"

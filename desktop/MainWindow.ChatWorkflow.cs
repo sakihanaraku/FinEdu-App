@@ -4,8 +4,8 @@ using System.Windows.Controls;
 
 namespace FinEduApp;
 
-// Phase 2A keeps everything in memory: actions, labels and targets are turn metadata on the
-// existing conversation timeline. StudioApi persistence/context selection belongs to Phase 2B.
+// Actions, labels and follow-up targets are turn metadata on the existing conversation
+// timeline. MainWindow.ChatHistory.cs handles persistence and context selection.
 public partial class MainWindow
 {
     private ChatMessage? followTarget;
@@ -20,7 +20,7 @@ public partial class MainWindow
     private Mode ConversationAnchor(string? owner) => Options[owner == "teacher" ? 0 : 1];
 
     /// <summary>Resolve a completed/last turn's action for highlighting its mode radio.</summary>
-    private Mode Phase2ActionFor(Entry entry)
+    private Mode ChatActionFor(Entry entry)
     {
         var code = entry.Messages.LastOrDefault(message =>
             message.Role == "assistant" && message.ActionCode.Length > 0)?.ActionCode
@@ -37,9 +37,9 @@ public partial class MainWindow
             ? target
             : null;
 
-    private readonly record struct Phase2ActionCopy(string Hint, string Welcome, string Caption);
+    private readonly record struct ChatActionCopy(string Hint, string Welcome, string Caption);
 
-    private Phase2ActionCopy ActionCopy()
+    private ChatActionCopy ActionCopy()
     {
         bool following = Following;
         bool isTeacher = activeAccount == "teacher";
@@ -89,13 +89,13 @@ public partial class MainWindow
             !entry.Messages.Contains(message) || message.Role != "assistant" || !message.CanFollowUp) return;
         if (ReferenceEquals(followTarget, message))
         {
-            ClearPhase2FollowTarget(focusInput: true, cancelPending: true);
+            ClearChatFollowTarget(focusInput: true, cancelPending: true);
             return;
         }
-        SetPhase2FollowTarget(message);
+        SetChatFollowTarget(message);
     }
 
-    private void SetPhase2FollowTarget(ChatMessage target)
+    private void SetChatFollowTarget(ChatMessage target)
     {
         if (Selected is not { } entry || !entry.Messages.Contains(target) || !target.CanFollowUp) return;
         if (followTarget != null) followTarget.IsTarget = false;
@@ -103,37 +103,37 @@ public partial class MainWindow
         target.IsTarget = true;
         // An old permission question, if any, was for a different request target.
         CancelSend();
-        UpdatePhase2FollowTargetUi();
+        UpdateChatFollowTargetUi();
         UpdateComposer();
         RefreshInput();
         Prompt.Focus();
     }
 
     private void ClearFollowTargetClick(object sender, RoutedEventArgs e) =>
-        ClearPhase2FollowTarget(focusInput: true, cancelPending: true);
+        ClearChatFollowTarget(focusInput: true, cancelPending: true);
 
-    private void ClearPhase2FollowTarget(bool focusInput = false, bool cancelPending = false)
+    private void ClearChatFollowTarget(bool focusInput = false, bool cancelPending = false)
     {
         if (followTarget != null) followTarget.IsTarget = false;
         followTarget = null;
         if (cancelPending) CancelSend();
-        UpdatePhase2FollowTargetUi();
+        UpdateChatFollowTargetUi();
         UpdateComposer();
         RefreshInput();
         if (focusInput && Prompt.IsEnabled) Prompt.Focus();
     }
 
     /// <summary>Selection/new-account changes invalidate a target from another timeline.</summary>
-    private void EnsurePhase2TargetBelongsTo(Entry? entry)
+    private void EnsureChatTargetBelongsTo(Entry? entry)
     {
         if (followTarget != null &&
             (entry == null || !entry.Messages.Contains(followTarget) || !followTarget.CanFollowUp))
-            ClearPhase2FollowTarget();
+            ClearChatFollowTarget();
         else
-            UpdatePhase2FollowTargetUi();
+            UpdateChatFollowTargetUi();
     }
 
-    private void UpdatePhase2FollowTargetUi()
+    private void UpdateChatFollowTargetUi()
     {
         var target = SelectedFollowTarget;
         FollowTargetBar.Visibility = target is null ? Visibility.Collapsed : Visibility.Visible;
@@ -150,25 +150,25 @@ public partial class MainWindow
         AutomationProperties.SetHelpText(FollowTargetText, "发送后仅标记来源为这条历史结果；本轮仍可在追问或取消目标。");
     }
 
-    private static bool IsPhase2QuizAnswer(ChatMessage message) =>
+    private static bool IsChatQuizAnswer(ChatMessage message) =>
         message.Role == "assistant" && message.ActionCode is "practice" or "exercise";
 
-    private static bool CanExportPhase2Quiz(ChatMessage message) =>
-        IsPhase2QuizAnswer(message) && message.CanFollowUp && message.Text.Length > 0 && message.JobId.Length > 0;
+    private static bool CanExportChatQuiz(ChatMessage message) =>
+        IsChatQuizAnswer(message) && message.CanFollowUp && message.Text.Length > 0 && message.JobId.Length > 0;
 
     /// <summary>The latest completed practice result owns the delivery panel in its timeline.</summary>
-    private ChatMessage? Phase2DeliveryMessage(Entry? entry) =>
-        entry?.Messages.LastOrDefault(message => IsPhase2QuizAnswer(message) && message.CanFollowUp);
+    private ChatMessage? ChatDeliveryMessage(Entry? entry) =>
+        entry?.Messages.LastOrDefault(message => IsChatQuizAnswer(message) && message.CanFollowUp);
 
-    private void EnsurePhase2Delivery(Entry entry, ChatMessage answer)
+    private void EnsureChatDelivery(Entry entry, ChatMessage answer)
     {
-        if (!Owns(entry) || entry.Dropped || !CanExportPhase2Quiz(answer) ||
+        if (!Owns(entry) || entry.Dropped || !CanExportChatQuiz(answer) ||
             answer.Exporting || answer.Delivery != null) return;
         answer.Exporting = true;
-        _ = ExportPhase2DeliveryAsync(entry, answer);
+        _ = ExportChatDeliveryAsync(entry, answer);
     }
 
-    private async Task ExportPhase2DeliveryAsync(Entry entry, ChatMessage answer)
+    private async Task ExportChatDeliveryAsync(Entry entry, ChatMessage answer)
     {
         var token = lifetime.Token;
         try
@@ -186,6 +186,6 @@ public partial class MainWindow
             Render();
     }
 
-    // Phase 2B's persistence/routing hooks live in MainWindow.Phase2History.cs, so this
-    // file remains limited to the original window's action switching and timeline behavior.
+    // Persistence and routing hooks live in MainWindow.ChatHistory.cs; this file remains
+    // limited to the original window's action switching and timeline behavior.
 }
