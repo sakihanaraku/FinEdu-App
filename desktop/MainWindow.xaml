@@ -49,6 +49,12 @@
                 </Setter.Value>
             </Setter>
         </Style>
+<Style x:Key="QuoteAction" TargetType="Button" BasedOn="{StaticResource ChatAction}">
+            <Setter Property="Padding" Value="11,7"/>
+            <Setter Property="FontSize" Value="13"/>
+            <Setter Property="Margin" Value="0"/>
+            <Setter Property="Foreground" Value="{StaticResource Ink}"/>
+        </Style>
         <Style TargetType="RadioButton" x:Key="Mode">
             <Setter Property="Cursor" Value="Hand"/><Setter Property="Margin" Value="0,0,9,0"/>
             <Setter Property="Template">
@@ -833,10 +839,23 @@
                     <StackPanel Grid.Row="3" x:Name="Empty" VerticalAlignment="Center" HorizontalAlignment="Center">
                         <TextBlock x:Name="TaskEmptyIcon" Text="&#xE8F1;" Foreground="#468A82" FontFamily="Segoe MDL2 Assets" FontSize="32" HorizontalAlignment="Center"/>
                         <StackPanel x:Name="ChatWelcome">
-                            <Grid HorizontalAlignment="Center" Width="64" Height="58">
-                                <Path Data="M6,20 L27,14 48,20 V49 L27,43 6,49 Z M27,14 V43" Stroke="{StaticResource Teal}" Fill="#B9EDDE" StrokeThickness="2.5" StrokeLineJoin="Round"/>
-                                <Path Data="M49,0 Q51,11 61,12 Q51,14 49,24 Q47,14 37,12 Q47,11 49,0 Z" Fill="#008B79"/>
-                            </Grid>
+                            <Canvas x:Name="WelcomeBook" HorizontalAlignment="Center" Width="64" Height="58" IsHitTestVisible="False">
+                                <Canvas.RenderTransform>
+                                    <TranslateTransform/>
+                                </Canvas.RenderTransform>
+                                <!-- The cover peeks out beneath the two curved pages. -->
+                                <Path Data="M8,20 C15,17 23,18 29,22 C35,18 43,17 50,20 V46 Q50,48 48,47.5 C41,45 35,46 29,49 C23,46 17,45 10,47.5 Q8,48 8,46 Z"
+                                      Fill="#73C8B8" Stroke="{StaticResource Teal}" StrokeThickness="1.8" StrokeLineJoin="Round"/>
+                                <Path Data="M11,16 C17,13 24,14 29,18 V45 C24,41.5 17,40.5 11,43 Z" Fill="#DDF6EE"/>
+                                <Path Data="M29,18 C34,14 41,13 47,16 V43 C41,40.5 34,41.5 29,45 Z" Fill="#AFE6D8"/>
+                                <Path Data="M11,16 C17,13 24,14 29,18 C34,14 41,13 47,16 V43 C41,40.5 34,41.5 29,45 C24,41.5 17,40.5 11,43 Z M29,18 V45"
+                                      Stroke="{StaticResource Teal}" StrokeThickness="1.8" StrokeLineJoin="Round"/>
+                                <Path Data="M15.5,23 C18.5,22.2 21.7,22.6 24.5,24 M15.5,28.5 C18.5,27.7 21.7,28.1 24.5,29.5 M15.5,34 C17.5,33.5 19.6,33.5 21.5,34
+                                            M33.5,24 C36.3,22.6 39.5,22.2 42.5,23 M33.5,29.5 C36.3,28.1 39.5,27.7 42.5,28.5 M33.5,35 C35.4,34 37.4,33.6 39.5,33.7"
+                                      Stroke="#388879" StrokeThickness="1.25" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                                <Path Data="M54,4 Q55.5,12.5 63,13.5 Q55.5,15 54,22.5 Q52.5,15 45,13.5 Q52.5,12.5 54,4 Z" Fill="#008B79"/>
+                                <Path Data="M43.5,3 Q44.3,6.3 47.5,7 Q44.3,7.7 43.5,11 Q42.7,7.7 39.5,7 Q42.7,6.3 43.5,3 Z" Fill="#4DAE9B"/>
+                            </Canvas>
                             <TextBlock x:Name="ChatWelcomeTitle" Text="今天想讨论哪节课？" HorizontalAlignment="Center" FontSize="23" FontWeight="SemiBold" Margin="0,10,0,0"/>
                             <TextBlock x:Name="CoachWelcomeTitle" Visibility="Collapsed" Text="今天想弄懂什么？" HorizontalAlignment="Center" FontSize="23" FontWeight="SemiBold" Margin="0,10,0,0"/>
                             <TextBlock x:Name="CoachWelcomeSub" Visibility="Collapsed" Text="从一个问题开始，讲清思路，再一起安排练习和复习。"
@@ -972,5 +991,20 @@
                 <Path.RenderTransform><ScaleTransform x:Name="SidebarGlyphFlip" ScaleX="1"/></Path.RenderTransform>
             </Path>
         </Button>
+        <Popup x:Name="QuoteBar" Placement="Mouse" VerticalOffset="14" AllowsTransparency="True"
+               StaysOpen="False" PopupAnimation="Fade" Focusable="False"
+               AutomationProperties.AutomationId="QuoteBar">
+            <Border Background="White" CornerRadius="10" Padding="5" BorderBrush="{StaticResource Line}" BorderThickness="1">
+                <Border.Effect>
+                    <DropShadowEffect BlurRadius="14" ShadowDepth="2" Opacity="0.18"/>
+                </Border.Effect>
+                <StackPanel Orientation="Horizontal">
+                    <Button x:Name="QuoteAdd" Content="加入对话" Style="{StaticResource QuoteAction}"
+                            Click="AddSelectionToChat" AutomationProperties.Name="加入对话"/>
+                    <Button x:Name="QuoteCite" Content="引用这句话" Style="{StaticResource QuoteAction}"
+                            Click="QuoteSelection" AutomationProperties.Name="引用这句话"/>
+                </StackPanel>
+            </Border>
+        </Popup>
     </Grid>
 </Window>

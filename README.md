@@ -168,6 +168,8 @@ FinEdu 是一款 Windows 桌面应用。学生可以围绕同一个问题连续�
 
 三个模式均为**独立的单次任务**。在上方输入要求，或点击「填入示例」再修改，点击「提交任务」或按 `Ctrl + Enter` 提交。下方结果区可取消任务或复制结果。选中已有任务会把原问题载入输入框，修改后重新提交将创建新任务，不附带先前的对话。
 
+- **备课设计划词引用**：在「备课设计」的结果区用鼠标左键拖选任意文字，松开后指针下方会弹出「加入对话」和「引用这句话」两个按钮。「加入对话」把选中的文字原样追加到输入框；「引用这句话」按引用块追加（每行以 `> ` 开头），便于让模型针对这段内容改写或解释。输入框里已有的草稿会保留，超出 8000 字符上限的部分会被截断并在结果区提示。点击浮条以外的区域、切换模式、新建任务或窗口失去焦点都会关闭浮条；其他模式，以及正在生成或生成失败时的纯文本结果不可选中，不会出现浮条。
+
 ### 练习生成的文件交付
 
 练习生成完成后，结果区先显示「文本」（可复制、可渲染公式的正文），下方是「文件交付」。每次成功生成都会在本机创建一组文件：Markdown 文档（保留原始 Markdown 与 LaTeX）、Word 文档（`.docx`，独立 Word 排版，公式为 Word 原生公式对象）和 A4 分页图片（`.png`）。卡片显示格式、文件名与大小，点击即可打开；「打开文件夹」会定位到本次输出目录。
@@ -378,7 +380,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\ui_multimodal.ps1 -E
 .\Start.cmd
 ```
 
-Python 离线测试共 282 项（service 24、framing 5、metadata 5、auth 19、credentials 14、workspace 6、memory 18、memory_corruption 5、study 23、suggestion 23、parallel_workflow 4、sharing 11、sharing_persistence 18、sharing_restart 4、sharing_runtime_links 6、multimodal 13、offline 12、online_authority 17、online_authority_c 19、sharing_test_server 5、sharing_test_server_c 10、sharing_unified 5、unified_server 16），覆盖账户注册、凭据加密保存与迁移、密钥管理、离线授权、学习教练审批、账户与档案隔离、任务调度、模型参数和并行委派、多模态附件、共享平台的注册学生身份映射、分片上传、本机持久化与重启恢复、统一 C 服务端，以及智能输入建议的标记解析、剥离、校验与降级。其中 `test_online_authority_c`、`test_sharing_test_server_c`、`test_unified_server`、`test_sharing_unified` 需先构建对应 C 服务端或桌面桥接并设置测试开关，`test_offline` 的本地问答用例需 `FINEDU_TEST_LOCAL_AI=1`，未满足时相应用例跳过。另用 `dotnet run --project tests\StudyChecks\StudyChecks.csproj -c Release` 检查学习提醒、跨年周次、密钥格式和 Office 格式（在命令末尾追加 `-- <UI证据目录>` 可校验桌面导出的测试夹具），用 `dotnet run --project tests\MotionChecks\MotionChecks.csproj -c Release` 检查动效、设置页、学习提醒弹窗、推理引擎选择器等离线 WPF 界面回归。它们不代替 WPF 界面检查或真实模型联机验收。应用依赖单个后端进程内的会话、目录和队列状态，请勿改用多个 Uvicorn worker。
+Python 离线测试共 282 项（service 24、framing 5、metadata 5、auth 19、credentials 14、workspace 6、memory 18、memory_corruption 5、study 23、suggestion 23、parallel_workflow 4、sharing 11、sharing_persistence 18、sharing_restart 4、sharing_runtime_links 6、multimodal 13、offline 12、online_authority 17、online_authority_c 19、sharing_test_server 5、sharing_test_server_c 10、sharing_unified 5、unified_server 16），覆盖账户注册、凭据加密保存与迁移、密钥管理、离线授权、学习教练审批、账户与档案隔离、任务调度、模型参数和并行委派、多模态附件、共享平台的注册学生身份映射、分片上传、本机持久化与重启恢复、统一 C 服务端，以及智能输入建议的标记解析、剥离、校验与降级。其中 `test_online_authority_c`、`test_sharing_test_server_c`、`test_unified_server`、`test_sharing_unified` 需先构建对应 C 服务端或桌面桥接并设置测试开关，`test_offline` 的本地问答用例需 `FINEDU_TEST_LOCAL_AI=1`，未满足时相应用例跳过。另用 `dotnet run --project tests\StudyChecks\StudyChecks.csproj -c Release` 检查学习提醒、跨年周次、密钥格式和 Office 格式（在命令末尾追加 `-- <UI证据目录>` 可校验桌面导出的测试夹具），用 `dotnet run --project tests\MotionChecks\MotionChecks.csproj -c Release` 检查动效、设置页、学习提醒弹窗、推理引擎选择器等离线 WPF 界面回归（追加 `-- --quote` 可单独运行「备课设计划词引用」用例）。它们不代替 WPF 界面检查或真实模型联机验收。应用依赖单个后端进程内的会话、目录和队列状态，请勿改用多个 Uvicorn worker。
 
 ### 本地问答组件与 llama.cpp
 

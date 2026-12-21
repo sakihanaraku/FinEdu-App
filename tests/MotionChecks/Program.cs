@@ -73,6 +73,8 @@ internal static class Program
 
             if (args.Contains("--profile")) Test("workspace, articles, sidebar, rapid changes and delivery", ProfileWorkspace);
             else if (args.Contains("--usage")) Test("usage sits inside the coach composer and below other composers", InlineUsageFollowsComposer);
+            else if (args.Contains("--welcome")) Test("welcome book floats gently and honours reduced motion", WelcomeBookFloats);
+            else if (args.Contains("--quote")) Test("lesson output quotes a dragged selection into the composer", LessonQuoteBar);
             else RunAll();
 
             window.Close();
@@ -2079,8 +2081,72 @@ internal static class Program
 
         Test("chat actions menu uses the rounded FinEdu style and keeps its actions", ChatActionsMenuUsesTheme);
         Test("usage sits inside the coach composer and below other composers", InlineUsageFollowsComposer);
+        Test("welcome book floats gently and honours reduced motion", WelcomeBookFloats);
 
         Test("sharing filters keep displayed results until their replacement arrives", SharingFiltersDoNotFlash);
+    }
+
+    private static void WelcomeBookFloats()
+    {
+        var windowType = typeof(MainWindow);
+        using var service = new Backend();
+        var main = new MainWindow(service, new Status(true, false, false));
+        try
+        {
+            main.Loaded -= (RoutedEventHandler)windowType.GetMethod("OnLoaded", InstanceAny | BindingFlags.DeclaredOnly)!
+                .CreateDelegate(typeof(RoutedEventHandler), main);
+            windowType.GetField("activeAccount", InstanceAny)!.SetValue(main, "student");
+            typeof(Backend).GetProperty("Username", InstanceAny)!.SetValue(service, "student");
+            Invoke(main, "UpdateComposer");
+            main.WindowStartupLocation = WindowStartupLocation.Manual;
+            main.Left = window.Left;
+            main.Top = window.Top;
+            main.ShowActivated = main.ShowInTaskbar = false;
+            main.Opacity = .02;
+            SetAnimation(true);
+            main.Show();
+            Pump(140);
+
+            var book = (Canvas)main.FindName("WelcomeBook");
+            var caption = (TextBlock)main.FindName("ChatWelcomeTitle");
+            var welcome = (StackPanel)main.FindName("ChatWelcome");
+            var offset = book.RenderTransform as TranslateTransform;
+            Assert(book.IsVisible && welcome.IsVisible && offset != null, "the signed-in welcome book must be visible");
+            Assert(offset!.HasAnimatedProperties, "the welcome book should float while visible with animations on");
+            var restingTitleY = caption.TranslatePoint(new Point(0, 0), main).Y;
+            var restingHeight = book.ActualHeight;
+            Assert(offset.Y <= .001 && offset.Y > -.08, "the float must start from the resting position");
+            Assert(Observe(() => offset.Y < -1.5, 3200), "the welcome book never drifted upward");
+            Assert(offset.Y >= -MainWindow.WelcomeBookFloatAmplitude - .02 &&
+                   offset.Y <= -1.5, $"the float is not gentle: Y={offset.Y:F2}");
+            Assert(Math.Abs(offset.X) < .0001, "the welcome book must move only vertically");
+            Assert(Math.Abs(caption.TranslatePoint(new Point(0, 0), main).Y - restingTitleY) < .01 &&
+                   Math.Abs(book.ActualHeight - restingHeight) < .01,
+                "floating must not move the caption or reflow the welcome layout");
+            Assert(Observe(() => offset.Y > -.15, 4200), "the welcome book never drifted back down");
+            Assert(offset.Y <= .02, "the float must not dip below its resting position");
+
+            SetAnimation(false);
+            Pump(80);
+            Assert(!offset.HasAnimatedProperties && Math.Abs(offset.Y) < .0001,
+                "reduced motion must settle the welcome book at rest");
+            SetAnimation(true);
+            Pump(120);
+            Assert(offset.HasAnimatedProperties, "the float must resume when animations come back on");
+            welcome.Visibility = Visibility.Collapsed;
+            Pump(80);
+            Assert(!offset.HasAnimatedProperties && Math.Abs(offset.Y) < .0001,
+                "leaving the welcome state must stop the float at rest");
+            welcome.Visibility = Visibility.Visible;
+            Pump(120);
+            Assert(book.IsVisible && offset.HasAnimatedProperties, "returning to the welcome state must resume the float");
+        }
+        finally
+        {
+            SetAnimation(true);
+            main.Close();
+            Pump(40);
+        }
     }
 
     private static void InlineUsageFollowsComposer()
@@ -2153,6 +2219,109 @@ internal static class Program
             Pump(240);
             Assert(bar.Visibility == Visibility.Collapsed && composer.ActualHeight < heightWithUsage,
                 "an empty coach composer should not reserve a usage row");
+        }
+        finally
+        {
+            main.Close();
+            Pump(40);
+        }
+    }
+
+    /// <summary>
+    /// The lesson output must hand a left-button selection to the floating bar, and only the
+    /// lesson mode may offer it. The selection is set programmatically so the check never moves
+    /// the real mouse; the pointer events still travel the production handlers.
+    /// </summary>
+    private static void LessonQuoteBar()
+    {
+        var windowType = typeof(MainWindow);
+        using var service = new Backend();
+        var main = new MainWindow(service, new Status(true, false, true));
+        try
+        {
+            main.Loaded -= (RoutedEventHandler)windowType.GetMethod("OnLoaded", InstanceAny | BindingFlags.DeclaredOnly)!
+                .CreateDelegate(typeof(RoutedEventHandler), main);
+            windowType.GetField("activeAccount", InstanceAny)!.SetValue(main, "teacher");
+            typeof(Backend).GetProperty("Username", InstanceAny)!.SetValue(service, "teacher");
+            Invoke(main, "ApplyAccountModes");
+            main.WindowStartupLocation = WindowStartupLocation.Manual;
+            main.Left = window.Left;
+            main.Top = window.Top;
+            main.ShowActivated = main.ShowInTaskbar = false;
+            main.Opacity = .02;
+            main.Show();
+            Pump(240);
+
+            var options = (Mode[])windowType.GetField("Options", StaticAny)!.GetValue(null)!;
+            var entries = (System.Collections.ObjectModel.ObservableCollection<Entry>)windowType
+                .GetField("entries", InstanceAny)!.GetValue(main)!;
+            var modes = (UniformGrid)main.FindName("Modes")!;
+            var answer = (MarkdownView)main.FindName("Answer")!;
+            var prompt = (TextBox)main.FindName("Prompt")!;
+            var bar = (Popup)main.FindName("QuoteBar")!;
+            var add = (Button)main.FindName("QuoteAdd")!;
+            var cite = (Button)main.FindName("QuoteCite")!;
+            var viewer = (FlowDocumentScrollViewer)answer.FindName("DocViewer")!;
+
+            var entry = new Entry(options[2], "为高一学生设计一节 45 分钟的概率入门课。", "teacher");
+            entry.Update(new JobInfo("quote-job", "completed",
+                "## 学习目标\n- 通过抽签游戏理解随机事件与概率的含义。\n\n## 课堂流程\n1. **情境导入**：小组抽签并讨论“一定会抽到吗？”。",
+                ""));
+            entries.Add(entry);
+            ((RadioButton)modes.Children[2]).IsChecked = true;
+            Pump(240);
+            main.History.SelectedItem = entry;
+            Pump(400);
+            Assert(Observe(() => !answer.Rendering && viewer.Document != null, 8000),
+                "the lesson output never finished rendering");
+            main.UpdateLayout();
+            Pump(120);
+
+            void Pointer(RoutedEvent routed) => viewer.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
+            {
+                RoutedEvent = routed,
+            });
+
+            string SelectAll()
+            {
+                viewer.Selection.Select(viewer.Document!.ContentStart, viewer.Document.ContentEnd);
+                Pointer(UIElement.PreviewMouseLeftButtonUpEvent);
+                Pump(120);
+                return viewer.Selection.Text ?? "";
+            }
+
+            Assert((string)add.Content == "加入对话" && (string)cite.Content == "引用这句话",
+                "the bar must offer 加入对话 / 引用这句话");
+            prompt.Clear();
+            var selected = SelectAll();
+            Assert(selected.Trim().Length > 0 && bar.IsOpen,
+                "releasing the button over a selection must open the quote bar");
+
+            add.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Pump(120);
+            var added = prompt.Text.Replace("\r\n", "\n");
+            Assert(!bar.IsOpen && added == selected.Replace("\r\n", "\n").Trim() + "\n",
+                "加入对话 must drop exactly the selection into the composer");
+
+            prompt.Text = "已有内容";
+            selected = SelectAll();
+            Assert(bar.IsOpen, "a second selection must reopen the bar");
+            cite.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Pump(120);
+            var lines = prompt.Text.Replace("\r\n", "\n").Split('\n').Where(l => l.Length > 0).ToList();
+            Assert(!bar.IsOpen && lines.Count > 1 && lines[0] == "已有内容" && lines.Skip(1).All(l => l.StartsWith("> ")),
+                "引用这句话 must keep the draft and quote every selected line");
+
+            SelectAll();
+            Pointer(UIElement.PreviewMouseDownEvent);
+            Pump(120);
+            Assert(!bar.IsOpen, "a new press must drop the bar");
+
+            ((RadioButton)modes.Children[3]).IsChecked = true;
+            Pump(240);
+            Invoke(main, "AnswerSelectionSettled", null, "选中的文字");
+            Pump(60);
+            Assert(!bar.IsOpen, "only the lesson output may offer quoting");
         }
         finally
         {

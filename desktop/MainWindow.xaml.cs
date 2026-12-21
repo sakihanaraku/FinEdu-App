@@ -204,6 +204,10 @@ public partial class MainWindow : Window
     private readonly ComposerFrameMotion composerFrame;
     private readonly ChatActionHandoff chatAction;
     private readonly HashSet<StackPanel> waitingAnimations = [];
+    // The welcome illustration drifts a couple of DIPs and returns to rest, never touching layout.
+    internal const double WelcomeBookFloatAmplitude = 2.5;
+    internal const int WelcomeBookFloatHalfMs = 2800;
+    private bool welcomeBookFloating;
     private int scrollRequest;
     private bool followConversation = true;
     /// <summary>Offline sessions use the reserved local-model gateway; online uses API-reported capabilities.</summary>
@@ -227,6 +231,8 @@ public partial class MainWindow : Window
         Answer.Progressive = true;
         Answer.RememberRecent = true;
         AttachmentList.ItemsSource = pendingAttachments;
+        WelcomeBook.Loaded += (_, _) => SyncWelcomeBookFloat();
+        WelcomeBook.IsVisibleChanged += (_, _) => SyncWelcomeBookFloat();
         composerFrame = new ComposerFrameMotion(ComposerFrameLayer, ComposerFrame, Composer);
         chatAction = new ChatActionHandoff(Run, ChatStop, SendStopSlot);
         ComposerFrame.BorderBrush = composerBorderBrush;
@@ -248,6 +254,9 @@ public partial class MainWindow : Window
         PermissionMenu.Changed += SetPermissions;
         PermissionMenu.Dismissed += ClosePermissions;
         Deactivated += (_, _) => ClosePermissions();
+        Deactivated += (_, _) => CloseQuoteBar();
+        Answer.SelectionSettled += AnswerSelectionSettled;
+        PreviewMouseDown += WindowPreviewMouseDown;
         PreviewMouseDown += (_, _) =>
         {
             if (!PermissionMenu.IsMouseOver && !PermissionPill.IsMouseOver) ClosePermissions();
@@ -1104,6 +1113,7 @@ public partial class MainWindow : Window
         var previous = Array.IndexOf(Options, mode);
         var index = Modes.Children.IndexOf((RadioButton)sender);
         mode = Options[index];
+        CloseQuoteBar();
         if (previous != index)
         {
             if (!Conversational) ClearPendingAttachments();
@@ -1171,6 +1181,7 @@ public partial class MainWindow : Window
     private void NewTask(object sender, RoutedEventArgs e)
     {
         ClosePermissions();
+        CloseQuoteBar();
         newChatAccess = CoachAccess.Ask;
         ClearAllSuggestions();
         ShowTasks();
@@ -1203,6 +1214,80 @@ public partial class MainWindow : Window
         Prompt.Text = (string)((Button)sender).Tag;
         Prompt.Focus();
         Prompt.CaretIndex = Prompt.Text.Length;
+    }
+
+    // 备课设计的结果区支持左键拖选文字：松开后在指针旁浮出「加入对话 / 引用这句话」。
+    private string selectedQuote = "";
+
+    private void AnswerSelectionSettled(object? sender, string text)
+    {
+        // Only the lesson output offers quoting; every other mode keeps the plain reader.
+        var quote = mode.Code == "lesson" ? text.Trim() : "";
+        if (quote.Length == 0)
+        {
+            CloseQuoteBar();
+            return;
+        }
+        selectedQuote = quote;
+        QuoteBar.IsOpen = true;
+    }
+
+    private void CloseQuoteBar()
+    {
+        selectedQuote = "";
+        QuoteBar.IsOpen = false;
+    }
+
+    // The floating bar lives in its own popup tree, so any click that reaches the window is outside it.
+    private void WindowPreviewMouseDown(object sender, MouseButtonEventArgs e)
+    {
+        if (!QuoteBar.IsOpen || IsInsideQuoteBar(e.OriginalSource)) return;
+        CloseQuoteBar();
+    }
+
+    private bool IsInsideQuoteBar(object? source)
+    {
+        var node = source as DependencyObject;
+        while (node != null)
+        {
+            if (ReferenceEquals(node, QuoteBar.Child)) return true;
+            DependencyObject? parent = null;
+            if (node is Visual) parent = VisualTreeHelper.GetParent(node);
+            parent ??= LogicalTreeHelper.GetParent(node);
+            node = parent;
+        }
+        return false;
+    }
+
+    private void AddSelectionToChat(object sender, RoutedEventArgs e) => InsertQuote(quoted: false);
+
+    private void QuoteSelection(object sender, RoutedEventArgs e) => InsertQuote(quoted: true);
+
+    private void InsertQuote(bool quoted)
+    {
+        var text = selectedQuote;
+        CloseQuoteBar();
+        if (text.Length == 0) return;
+        var snippet = quoted
+            ? string.Join("\n", text.Split('\n').Select(line => "> " + line.TrimEnd()))
+            : text;
+        const int limit = 8000;
+        var existing = Prompt.Text;
+        var prefix = existing.Length > 0 && !existing.EndsWith("\n") ? "\n" : "";
+        // Keep one character for the trailing line break so the composer never exceeds the limit.
+        var room = limit - existing.Length - prefix.Length - 1;
+        if (room <= 0)
+        {
+            ResultStatus.Text = "输入框已满，无法加入选中内容";
+            return;
+        }
+        var truncated = snippet.Length > room;
+        if (truncated) snippet = snippet[..room];
+        Prompt.Text = existing + prefix + snippet + "\n";
+        if (Prompt.Text.Length > limit) Prompt.Text = Prompt.Text[..limit];
+        Prompt.Focus();
+        Prompt.CaretIndex = Prompt.Text.Length;
+        if (truncated) ResultStatus.Text = "选中内容过长，已截断后加入输入框";
     }
 
     private void StudyArchiveClick(object sender, RoutedEventArgs e)
@@ -2116,6 +2201,33 @@ public partial class MainWindow : Window
         }
     }
 
+    /// <summary>
+    /// Gently bob the welcome book only while it is on screen and Windows animations are on.
+    /// It is decoration, so hiding the empty state or turning motion off settles it at rest.
+    /// </summary>
+    private void SyncWelcomeBookFloat()
+    {
+        if (WelcomeBook.RenderTransform is not TranslateTransform { IsFrozen: false } offset) return;
+        var running = Motion.Enabled && WelcomeBook.IsLoaded && WelcomeBook.IsVisible;
+        if (running == welcomeBookFloating) return;
+        welcomeBookFloating = running;
+        if (!running)
+        {
+            offset.BeginAnimation(TranslateTransform.YProperty, null);
+            offset.Y = 0;
+            return;
+        }
+        offset.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation
+        {
+            From = 0,
+            To = -WelcomeBookFloatAmplitude,
+            Duration = TimeSpan.FromMilliseconds(WelcomeBookFloatHalfMs),
+            AutoReverse = true,
+            RepeatBehavior = RepeatBehavior.Forever,
+            EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut },
+        });
+    }
+
     private void RefreshWaitingAnimations()
     {
         foreach (var panel in waitingAnimations.ToList())
@@ -2132,6 +2244,7 @@ public partial class MainWindow : Window
     private void OnMotionSettingChanged(object? sender, EventArgs e)
     {
         if (!IsLoaded) return;
+        SyncWelcomeBookFloat();
         RefreshWaitingAnimations();
         composerFrame.Snap();
         chatAction.Settle();
@@ -2597,6 +2710,11 @@ public partial class MainWindow : Window
         foreach (var panel in waitingAnimations.ToList())
             for (int i = 1; i < panel.Children.Count; i++) panel.Children[i].BeginAnimation(OpacityProperty, null);
         waitingAnimations.Clear();
+        if (WelcomeBook.RenderTransform is TranslateTransform welcomeOffset)
+        {
+            welcomeOffset.BeginAnimation(TranslateTransform.YProperty, null);
+            welcomeOffset.Y = 0;
+        }
         Sharing.Close();
         reminderTimer.Stop();
         offlineTimer.Stop();

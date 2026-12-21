@@ -86,7 +86,8 @@ public partial class MarkdownView : UserControl
     {
         InitializeComponent();
         Loaded += (_, _) => RenderContent();
-        DocViewer.PreviewMouseDown += (_, _) => RestoreSelection();
+        DocViewer.PreviewMouseDown += DocumentPointerDown;
+        DocViewer.PreviewMouseLeftButtonUp += DocumentPointerUp;
         DocViewer.PreviewGotKeyboardFocus += (_, _) => RestoreSelection();
         DocViewer.PreviewKeyDown += (_, _) => RestoreSelection();
         Unloaded += (_, _) =>
@@ -101,6 +102,32 @@ public partial class MarkdownView : UserControl
     }
 
     private bool selectionDeferred;
+
+    /// <summary>
+    /// Raised with the text a left-button drag over the rendered document ended on, and with an
+    /// empty string when a new press starts or the document is replaced, so a host can show or
+    /// hide its own actions for the current selection.
+    /// </summary>
+    public event EventHandler<string>? SelectionSettled;
+
+    private void RaiseSelection(string text) => SelectionSettled?.Invoke(this, text);
+
+    private void DocumentPointerDown(object sender, MouseButtonEventArgs e)
+    {
+        RestoreSelection();
+        // A new press starts a new selection: drop the previous text so a stale action bar
+        // never quotes text the reader can no longer see highlighted.
+        RaiseSelection("");
+    }
+
+    private void DocumentPointerUp(object sender, MouseButtonEventArgs e)
+    {
+        var text = DocViewer.Visibility == Visibility.Visible && DocViewer.Document != null &&
+                   DocViewer.Selection is { } selection
+            ? selection.Text
+            : "";
+        RaiseSelection(text ?? "");
+    }
 
     private void RestoreSelection()
     {
@@ -136,6 +163,7 @@ public partial class MarkdownView : UserControl
         var styleKey = $"{Compact}|{InvertSurface}|{IsError}|{PlainMode}|{FontSize:F1}|{fgKey}";
         var signature = $"{styleKey}|{raw}";
         if (signature == lastSignature) return;
+        RaiseSelection("");
         pending?.Cancel();
         if (selectionDeferred)
         {
