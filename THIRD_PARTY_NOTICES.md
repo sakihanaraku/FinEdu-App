@@ -2,12 +2,14 @@
 
 FinEdu 使用以下第三方作品。感谢原作者的开源分享。
 
+应用内「设置 → 关于 FinEdu」页在「第三方许可」卡片中列出上述声明，并展示 FinEdu 本程序（MIT）与 Markdig、WpfMath / XamlMath.Shared、llama.cpp、.NET 8 / WPF 的许可证全文；正文存放于 `desktop\Licenses.cs`，更新许可或版本时须与本文档、`LICENSE` 及上游原文同步。
+
 思考档位滑块为项目自有 WPF 自绘设计，仅风格参考 Codex，不参考或移植其他开源项目，不包含外部代码、图片或素材。
 
 ## Markdig
 
 - 项目：<https://github.com/xoofx/markdig>
-- 版本：`1.5.0`（NuGet 包引用，见 `desktop\FinEduApp.csproj`）
+- 版本：`1.6.0`（NuGet 包引用，见 `desktop\FinEduApp.csproj`）
 - 许可：BSD-2-Clause License
 - 使用范围：在 `desktop\MarkdownRenderer.cs` 中解析 CommonMark / GFM（表格、任务列表、删除线、自动链接）与数学公式扩展语法。
 
@@ -15,7 +17,7 @@ FinEdu 使用以下第三方作品。感谢原作者的开源分享。
 
 - 项目：<https://github.com/ForNeVeR/wpf-math>
 - 版本：`2.1.0`（NuGet 包引用，见 `desktop\FinEduApp.csproj`）
-- 许可：MIT License；其内嵌的 Computer Modern 数学字体采用 SIL Open Font License 1.1（OFL-1.1）
+- 许可：MIT License；其内嵌的 Computer Modern 数学字体采用 Knuth License，`jlm_msam10.ttf` 采用 SIL Open Font License 1.1（OFL-1.1）
 - 使用范围：在 `desktop\LatexRenderer.cs` 中离线将 LaTeX 数学公式渲染为 WPF 矢量图形。
 
 ## llama.cpp

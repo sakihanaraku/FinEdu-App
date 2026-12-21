@@ -276,7 +276,9 @@ public partial class MainWindow : Window
         Motion.OnShow(Workflow, DeliveryPanel, PermissionCard, PermissionMenu, JumpToLatest, StudyNotice);
         Run.IsEnabledChanged += (_, e) => { if ((bool)e.NewValue) Motion.Enter(Run, 0, Motion.Feedback); };
         History.PreviewMouseLeftButtonDown += (_, _) => ShowTasks();
-        foreach (var button in new[] { NewTaskButton, SharingButton, Account, Settings })
+        AccountMenu.SettingsRequested += () => _ = OpenSettingsAsync();
+        AccountMenu.LogoutRequested += () => _ = LogoutAsync();
+        foreach (var button in new[] { NewTaskButton, SharingButton, Account })
         {
             button.RenderTransform = new TranslateTransform();
             button.MouseEnter += SidebarButtonHover;
@@ -284,9 +286,9 @@ public partial class MainWindow : Window
         }
         foreach (var element in new FrameworkElement[] { BrandDetails, HistoryHeader, ApiDetails, AccountName })
             element.RenderTransform = sidebarDetailOffset;
-        foreach (var element in new FrameworkElement[] { NewTaskText, SettingsText, SharingLabel, StudyDetails })
+        foreach (var element in new FrameworkElement[] { NewTaskText, SharingLabel, StudyDetails })
             element.RenderTransform = sidebarTextOffset;
-        foreach (var element in new FrameworkElement[] { NewTaskGlyph, SettingsGlyph, StudyGlyph })
+        foreach (var element in new FrameworkElement[] { NewTaskGlyph, StudyGlyph })
             element.RenderTransform = sidebarIconOffset;
         LayoutSidebar(1);
         History.AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler(HistoryScrolled));
@@ -392,7 +394,7 @@ public partial class MainWindow : Window
             ClearAccount();
             SetAccountState("登录已失效");
         }
-        Account.IsEnabled = Settings.IsEnabled = false;
+        Account.IsEnabled = false;
         try
         {
             // A fresh backend needs a new process session; a live one only needs the account again.
@@ -427,14 +429,13 @@ public partial class MainWindow : Window
         catch (Exception ex) when (!lifetime.IsCancellationRequested)
         {
             KeyState.Text = ex is ServiceError ? ex.Message : "本地服务启动失败，请检查依赖后重启。";
-            EmptyText.Text = "本地服务不可用，点击左下角「设置」重试";
+            EmptyText.Text = "本地服务不可用，点击左下角账户菜单中的「设置」重试";
             return false;
         }
         catch (Exception) when (lifetime.IsCancellationRequested) { return false; }
         finally
         {
             Account.IsEnabled = true;
-            Settings.IsEnabled = true;
             RefreshInput();
         }
     }
@@ -449,8 +450,7 @@ public partial class MainWindow : Window
             ClearAccount();
             SetAccountState("未登录");
             Account.IsEnabled = true;
-            Settings.IsEnabled = true;
-            KeyState.Text = "本地服务已断开，点击「设置」重试或重启应用。";
+            KeyState.Text = "本地服务已断开，点击左下角账户菜单中的「设置」重试或重启应用。";
         });
     }
 
@@ -628,7 +628,6 @@ public partial class MainWindow : Window
     {
         if (status == null) return Task.CompletedTask;
         Account.IsEnabled = true;
-        Settings.IsEnabled = true;
         if (service.Username is { } name) SetAccountState(name, $"已登录：{name}");
         else SetAccountState("未登录");
         if (service.Offline)
@@ -679,7 +678,7 @@ public partial class MainWindow : Window
         ClearAccount();
         ApplyAccountModes();
         SetAccountState("离线已锁定");
-        Account.IsEnabled = Settings.IsEnabled = true;
+        Account.IsEnabled = true;
         KeyState.Text = EmptyText.Text = "离线授权到期或无法验证，请点击账户重新登录。";
     }
 
@@ -707,7 +706,7 @@ public partial class MainWindow : Window
         selectedEffort = "none";
         if (status == null)
         {
-            SetModelState("本地服务已断开，点击「设置」重试或重启应用。", false, false, false);
+            SetModelState("本地服务已断开，点击左下角账户菜单中的「设置」重试或重启应用。", false, false, false);
             return;
         }
         if (!service.Offline && !status.Configured)
@@ -785,57 +784,31 @@ public partial class MainWindow : Window
         RefreshInput();
     }
 
-    private async void OpenAccount(object sender, RoutedEventArgs e)
+    private async void ToggleAccountMenu(object sender, RoutedEventArgs e)
     {
-        if (Sharing.IsVisible) ShowTasks();
         CancelSend();
+        // Signed out, auth lost or backend down: the account button reconnects / reopens login directly.
         if (status == null || service.AuthLost)
         {
+            if (Sharing.IsVisible) ShowTasks();
             if (!await ReconnectAsync() || status == null) return;
             await ShowStatusAsync();
             return;
         }
-        // Canceling the sign-in dialog keeps the current session.
-        try
-        {
-            var dialog = new LoginWindow(service, lifetime.Token, this, service.Username);
-            var result = dialog.ShowDialog();
-            if (dialog.LogoutRequested)
-            {
-                await LogoutAsync();
-                return;
-            }
-            if (result != true) return;
-            Account.IsEnabled = Settings.IsEnabled = false;
-            try
-            {
-                foreach (var entry in entries.Where(x => x.Active).ToList())
-                    ApplyUpdate(entry, new("", "cancelled", "", "已切换登录会话，任务已取消。"));
-                // A switch to offline mode can keep the same username but changes permissions.
-                if (activeAccount == service.Username) ResetAccountView();
-                status = new Status(false, false, false);
-                ApplyAccountModes();
-                if (activeAccount is not { } name) return;
-                SetAccountState(name, $"已登录：{name}");
-                KeyState.Text = "正在检查账户配置…";
-                var next = await service.Status(lifetime.Token);
-                if (activeAccount != name || !AccountCurrent || lifetime.IsCancellationRequested) return;
-                status = next;
-            }
-            finally { Account.IsEnabled = Settings.IsEnabled = true; }
-            await ShowStatusAsync();
-        }
-        catch (Exception ex) when (!lifetime.IsCancellationRequested)
-        {
-            KeyState.Text = ex is ServiceError ? ex.Message : "切换账户失败，请重试。";
-        }
-        catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+        AccountMenu.Toggle(Account);
+    }
+
+    private void WindowPreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.OemComma || Keyboard.Modifiers != ModifierKeys.Control) return;
+        e.Handled = true;
+        if (Account.IsEnabled) _ = OpenSettingsAsync();
     }
 
     private async Task LogoutAsync()
     {
+        AccountMenu.Close(animate: false);
         Account.IsEnabled = false;
-        Settings.IsEnabled = false;
         CancelSend();
         // Cancel local work before revoking the token: otherwise an in-flight request can
         // come back 401 and repaint the entry as an auth failure instead of a logout cancellation.
@@ -866,8 +839,9 @@ public partial class MainWindow : Window
         if (await ReconnectAsync() && status != null) await ShowStatusAsync();
     }
 
-    private async void OpenSettings(object sender, RoutedEventArgs e)
+    private async Task OpenSettingsAsync()
     {
+        AccountMenu.Close(animate: false);
         if (status == null || service.AuthLost)
         {
             if (Sharing.IsVisible) ShowTasks();
@@ -901,6 +875,7 @@ public partial class MainWindow : Window
     {
         var from = (double)GetValue(SidebarProgressProperty);
         sidebarCollapsed = !sidebarCollapsed;
+        AccountMenu.Close(animate: false);
         RefreshReminder();
         var label = sidebarCollapsed ? "展开侧栏" : "收起侧栏";
         SidebarToggle.ToolTip = label;
@@ -935,13 +910,13 @@ public partial class MainWindow : Window
         var visibility = open ? Visibility.Visible : Visibility.Collapsed;
         BrandDetails.Visibility = HistoryHeader.Visibility = HistoryArea.Visibility = ApiDetails.Visibility =
             AccountName.Visibility = visibility;
-        NewTaskText.Visibility = SettingsText.Visibility = SharingLabel.Visibility = StudyDetails.Visibility = visibility;
-        NewTaskGlyph.Visibility = SettingsGlyph.Visibility = StudyGlyph.Visibility =
+        NewTaskText.Visibility = SharingLabel.Visibility = StudyDetails.Visibility = visibility;
+        NewTaskGlyph.Visibility = StudyGlyph.Visibility =
             progress < .43 ? Visibility.Visible : Visibility.Collapsed;
 
         BrandDetails.Opacity = HistoryHeader.Opacity = HistoryArea.Opacity = ApiDetails.Opacity = AccountName.Opacity = detail;
-        NewTaskText.Opacity = SettingsText.Opacity = SharingLabel.Opacity = StudyDetails.Opacity = text;
-        NewTaskGlyph.Opacity = SettingsGlyph.Opacity = StudyGlyph.Opacity = icon;
+        NewTaskText.Opacity = SharingLabel.Opacity = StudyDetails.Opacity = text;
+        NewTaskGlyph.Opacity = StudyGlyph.Opacity = icon;
         // An invisible history must not keep keyboard or mouse focus while the rail is folded.
         HistoryArea.IsHitTestVisible = detail > .85;
         sidebarDetailOffset.X = Motion.Lerp(-5, 0, detail);

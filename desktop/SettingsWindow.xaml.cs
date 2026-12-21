@@ -344,10 +344,60 @@ public partial class SettingsWindow : Window
             "对话与任务记录只保存在内存中，关闭应用后即清空。"
         ]));
         panel.Children.Add(AboutCard(ink, muted, line, "第三方许可", [
-            "Markdown 与 LaTeX 渲染使用 Markdig、WpfMath 等开源组件，许可与来源说明见仓库 THIRD_PARTY_NOTICES.md。",
+            "本地离线问答基于 llama.cpp（上游标签 b6500，MIT License，Copyright (c) 2023-2024 The ggml authors）。FinEdu 的离线问答 worker（server-c/local-ai/main.c）为项目自研代码，通过私有管道调用并静态链接随仓的 llama.cpp / ggml 源码（server-c/third_party/llama.cpp）。",
+            "离线模型权重（GGUF）与推理引擎资产（CUDA、Vulkan 运行库等）由各自提供方另行许可，不适用 FinEdu 的 MIT 许可。",
+            "Markdown 与 LaTeX 渲染使用 Markdig、WpfMath / XamlMath.Shared 等开源组件；.NET 8 与 WPF 运行时由 .NET Foundation 以 MIT 许可发布。",
             "思考档位滑块为项目自有 WPF 自绘设计，仅风格参考 Codex，不参考或移植其他开源项目。"
         ]));
+        panel.Children.Add(new TextBlock
+        {
+            Text = "许可证全文", Margin = new Thickness(0, 20, 0, 4),
+            FontWeight = FontWeights.SemiBold, FontSize = 13, Foreground = ink
+        });
+        panel.Children.Add(new TextBlock
+        {
+            Text = "以下为本程序与各依赖程序的许可证原文，点击标题展开，可选中复制。来源与版本说明见仓库 THIRD_PARTY_NOTICES.md。",
+            Margin = new Thickness(0, 0, 0, 8), FontSize = 12, Foreground = muted, TextWrapping = TextWrapping.Wrap
+        });
+        for (var i = 0; i < Licenses.All.Length; i++)
+            panel.Children.Add(LicenseCard(Licenses.All[i], i, ink, muted));
         return panel;
+    }
+
+    private Expander LicenseCard(LicenseDocument doc, int index, Brush ink, Brush muted)
+    {
+        var header = new StackPanel();
+        header.Children.Add(new TextBlock { Text = doc.Title, FontWeight = FontWeights.SemiBold, FontSize = 13, Foreground = ink });
+        header.Children.Add(new TextBlock { Text = doc.License, Margin = new Thickness(0, 3, 0, 0), FontSize = 11.5, Foreground = muted });
+        var body = new TextBox
+        {
+            Text = doc.Body,
+            IsReadOnly = true,
+            IsReadOnlyCaretVisible = false,
+            AcceptsReturn = true,
+            BorderThickness = new Thickness(0),
+            Background = Brushes.Transparent,
+            Padding = new Thickness(0),
+            FontFamily = new FontFamily("Consolas"),
+            FontSize = 11.5,
+            Foreground = new SolidColorBrush(Color.FromRgb(0x3F, 0x59, 0x5E)),
+            TextWrapping = TextWrapping.Wrap,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            FocusVisualStyle = null
+        };
+        AutomationProperties.SetAutomationId(body, $"LicenseText{index}");
+        AutomationProperties.SetName(body, $"{doc.Title} 许可证全文");
+        var expander = new Expander
+        {
+            Style = (Style)FindResource("LicenseExpander"),
+            Header = header,
+            Content = body,
+            IsExpanded = false
+        };
+        AutomationProperties.SetAutomationId(expander, $"License{index}");
+        AutomationProperties.SetName(expander, $"{doc.Title}，{doc.License}");
+        return expander;
     }
 
     private static Border AboutCard(Brush ink, Brush muted, Brush line, string title, string[] lines)

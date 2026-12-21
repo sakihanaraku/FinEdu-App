@@ -10,6 +10,8 @@
 - **公网传输边界改为 TLS + HTTP/1.1**：不改现有授权、共享和上传路由；公网 TLS 在反向代理终止，C 整合服务端继续提供回环 HTTP/1.1。`server-c` 默认拒绝非回环明文绑定，只有显式 `--allow-insecure-http` 才可用于隔离测试。新增 [TLS + HTTP/1.1 公网部署说明](docs/tls-http11-deployment.md) 与反向代理验收清单。
 
 ### 改进
+- **关于 FinEdu 页补充 llama.cpp 声明与许可证全文**：「第三方许可」卡片新增 llama.cpp 声明（上游 b6500，MIT License，Copyright (c) 2023-2024 The ggml authors；自研离线问答 worker `server-c/local-ai/main.c` 通过私有管道调用并静态链接随仓源码 `server-c/third_party/llama.cpp`；模型权重与引擎资产另行许可），并新增「许可证全文」可折叠列表，逐项展示 FinEdu（本程序，MIT）、Markdig 1.6.0（BSD-2-Clause）、WpfMath 2.1.0 / XamlMath.Shared（MIT，含字体许可说明）、llama.cpp（MIT）与 .NET 8 / WPF（MIT）的原文，支持选中复制；新增 `desktop/Licenses.cs` 存放许可文本，`SettingsWindow.xaml` 新增 `LicenseExpander` 样式。同步修正 `THIRD_PARTY_NOTICES.md` 中 Markdig 版本（1.5.0 → 1.6.0）与 WpfMath 字体许可说明。
+- **账户菜单合并设置与退出登录**：侧栏底部不再单独显示「设置」按钮；点击左下角账户按钮弹出账户菜单，含「设置」（右侧提示 `Ctrl + ,`，窗口内按 `Ctrl + ,` 也可直接打开设置）与「退出登录」。选择「退出登录」会取消进行中的任务、清理该会话未完成的共享上传、清除本次运行的密钥状态并重新打开登录页（原切换账户对话框中的退出行为）；未登录、登录失效或本地服务断开时，点击账户按钮仍直接重连并重新打开登录页。新增 `desktop/AccountMenu.xaml(.cs)`（`AccountMenuSettings` / `AccountMenuLogout`）；`tests/ui_login.ps1`、`ui_key.ps1`、`ui_suggestion.ps1` 同步改为经账户菜单打开设置或退出登录。
 - **登录方式自动判定**：登录窗口移除登录方式下拉选择，固定以 `mode=auto` 登录；本机密码验证后对在线授权服务执行连接测试（`RemoteAuthority.reachable`），服务有响应则在线登录并刷新离线授权，无响应或确认时断线自动切换为离线登录（只读本机个人资料），均无本机有效离线授权时提示服务未响应且未授权。服务端明确撤销/拒绝不降级离线。显式登录模式保留在本地接口供兼容与回归测试。UI 回归改用受管离线夹具覆盖自动切换。
 - **离线登录学生端标签**：离线登录模式下学生端的「学习教练」标签显示为「基本问答」，登录在线后恢复「学习教练」；仅调整标签文案，模式与权限不变。
 - **学习提醒弹窗改版**：每日错题复习与周日周报提醒由系统标题栏 + 纯文本原文改为应用内风格弹窗（自绘标题栏、页头图标与来源标签、正文卡片、页脚提示与「标为已读」/「去讨论」按钮）；本机统计摘要与到期错题按条目卡片、事实行与提示框排版，已归档周报按 Markdown 渲染，Esc 关闭不写已读。

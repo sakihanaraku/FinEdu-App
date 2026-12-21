@@ -139,6 +139,27 @@ function Wait-Until([scriptblock]$check, [int]$seconds = 8) {
 
 function Click($id) { (Find-Control $id).GetCurrentPattern([InvokePattern]::Pattern).Invoke() }
 
+function Find-MenuItem($id) {
+    $filter = [PropertyCondition]::new([AutomationElement]::ProcessIdProperty, $app.Id)
+    $condition = [PropertyCondition]::new([AutomationElement]::AutomationIdProperty, $id)
+    foreach ($window in [AutomationElement]::RootElement.FindAll([TreeScope]::Children, $filter)) {
+        $item = $window.FindFirst([TreeScope]::Descendants, $condition)
+        if ($item -and !$item.Current.IsOffscreen) { return $item }
+    }
+}
+
+function Click-Menu($id) {
+    (Find-MenuItem $id).GetCurrentPattern([InvokePattern]::Pattern).Invoke()
+}
+
+function Logout {
+    # Settings and sign-out live in the account button's popup menu; signing out reopens the login dialog.
+    Click Account
+    $null = Wait-For { Find-MenuItem AccountMenuLogout } 'account menu logout'
+    Click-Menu AccountMenuLogout
+}
+
+
 function Sign-In($name, $password) {
     (Find-Control AccountBox).GetCurrentPattern([ValuePattern]::Pattern).SetValue($name)
     (Find-Control Password).GetCurrentPattern([ValuePattern]::Pattern).SetValue($password)
@@ -314,7 +335,7 @@ try {
         Test-Submission '学习教练' $true 'Give another example'
         Test-Submission '学习教练' $true 'SLOWTASK test cancellation' -Cancel
         Test-Submission '练习生成' $false 'Generate a second quiz'
-        Click Account
+        Logout
         $null = Wait-For { Find-Control Password } 'switch account'
         Sign-In teacher teacher
         $root = Wait-For { $w = Get-Root; if ($w -and $w.Current.Name -and !(Find-Control Password)) { $w } } 'teacher main window'
@@ -402,7 +423,7 @@ try {
     Save-Evidence '03-teacher-suggestion.png'
 
     # 8. Switching accounts clears every suggestion of the previous account.
-    Click Account
+    Logout
     $null = Wait-For { Find-Control Password } 'account dialog'
     Sign-In student student
     $root = Wait-For { $w = Get-Root; if ($w -and $w.Current.Name -and !(Find-Control Password)) { $w } } 'student window'
@@ -420,8 +441,10 @@ try {
     Assert-NoMarker
     Save-Evidence '04-student-suggestion.png'
 
-    # 9. Settings page and the toggle.
-    Click Settings
+    # 9. Settings page and the toggle (settings opens from the account button's menu).
+    Click Account
+    $null = Wait-For { Find-MenuItem AccountMenuSettings } 'account menu'
+    Click-Menu AccountMenuSettings
     $null = Wait-For { Find-Control SettingsNav } 'settings window'
     $settingsWindow = Wait-For { Get-SettingsWindow } 'settings window element' 15
     $windowInfo = @((Get-AppWindows) | ForEach-Object { "$($_.Current.Name)#$($_.Current.NativeWindowHandle)" }) -join ' | '

@@ -1,4 +1,4 @@
-# DeepSeek key management UI smoke. Run after a Release build, with FinEdu closed.
+﻿# DeepSeek key management UI smoke. Run after a Release build, with FinEdu closed.
 # Starts the real Release client against tests/key_mock.py in an isolated sandbox:
 # no network, fake keys only, isolated LOCALAPPDATA, screenshots written to -EvidenceDir.
 # This script is ASCII-only: Chinese UI states are matched via \uXXXX regex escapes and
@@ -176,6 +176,27 @@ function Test-SettingsShown {
 
 function Click($id) { (Find-Control $id).GetCurrentPattern([InvokePattern]::Pattern).Invoke() }
 
+function Find-MenuItem($id) {
+    $filter = [PropertyCondition]::new([AutomationElement]::ProcessIdProperty, $app.Id)
+    $condition = [PropertyCondition]::new([AutomationElement]::AutomationIdProperty, $id)
+    foreach ($window in [AutomationElement]::RootElement.FindAll([TreeScope]::Children, $filter)) {
+        $item = $window.FindFirst([TreeScope]::Descendants, $condition)
+        if ($item -and !$item.Current.IsOffscreen) { return $item }
+    }
+}
+
+function Click-Menu($id) {
+    (Find-MenuItem $id).GetCurrentPattern([InvokePattern]::Pattern).Invoke()
+}
+
+function Logout {
+    # Settings and sign-out live in the account button's popup menu; signing out reopens the login dialog.
+    Click Account
+    $null = Wait-For { Find-MenuItem AccountMenuLogout } 'account menu logout'
+    Click-Menu AccountMenuLogout
+}
+
+
 function Set-Text([string]$id, [string]$text) {
     $control = $null
     $deadline = [DateTime]::UtcNow.AddSeconds(15)
@@ -293,7 +314,9 @@ function Assert-NoKeyLeak {
 }
 
 function Open-Settings {
-    Click Settings
+    Click Account
+    $null = Wait-For { Find-MenuItem AccountMenuSettings } 'account menu'
+    Click-Menu AccountMenuSettings
     $null = Wait-For { (Is-Shown SettingsNav) -and (Is-Shown KeyStateLabel) } 'key settings page' 20
     $script:settingsWindow = Wait-For { Get-SettingsWindow } 'settings window element' 15
 }
@@ -333,7 +356,7 @@ function Open-Main([string]$account) {
         Start-Sleep -Milliseconds 120
     }
     if ((Control-Name Account) -notlike "*$account*") { throw "Session $account did not appear: $(Control-Name Account)" }
-    $null = Wait-For { Control-Enabled Settings } 'settings button enabled'
+    $null = Wait-For { Control-Enabled Account } 'account button enabled'
 }
 
 Initialize-Sandbox
@@ -527,8 +550,8 @@ try {
     Close-Settings
 
     # Built-in demo account (teacher/teacher, public password) shows the personal-key risk hint.
-    Click Account
-    $null = Wait-For { (Is-Shown AccountBox) -and (Is-Shown Password) } 'account switch dialog'
+    Logout
+    $null = Wait-For { (Is-Shown AccountBox) -and (Is-Shown Password) } 'login dialog after logout'
     Sign-In 'teacher' 'teacher'
     Open-Main 'teacher'
     Open-Settings

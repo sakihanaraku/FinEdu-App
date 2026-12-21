@@ -2,7 +2,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="FinEdu · AI 教育工作台"
         WindowStartupLocation="CenterScreen" Width="1160" Height="790" MinWidth="950" MinHeight="660"
         FontFamily="Microsoft YaHei UI" FontSize="14" Foreground="{StaticResource Ink}" Background="#F3F6F6"
-        xmlns:local="clr-namespace:FinEduApp" Loaded="OnLoaded" Closed="OnClosed">
+        xmlns:local="clr-namespace:FinEduApp" Loaded="OnLoaded" Closed="OnClosed" PreviewKeyDown="WindowPreviewKeyDown">
     <WindowChrome.WindowChrome>
         <WindowChrome CaptionHeight="60" GlassFrameThickness="1" UseAeroCaptionButtons="False"/>
     </WindowChrome.WindowChrome>
@@ -384,9 +384,9 @@
                     <TextBlock x:Name="ApiTitle" Text="DeepSeek API" FontFamily="Segoe UI" Foreground="White" FontWeight="SemiBold"/>
                     <TextBlock x:Name="KeyState" Text="正在连接本地服务…" TextWrapping="Wrap" Foreground="#BCD1D2" FontSize="12" Margin="0,5,0,12"/>
                 </StackPanel>
-                <Button x:Name="Account" Click="OpenAccount" IsEnabled="False" Background="#21474E" BorderThickness="0" Foreground="White"
-                        Height="44" Padding="10,0,0,0" Margin="0,0,0,8" ToolTip="当前登录账户；点击切换账户。本地服务断开或登录失效时，点击重新连接或重新登录"
-                        AutomationProperties.Name="正在登录…" HorizontalContentAlignment="Left">
+                <Button x:Name="Account" Click="ToggleAccountMenu" IsEnabled="False" Background="#21474E" BorderThickness="0" Foreground="White"
+                        Height="44" Padding="10,0,0,0" Margin="0,0,0,8" ToolTip="当前登录账户；点击打开账户菜单（设置、退出登录）。本地服务断开或登录失效时，点击重新连接或重新登录"
+                        AutomationProperties.Name="正在登录…" AutomationProperties.HelpText="打开账户菜单" HorizontalContentAlignment="Left">
                     <Button.Template>
                         <ControlTemplate TargetType="Button">
                             <Border x:Name="Surface" Background="{TemplateBinding Background}" CornerRadius="10" Padding="{TemplateBinding Padding}">
@@ -408,25 +408,8 @@
                         <TextBlock x:Name="AccountName" Margin="9,0,0,0" VerticalAlignment="Center" FontSize="14" FontWeight="SemiBold" Foreground="White" Text="正在登录…"/>
                     </StackPanel>
                 </Button>
-                <Button x:Name="Settings" Click="OpenSettings" IsEnabled="False" Background="#21474E" BorderThickness="0" Foreground="White"
-                        Height="44" Padding="0" ToolTip="设置" AutomationProperties.Name="设置">
-                    <Button.Template>
-                        <ControlTemplate TargetType="Button">
-                            <Border x:Name="Surface" Background="{TemplateBinding Background}" CornerRadius="10" Padding="{TemplateBinding Padding}">
-                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                            </Border>
-                            <ControlTemplate.Triggers>
-                                <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Surface" Property="Background" Value="#2A5961"/></Trigger>
-                                <Trigger Property="IsPressed" Value="True"><Setter TargetName="Surface" Property="Opacity" Value="0.85"/></Trigger>
-                                <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Surface" Property="Opacity" Value="0.6"/></Trigger>
-                            </ControlTemplate.Triggers>
-                        </ControlTemplate>
-                    </Button.Template>
-                    <Grid>
-                        <TextBlock x:Name="SettingsGlyph" Text="&#xE713;" FontFamily="Segoe MDL2 Assets" FontSize="18" Foreground="White" VerticalAlignment="Center" HorizontalAlignment="Center" Opacity="0"/>
-                        <TextBlock x:Name="SettingsText" Text="设置" VerticalAlignment="Center" Foreground="White"/>
-                    </Grid>
-                </Button>
+                <!-- Settings and sign-out live in the account button's popup menu. -->
+                <local:AccountMenu x:Name="AccountMenu"/>
             </StackPanel>
         </Grid>
         <!-- Span both columns so the rail's animated width never remeasures the document. -->

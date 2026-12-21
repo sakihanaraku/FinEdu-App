@@ -77,6 +77,17 @@ function Click($id) {
     (Find-Control $id).GetCurrentPattern([InvokePattern]::Pattern).Invoke()
 }
 
+function Click-Menu($id) {
+    (Find-MenuItem $id).GetCurrentPattern([InvokePattern]::Pattern).Invoke()
+}
+
+function Logout {
+    # Settings and sign-out live in the account button's popup menu; signing out reopens the login dialog.
+    Click Account
+    $null = Wait-For { Find-MenuItem AccountMenuLogout } 'account menu logout'
+    Click-Menu AccountMenuLogout
+}
+
 function Find-MenuItem($id) {
     $filter = [PropertyCondition]::new([AutomationElement]::ProcessIdProperty, $app.Id)
     $condition = [PropertyCondition]::new([AutomationElement]::AutomationIdProperty, $id)
@@ -180,7 +191,7 @@ function Assert-Sidebar([bool]$collapsed) {
             [math]::Abs($r.Top + $r.Height/2 - $window.Top - $window.Height/2) -le 2
     } "sidebar width and vertical center: $expectedName"
     if ($collapsed) {
-        foreach ($id in 'NewTaskButton','Account','Settings') {
+        foreach ($id in 'NewTaskButton','Account') {
             $rect = (Find-Control $id).Current.BoundingRectangle
             if ($rect.Width -le 0 -or [math]::Abs($rect.Width - $rect.Height) -gt 1) {
                 throw "Not a square sidebar button: $id"
@@ -423,7 +434,7 @@ function Test-Sharing {
     Click ShareCancel
     (Find-Control ShareMine).GetCurrentPattern([TogglePattern]::Pattern).Toggle()
     $null = Wait-For { (Is-Shown Download_lesson) -and !(Is-Shown Download_notes) } 'teacher only'
-    Click Account
+    Logout
     $null = Wait-For { Find-Control Password } 'switch user'
     Sign-In student student
     $null = Wait-For { (Find-Control Account).Current.Name -eq '已登录：student' } 'student'
@@ -724,15 +735,13 @@ print(b64url_encode(public))
     Enable-Delegation
     Click Example
     Click Account
-    $null = Wait-For { Find-Control CancelButton } 'account dialog'
-    Click CancelButton
-    $null = Wait-For { (Find-Control Account).Current.IsEnabled -and !(Find-Control CancelButton) } 'cancel switch'
-    if ((Find-Control Account).Current.Name -ne '已登录：teacher') { throw 'Canceled switch changed session.' }
-
-    # Logout from the switch dialog cancels work, clears the key state and reopens the login dialog.
+    $null = Wait-For { Find-MenuItem AccountMenuSettings } 'account menu'
     Click Account
-    $null = Wait-For { (Is-Shown LogoutButton) -and (Is-Shown CancelButton) -and (Is-Shown Password) } 'switch dialog with logout'
-    Click LogoutButton
+    $null = Wait-For { !(Find-MenuItem AccountMenuSettings) } 'account menu dismissed'
+    if ((Find-Control Account).Current.Name -ne '已登录：teacher') { throw 'Closing the account menu changed session.' }
+
+    # Logout from the account menu cancels work, clears the key state and reopens the login dialog.
+    Logout
     $null = Wait-For {
         (Is-Shown Password) -and (Find-Control LoginButton).Current.IsEnabled -and
             (Find-Control CancelButton).Current.IsEnabled -and !(Is-Shown LogoutButton) -and
@@ -764,7 +773,7 @@ print(b64url_encode(public))
         throw 'Relogin did not restore the tutor composer.'
     }
 
-    Click Account
+    Logout
     $null = Wait-For { Find-Control Password } 'switch login'
     Sign-In student student
     $null = Wait-For { (Find-Control Account).Current.Name -eq '已登录：student' } 'student session'
@@ -835,7 +844,7 @@ print(b64url_encode(public))
     Click BackToTasks
     $studentModes[1].GetCurrentPattern([SelectionItemPattern]::Pattern).Select()
     $null = Wait-For { (Find-Control Question).Current.Name -eq '想练习哪些知识点？' } 'student quiz mode'
-    Click Account
+    Logout
     $null = Wait-For { Find-Control Password } 'switch back'
     Sign-In teacher teacher
     $null = Wait-For { (Find-Control Account).Current.Name -eq '已登录：teacher' } 'teacher restored'
