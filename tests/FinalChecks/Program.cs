@@ -72,6 +72,7 @@ internal static partial class Program
             Test("C: notebook loads a second page and rejects duplicate tag names in the inline manager", NotebookPaginationAndDuplicateTags);
             Test("C: confirmed notebook edits are read back after closing and reopening the isolated window", NotebookRestartReadback);
             Test("C: notebook source jump opens the exact original turn; invalid source never jumps elsewhere", NotebookSourceJumpAndInvalidation);
+            Test("merge: measured usage and an exact selection quote coexist in the coach composer", MergedUsageAndQuoteCoexist);
             Test("phase 6 visual evidence: real WPF layout rendered in MainWindow to local PNGs", VisualEvidenceScreenshots);
             shell.Close();
             app.Shutdown();
@@ -275,8 +276,9 @@ internal static partial class Program
             new MsgSpec("user", "请解释复利", "coach", "学习教练", "turn-1"),
             new MsgSpec("assistant", "复利是把利息计入本金。", "coach", "学习教练", "turn-1"));
         var jobInfo = Product.GetType("FinEduApp.JobInfo", true)!;
+        // JobInfo 在合并后同时保留 LocalProfile、Usage、Meta、Studio 与 StudioError。
         SetField(conv.Entry, "info", Activator.CreateInstance(jobInfo,
-            new object?[] { "turn-1", "completed", "复利是把利息计入本金。", "", null, null, null, null, null, null, null, null })!);
+            new object?[] { "turn-1", "completed", "复利是把利息计入本金。", "", null, null, null, null, null, null, null, null, null })!);
         var export = (Button)s.Main.FindName("ExportConversation")!;
         Assert(export.Visibility != Visibility.Visible && !export.IsEnabled, "unlinked conversation must not offer export");
 
@@ -444,7 +446,7 @@ internal static partial class Program
 
     private static void SelectedLocalImage()
     {
-        var folder = Path.Combine(RepoRoot(), "desktop", "obj", "final-proof", "image-fixtures");
+        var folder = Path.Combine(ProofRoot(), "image-fixtures");
         Directory.CreateDirectory(folder);
         var imagePath = Path.Combine(folder, "answer-" + Guid.NewGuid().ToString("N") + ".png");
         var unpickedPath = Path.Combine(folder, "not-picked-" + Guid.NewGuid().ToString("N") + ".png");
@@ -963,9 +965,59 @@ internal static partial class Program
         Assert(host.Visibility != Visibility.Visible && prompt.Text == "未发送的原聊天草稿" && ReferenceEquals(((ListBox)s.Main.FindName("History")!).SelectedItem, conv.Entry), "returning from notebook must keep draft and selected conversation");
     }
 
+    private static void MergedUsageAndQuoteCoexist()
+    {
+        using var s = new UiSession(false);
+        var conv = s.AddConversation("请解释复利。",
+            new MsgSpec("user", "请解释复利。", "coach", "学习教练", "turn-merged-usage"),
+            new MsgSpec("assistant", "前文略。复利是把利息计入本金，再计算下一期。后文略。", "coach", "学习教练", "turn-merged-usage"));
+        var usageType = Product.GetType("FinEduApp.JobUsage", true)!;
+        var usage = Activator.CreateInstance(usageType,
+            new object?[] { 2L, 1000L, 200L, 1200L, 600L, 400L, true, 50L, 1000L, 128000 })!;
+        var jobInfo = Product.GetType("FinEduApp.JobInfo", true)!;
+        SetField(conv.Entry, "info", Activator.CreateInstance(jobInfo, new object?[] {
+            "turn-merged-usage", "completed", "前文略。复利是把利息计入本金，再计算下一期。后文略。", "",
+            null, null, null, null, null, usage, null, null, null })!);
+        s.Select(conv);
+        Invoke(s.Main, "Render");
+        Pump(180);
+        var bar = (Border)s.Main.FindName("UsageBar")!;
+        var composer = (Border)s.Main.FindName("Composer")!;
+        var area = (Grid)s.Main.FindName("TaskArea")!;
+        string Text(string name) => ((TextBlock)s.Main.FindName(name)!).Text;
+        Assert(bar.IsVisible && composer.IsAncestorOf(bar), "measured usage must be visible inside the merged coach composer");
+        Assert(Text("UsageActivity").EndsWith(" 2 步", StringComparison.Ordinal) &&
+               Text("UsageVolume") == "1.2K tok · 缓存命中 60%" && Text("UsageContext") == "上下文 0.8%",
+            $"merged usage did not reflect the measured job: {Text("UsageActivity")} / {Text("UsageVolume")} / {Text("UsageContext")}");
+        var view = s.ViewFor(conv, 1);
+        SelectPhrase(view, "再计算下一期");
+        WaitFor(() => ((Border)s.Main.FindName("SelectionToolbar")!).Visibility == Visibility.Visible,
+            "selection toolbar missing while usage is visible");
+        Assert(bar.IsVisible && Text("UsageVolume") == "1.2K tok · 缓存命中 60%", "selecting a phrase must not hide or reset measured usage");
+        Click((Button)s.Main.FindName("AddSelectionQuote")!);
+        Pump(160);
+        var quote = (Border)s.Main.FindName("QuoteBar")!;
+        Assert(quote.IsVisible && ((TextBlock)s.Main.FindName("QuotePreview")!).Text == "再计算下一期",
+            "exact half sentence did not become the pending quote");
+        Rect R(FrameworkElement element)
+        {
+            var origin = element.TranslatePoint(new Point(0, 0), area);
+            return new Rect(origin.X, origin.Y, element.ActualWidth, element.ActualHeight);
+        }
+        var cr = R(composer);
+        var qr = R(quote);
+        var ur = R(bar);
+        Assert(qr.Top >= cr.Top - 1 && ur.Bottom <= cr.Bottom + 1, "quote and usage must both remain inside the composer card");
+        Assert(qr.Bottom <= ur.Top + 1, $"quote row must not overlap usage: quote.bottom={qr.Bottom:0.#}, usage.top={ur.Top:0.#}");
+        var shots = Path.Combine(ProofRoot(), "screenshots");
+        Directory.CreateDirectory(shots);
+        PrepareVisibleShot(s.Main);
+        SaveVisualPng(s.Main, Path.Combine(shots, "08-merged-usage-and-quote.png"));
+    }
+
     private static void VisualEvidenceScreenshots()
     {
-        var shots = Path.Combine(RepoRoot(), "desktop", "obj", "final-proof", "screenshots");
+        var shots = Path.Combine(ProofRoot(), "screenshots");
         Directory.CreateDirectory(shots);
         string Shot(string name) => Path.Combine(shots, name);
         object Summary(string id, string subject, string stage, string topic)
@@ -1071,7 +1123,7 @@ internal static partial class Program
                 new MsgSpec("assistant", "复利是把利息计入本金。", "coach", "学习教练", "turn-1"));
             var jobInfo = Product.GetType("FinEduApp.JobInfo", true)!;
             SetField(conv.Entry, "info", Activator.CreateInstance(jobInfo,
-                new object?[] { "turn-1", "completed", "复利是把利息计入本金。", "", null, null, null, null, null, null, null, null })!);
+                new object?[] { "turn-1", "completed", "复利是把利息计入本金。", "", null, null, null, null, null, null, null, null, null })!);
             var link = typeof(MainWindow).GetMethod("Phase2LinkFor", AnyInstance)!.Invoke(s.Main, new[] { conv.Entry })!;
             SetField(link, "SessionId", "session-fixture-1");
             s.Select(conv);
@@ -1653,6 +1705,19 @@ internal static partial class Program
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
         while (dir != null && !File.Exists(Path.Combine(dir.FullName, "desktop", "App.xaml"))) dir = dir.Parent;
         return dir?.FullName ?? throw new Exception("repo root not found");
+    }
+
+    /// <summary>
+    /// 证据默认仍落在旧位置；合并验收显式指定新目录，避免覆盖既有六阶段截图。
+    /// </summary>
+    private static string ProofRoot()
+    {
+        var configured = Environment.GetEnvironmentVariable("FINEDU_PROOF_DIR");
+        var root = string.IsNullOrWhiteSpace(configured)
+            ? Path.Combine(RepoRoot(), "desktop", "obj", "final-proof")
+            : Path.GetFullPath(configured);
+        Directory.CreateDirectory(root);
+        return root;
     }
 
     private static void Pump(int ms)

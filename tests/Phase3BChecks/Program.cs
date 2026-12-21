@@ -259,7 +259,8 @@ internal static class Program
         Assert((string?)GetProp(source, "Question") == prompt, "source question must be the original question");
         Assert(!string.IsNullOrWhiteSpace((string?)GetProp(source, "At")), "source time must be set");
         var meta = (TextBlock)s.Main.FindName("ExcerptSourceMeta")!;
-        Assert(meta.Text.Contains("第 1 轮") && meta.Text.Contains("消息 2"), "source summary must show round/message: " + meta.Text);
+        // The merged UI uses upstream's 回答 wording for the source message ordinal.
+        Assert(meta.Text.Contains("第 1 轮") && meta.Text.Contains("回答 2"), "source summary must show round/answer: " + meta.Text);
         Assert((meta.ToolTip?.ToString() ?? "").Contains((string)GetProp(conv.Entry, "ConversationId")!), "full source tooltip must expose session id");
         Assert(((TextBlock)s.Main.FindName("ExcerptQuestion")!).Text == "原问题：" + prompt, "original question must be visible");
 

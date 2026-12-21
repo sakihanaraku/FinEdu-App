@@ -2138,8 +2138,12 @@ internal static class Program
                     var gap = Top(bar) - Top(composer) - composer.ActualHeight;
                     Assert(bar.Parent == area && gap >= 0 && gap <= 8, $"usage should sit under the input, gap={gap}");
                 }
-                Assert(mode == 3 ? Top(bar) + bar.ActualHeight <= Top(result) : Top(result) < Top(composer),
-                    "usage must not overlap the result or move the chat composer above it");
+                // FinEdu keeps every action in the shared conversation layout (upstream only
+                // used it for tutor/coach), so quiz/task modes also have the composer below
+                // the timeline and must keep the usage row outside it without overlap.
+                Assert(Top(result) + result.ActualHeight <= Top(composer) + 1 &&
+                       (!bar.IsAncestorOf(result) || Top(bar) + bar.ActualHeight <= Top(result)),
+                    "usage must not overlap the conversation or move the shared composer above it");
                 Assert(Text("UsageActivity") == "1 轮 · 2 步" && Text("UsageVolume") == "1.2K tok · 缓存命中 60%" &&
                        Text("UsageContext") == "上下文 0.8%", "usage metrics do not match the selected entry");
                 Assert(main.FindName("UsageButton") == null && main.FindName("UsagePopup") == null,
