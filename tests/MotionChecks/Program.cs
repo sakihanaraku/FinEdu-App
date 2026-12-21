@@ -72,6 +72,7 @@ internal static class Program
             WarmUp();
 
             if (args.Contains("--profile")) Test("workspace, articles, sidebar, rapid changes and delivery", ProfileWorkspace);
+            else if (args.Contains("--usage")) Test("usage sits inside the coach composer and below other composers", InlineUsageFollowsComposer);
             else RunAll();
 
             window.Close();
@@ -2077,8 +2078,87 @@ internal static class Program
         });
 
         Test("chat actions menu uses the rounded FinEdu style and keeps its actions", ChatActionsMenuUsesTheme);
+        Test("usage sits inside the coach composer and below other composers", InlineUsageFollowsComposer);
 
         Test("sharing filters keep displayed results until their replacement arrives", SharingFiltersDoNotFlash);
+    }
+
+    private static void InlineUsageFollowsComposer()
+    {
+        var windowType = typeof(MainWindow);
+        using var service = new Backend();
+        var main = new MainWindow(service, new Status(true, false, false));
+        try
+        {
+            main.Loaded -= (RoutedEventHandler)windowType.GetMethod("OnLoaded", InstanceAny | BindingFlags.DeclaredOnly)!
+                .CreateDelegate(typeof(RoutedEventHandler), main);
+            windowType.GetField("activeAccount", InstanceAny)!.SetValue(main, "student");
+            typeof(Backend).GetProperty("Username", InstanceAny)!.SetValue(service, "student");
+            main.WindowStartupLocation = WindowStartupLocation.Manual;
+            main.Left = window.Left;
+            main.Top = window.Top;
+            main.ShowActivated = main.ShowInTaskbar = false;
+            main.Opacity = .02;
+            main.Show();
+            Pump(180);
+
+            var composer = (Border)main.FindName("Composer");
+            var bar = (Border)main.FindName("UsageBar");
+            var area = (Grid)main.FindName("TaskArea");
+            var result = (Border)main.FindName("ResultArea");
+            var modes = (UniformGrid)main.FindName("Modes");
+            var options = (Mode[])windowType.GetField("Options", StaticAny)!.GetValue(null)!;
+            var render = windowType.GetMethod("RenderUsage", InstanceAny)!;
+            Entry EntryFor(int mode, JobUsage? usage)
+            {
+                var entry = new Entry(options[mode], "测试", "student");
+                if (entry.IsConversation) entry.Messages.Add(new ChatMessage("user", "测试"));
+                entry.Update(new JobInfo("test-job", "completed", "完成", "", Usage: usage));
+                return entry;
+            }
+            double Top(FrameworkElement element) => element.TranslatePoint(new Point(), area).Y;
+            string Text(string name) => ((TextBlock)main.FindName(name)).Text;
+            var usage = new JobUsage(2, 1000, 200, 1200, 600, 400, true, 50, 1000, 128000);
+            var slot = (Grid)main.FindName("SendStopSlot");
+            foreach (var mode in new[] { 3, 1, 0, 1, 3, 1 })
+            {
+                ((RadioButton)modes.Children[mode]).IsChecked = true;
+                render.Invoke(main, new[] { EntryFor(mode, usage) });
+                Pump(240);
+                Assert(bar.IsVisible && bar.ActualHeight > 0, "usage is missing after a mode change");
+                if (mode == 1)
+                {
+                    Assert(composer.IsAncestorOf(bar) && Top(bar) >= Top(slot) + slot.ActualHeight &&
+                           Top(bar) + bar.ActualHeight < Top(composer) + composer.ActualHeight,
+                        "coach usage should fit between the toolbar and the inner bottom edge");
+                    main.Width = main.MinWidth;
+                }
+                else
+                {
+                    var gap = Top(bar) - Top(composer) - composer.ActualHeight;
+                    Assert(bar.Parent == area && gap >= 0 && gap <= 8, $"usage should sit under the input, gap={gap}");
+                }
+                Assert(mode == 3 ? Top(bar) + bar.ActualHeight <= Top(result) : Top(result) < Top(composer),
+                    "usage must not overlap the result or move the chat composer above it");
+                Assert(Text("UsageActivity") == "1 轮 · 2 步" && Text("UsageVolume") == "1.2K tok · 缓存命中 60%" &&
+                       Text("UsageContext") == "上下文 0.8%", "usage metrics do not match the selected entry");
+                Assert(main.FindName("UsageButton") == null && main.FindName("UsagePopup") == null,
+                    "usage should no longer require opening a popup");
+            }
+            render.Invoke(main, new[] { EntryFor(1, null) });
+            Assert(Text("UsageVolume") == "Token — · 缓存命中 —" && Text("UsageContext") == "上下文 —",
+                "missing usage must not reuse another task's counts or show a false zero");
+            var heightWithUsage = composer.ActualHeight;
+            render.Invoke(main, new object?[] { null });
+            Pump(240);
+            Assert(bar.Visibility == Visibility.Collapsed && composer.ActualHeight < heightWithUsage,
+                "an empty coach composer should not reserve a usage row");
+        }
+        finally
+        {
+            main.Close();
+            Pump(40);
+        }
     }
 
     private static void ChatActionsMenuUsesTheme()

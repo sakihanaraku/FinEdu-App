@@ -177,7 +177,6 @@ public partial class MainWindow : Window
     private Status? status;
     private bool teacher;
     private string? activeAccount;
-    private Entry? usageEntry;
     // The login dialog can replace the backend token before the main view has rebound.
     private bool AccountCurrent => activeAccount != null && activeAccount == service.Username && !service.AuthLost;
     private bool ActiveStudent => AccountCurrent && service.IsStudent;
@@ -236,7 +235,6 @@ public partial class MainWindow : Window
         Motion.AnimationSettingChanged += OnMotionSettingChanged;
         Activated += (_, _) => RefreshWaitingAnimations();
         Deactivated += (_, _) => RefreshWaitingAnimations();
-        Deactivated += (_, _) => UsagePopup.IsOpen = false;
         StateChanged += (_, _) => RefreshWaitingAnimations();
         suggestionSettings = SuggestionSettings.Load();
         Prompt.AddHandler(TextCompositionManager.PreviewTextInputStartEvent,
@@ -253,7 +251,6 @@ public partial class MainWindow : Window
         PreviewMouseDown += (_, _) =>
         {
             if (!PermissionMenu.IsMouseOver && !PermissionPill.IsMouseOver) ClosePermissions();
-            if (UsagePopup.IsOpen && !UsageButton.IsMouseOver) UsagePopup.IsOpen = false;
         };
         TaskArea.SizeChanged += ResizeDraft;
         Composer.SizeChanged += ResizeDraft;
@@ -810,12 +807,6 @@ public partial class MainWindow : Window
 
     private void WindowPreviewKeyDown(object sender, KeyEventArgs e)
     {
-        if (e.Key == Key.Escape && UsagePopup.IsOpen)
-        {
-            UsagePopup.IsOpen = false;
-            e.Handled = true;
-            return;
-        }
         if (e.Key != Key.OemComma || Keyboard.Modifiers != ModifierKeys.Control) return;
         e.Handled = true;
         if (Account.IsEnabled) _ = OpenSettingsAsync();
@@ -1562,6 +1553,17 @@ public partial class MainWindow : Window
         bool coach = mode.Code == "coach";
         bool conversation = Conversational;
         bool signedIn = activeAccount != null;
+        // Offline Q&A reuses CoachMode but keeps its external usage row.
+        bool insideCoach = coach && !service.Offline;
+        var usageHost = insideCoach ? ComposerContent : TaskArea;
+        if (UsageBar.Parent != usageHost)
+        {
+            ((Grid)UsageBar.Parent).Children.Remove(UsageBar);
+            usageHost.Children.Add(UsageBar);
+        }
+        Grid.SetRow(UsageBar, insideCoach ? 4 : conversation ? 7 : 3);
+        UsageBar.Margin = new Thickness(0, 5, 0, conversation ? 0 : 11);
+
         TaskQuestion.Visibility = ClearButton.Visibility = TaskEmptyIcon.Visibility =
             conversation ? Visibility.Collapsed : Visibility.Visible;
         ChatActions.Visibility = ChatWelcome.Visibility = ChatExamples.Visibility =
@@ -1969,7 +1971,7 @@ public partial class MainWindow : Window
         ResultHeader.Visibility = conversationIdle ? Visibility.Collapsed : Visibility.Visible;
         ResultTitle.Text = conversation ? item!.Title : "生成结果";
         ResultStatus.Text = item?.Label ?? "";
-        RenderUsage(item, conversationIdle);
+        RenderUsage(item);
         bool canStop = item?.Info.State is "queued" or "running";
         Stop.Visibility = !conversation && canStop ? Visibility.Visible : Visibility.Collapsed;
         chatAction.Sync(conversation, canStop);
@@ -2028,79 +2030,57 @@ public partial class MainWindow : Window
     private static string FormatPercent(double ratio) =>
         (ratio * 100).ToString("0.#", CultureInfo.InvariantCulture) + "%";
 
-    private void RenderUsage(Entry? item, bool conversationIdle)
+    private void RenderUsage(Entry? item)
     {
-        if (!ReferenceEquals(usageEntry, item))
-        {
-            UsagePopup.IsOpen = false;
-            usageEntry = item;
-        }
-        var visible = item != null && !conversationIdle;
-        UsageButton.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
-        if (!visible)
-        {
-            UsageSummary.Visibility = Visibility.Collapsed;
-            UsagePopup.IsOpen = false;
-            return;
-        }
-        var usage = item!.Usage;
-        var conversation = item.IsConversation;
-        var rounds = item.Rounds;
+        UsageBar.Visibility = item == null ? Visibility.Collapsed : Visibility.Visible;
+        if (item == null) return;
+
+        var usage = item.Usage;
         var total = usage.TotalTokens;
         var rate = usage.CacheHitRate;
         var context = usage.LastPromptTokens;
         var window = usage.ContextWindow is > 0 ? usage.ContextWindow : null;
-        var tokens = total > 0 ? FormatTokens(total) : "—";
-        var cache = rate is { } hit ? FormatPercent(hit) : "—";
-        var contextText = context > 0
-            ? window is { } limit
-                ? $"{FormatTokens(context)} / {FormatTokens(limit)} ({FormatPercent((double)context / limit)})"
-                : $"{FormatTokens(context)} tokens"
-            : "—";
-        var summary = $"{rounds} 轮 · {usage.Steps} 步 · 用量 {tokens} · 命中 {cache} · 上下文 {contextText}";
-        UsageSummary.Text = summary;
-        UsageSummary.ToolTip = summary;
-        UsageSummary.Visibility = Visibility.Visible;
+        double? occupancy = context > 0 && window is { } limit ? (double)context / limit : null;
 
-        UsageScope.Text = conversation ? "当前会话" : "单次任务";
-        UsageRounds.Text = rounds.ToString(CultureInfo.InvariantCulture);
-        UsageRoundsDetail.Text = conversation ? "对话轮次" : "单次任务";
-        UsageSteps.Text = usage.Steps.ToString("N0", CultureInfo.InvariantCulture);
-        UsageStepsDetail.Text = "模型调用";
-        UsageTokens.Text = tokens;
-        UsageTokensDetail.Text = total > 0
+        UsageActivity.Text = $"{item.Rounds} 轮 · {usage.Steps} 步";
+        UsageActivity.ToolTip = item.IsConversation
+            ? "当前会话的对话轮次和模型调用次数（包含子代理及汇总调用）"
+            : "本次任务的轮次和模型调用次数（包含子代理及汇总调用）";
+
+        var tokens = total > 0 ? $"{FormatTokens(total)} tok" : "Token —";
+        var cache = rate is { } hit ? FormatPercent(hit) : "—";
+        UsageVolume.Text = $"{tokens} · 缓存命中 {cache}";
+        var tokenDetail = total > 0
             ? $"输入 {FormatTokens(usage.PromptTokens)} · 输出 {FormatTokens(usage.CompletionTokens)}"
-            : item.Local ? "本地未返回 Token" : "模型未返回 Token";
-        UsageCache.Text = cache;
-        UsageCacheDetail.Text = rate != null
-            ? $"{FormatTokens(usage.CacheHitTokens)} / {FormatTokens(usage.CacheInputTokens)}"
-            : item.Local ? "本地未返回缓存" : "模型未返回缓存";
-        UsageContext.Text = context > 0 ? FormatTokens(context) : "—";
-        UsageContextDetail.Text = context > 0
-            ? window is { } contextLimit
-                ? $"窗口 {FormatTokens(contextLimit)} · {FormatPercent((double)context / contextLimit)}"
-                : "上下文窗口未知"
-            : window is { } known ? $"窗口 {FormatTokens(known)} · 占用未知" : "模型未提供";
-        var note = item.Local
-            ? "本地推理只返回步数与上下文窗口，不返回 Token、缓存及当前上下文占用。"
-            : total > 0
-                ? "包含主对话、子代理与汇总调用；命中率按模型已报告的缓存输入计算。"
-                : "当前模型未返回 Token 用量与缓存；步数按实际发起的模型调用统计。";
-        if (usage.ReasoningTokens > 0) note += $" 推理 Token：{FormatTokens(usage.ReasoningTokens)}。";
-        UsageNote.Text = note;
+            : item.Local ? "本地推理未提供 Token 用量" : "模型未提供 Token 用量";
+        if (usage.ReasoningTokens > 0) tokenDetail += $" · 推理 {FormatTokens(usage.ReasoningTokens)}";
+        var cacheDetail = rate != null
+            ? $"缓存命中 {FormatTokens(usage.CacheHitTokens)} / {FormatTokens(usage.CacheInputTokens)}（按已报告的缓存输入计算）"
+            : "未提供缓存数据";
+        UsageVolume.ToolTip = $"{tokenDetail}\n{cacheDetail}";
+
+        var contextText = occupancy is { } ratio ? FormatPercent(ratio)
+            : context > 0 ? $"{FormatTokens(context)} tok" : "—";
+        UsageContext.Text = $"上下文 {contextText}";
+        UsageContext.ToolTip = window is { } known
+            ? context > 0 ? $"最近一次输入 {FormatTokens(context)} / 窗口 {FormatTokens(known)} tok"
+                : $"上下文窗口 {FormatTokens(known)} tok，当前占用未知"
+            : context > 0 ? "仅显示最近一次输入，模型未提供上下文窗口"
+            : "未提供上下文用量";
+        UsageContextArc.Data = ContextRing(occupancy);
     }
 
-    private void ToggleUsage(object sender, RoutedEventArgs e)
+    private static Geometry? ContextRing(double? occupancy)
     {
-        if (Selected is not { } item || !UsageButton.IsEnabled) return;
-        if (UsagePopup.IsOpen)
-        {
-            UsagePopup.IsOpen = false;
-            return;
-        }
-        RenderUsage(item, false);
-        UsagePopup.PlacementTarget = UsageButton;
-        UsagePopup.IsOpen = true;
+        if (occupancy is not > 0) return null;
+        const double center = 6.5, radius = 4.8;
+        if (occupancy >= 1) return new EllipseGeometry(new Point(center, center), radius, radius);
+        var sweep = occupancy.Value * 2 * Math.PI;
+        var end = new Point(center + radius * Math.Sin(sweep), center - radius * Math.Cos(sweep));
+        var figure = new PathFigure { StartPoint = new Point(center, center - radius) };
+        figure.Segments.Add(new ArcSegment(end, new Size(radius, radius), 0, occupancy > .5,
+            SweepDirection.Clockwise, true));
+        return new PathGeometry([figure]);
     }
 
     private async void StopJob(object sender, RoutedEventArgs e)
