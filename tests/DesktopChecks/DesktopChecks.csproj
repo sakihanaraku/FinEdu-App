@@ -13,4 +13,3 @@
     <ProjectReference Include="..\..\desktop\FinEduApp.csproj" />
   </ItemGroup>
 </Project>
-
