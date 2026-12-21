@@ -1,11 +1,14 @@
 using System.Diagnostics;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Markdig;
 using Markdig.Extensions.EmphasisExtras;
@@ -177,7 +180,8 @@ internal static class MarkdownRenderer
         IEnumerable<MdBlock> doc,
         MarkdownTheme theme,
         double fontSize,
-        bool compact)
+        bool compact,
+        SelectionBuildContext? selection = null)
     {
         var flow = new FlowDocument
         {
@@ -190,7 +194,7 @@ internal static class MarkdownRenderer
             IsHyphenationEnabled = false,
         };
 
-        AppendBlocks(flow.Blocks, doc, theme, fontSize, compact, listDepth: 0);
+        AppendBlocks(flow.Blocks, doc, theme, fontSize, compact, listDepth: 0, selection: selection);
 
         if (flow.Blocks.FirstBlock is { } first)
             first.Margin = new Thickness(first.Margin.Left, 0, first.Margin.Right, first.Margin.Bottom);
@@ -206,10 +210,29 @@ internal static class MarkdownRenderer
         MarkdownTheme theme,
         double fontSize,
         bool compact,
-        int listDepth)
+        int listDepth,
+        SelectionBuildContext? selection = null,
+        string path = "",
+        int topLevelIndex = -1)
     {
+        var index = 0;
         foreach (var block in container)
         {
+            var blockKind = BlockKind(block);
+            var blockPath = selection == null ? "" : (path.Length == 0 ? $"{index}:{blockKind}" : $"{path}/{index}:{blockKind}");
+            var top = topLevelIndex >= 0 ? topLevelIndex : index;
+            var beforeCount = target.Count;
+            if (block is ParagraphBlock imageParagraph && TryStandaloneImage(imageParagraph, out var imageAlt))
+            {
+                blockKind = "image";
+                // Answer text is untrusted. A path, file URI, UNC share or mapped drive in
+                // Markdown is a placeholder only: never probe, open, decode or fetch it here.
+                selection?.SetPendingImage("", imageAlt);
+                target.Add(RenderImagePlaceholderBlock(imageAlt, theme, compact));
+                selection?.TagAdded(target, beforeCount, blockKind, blockPath, top, block.Span.Start, block.Span.End);
+                index++;
+                continue;
+            }
             switch (block)
             {
                 case HeadingBlock heading:
@@ -222,16 +245,16 @@ internal static class MarkdownRenderer
                     target.Add(RenderMathBlock(ExtractLines(mathBlock), theme, fontSize, compact));
                     break;
                 case FencedCodeBlock fenced:
-                    target.Add(RenderCodeBlock(ExtractLines(fenced), fenced.Info, theme, compact));
+                    target.Add(RenderCodeBlock(ExtractLines(fenced), fenced.Info, theme, compact, selection));
                     break;
                 case CodeBlock code:
-                    target.Add(RenderCodeBlock(ExtractLines(code), null, theme, compact));
+                    target.Add(RenderCodeBlock(ExtractLines(code), null, theme, compact, selection));
                     break;
                 case QuoteBlock quote:
-                    target.Add(RenderQuote(quote, theme, fontSize, compact, listDepth));
+                    target.Add(RenderQuote(quote, theme, fontSize, compact, listDepth, selection, blockPath, top));
                     break;
                 case ListBlock list:
-                    target.Add(RenderList(list, theme, fontSize, compact, listDepth));
+                    target.Add(RenderList(list, theme, fontSize, compact, listDepth, selection, blockPath, top));
                     break;
                 case MdTable table:
                     target.Add(RenderTable(table, theme, fontSize, compact));
@@ -251,11 +274,28 @@ internal static class MarkdownRenderer
                 case LinkReferenceDefinitionGroup:
                     break;
                 case ContainerBlock nested:
-                    AppendBlocks(target, nested, theme, fontSize, compact, listDepth);
+                    AppendBlocks(target, nested, theme, fontSize, compact, listDepth, selection, blockPath, top);
                     break;
             }
+            selection?.TagAdded(target, beforeCount, blockKind, blockPath, top, block.Span.Start, block.Span.End);
+            index++;
         }
     }
+
+    private static string BlockKind(MdBlock block) => block switch
+    {
+        HeadingBlock => "heading",
+        ParagraphBlock => "paragraph",
+        MathBlock => "math",
+        FencedCodeBlock => "code-fence",
+        CodeBlock => "code",
+        QuoteBlock => "quote",
+        ListBlock => "list",
+        MdTable => "table",
+        ThematicBreakBlock => "rule",
+        HtmlBlock => "html",
+        _ => "container",
+    };
 
     // Preview must not queue behind Word/PNG pagination on the export dispatcher.
     private static readonly Lazy<Task<System.Windows.Threading.Dispatcher>> Preview =
@@ -383,12 +423,69 @@ internal static class MarkdownRenderer
         Margin = new Thickness(0, 0, 0, compact ? 7 : 9),
     };
 
+    // Image MIME is used only after the student explicitly picks a local file in the
+    // excerpt editor. Answer Markdown is never resolved to a filesystem path.
+    internal static string? LocalImageMime(string path) => Path.GetExtension(path).ToLowerInvariant() switch
+    {
+        ".png" => "image/png",
+        ".jpg" or ".jpeg" => "image/jpeg",
+        ".gif" => "image/gif",
+        ".webp" => "image/webp",
+        _ => null,
+    };
+
+    private static bool TryStandaloneImage(ParagraphBlock paragraph, out string alt)
+    {
+        alt = "";
+        var children = paragraph.Inline?.ToList() ?? new List<MdInline>();
+        var meaningful = children.Where(c => c is not LineBreakInline l || l.IsHard).ToList();
+        if (meaningful.Count != 1 || meaningful[0] is not LinkInline { IsImage: true } link) return false;
+        alt = ExtractInlinePlainText(link).Trim();
+        return true;
+    }
+
+    private static BlockUIContainer RenderImagePlaceholderBlock(string alt, MarkdownTheme theme, bool compact)
+    {
+        var caption = alt.Length > 0 ? $"图片占位：{alt}" : "图片占位";
+        var stack = new StackPanel { Margin = new Thickness(10, 8, 10, 8) };
+        stack.Children.Add(new TextBlock
+        {
+            Text = caption,
+            Foreground = theme.Text,
+            FontWeight = FontWeights.SemiBold,
+            FontSize = compact ? 12.5 : 13,
+            TextWrapping = TextWrapping.Wrap,
+        });
+        stack.Children.Add(new TextBlock
+        {
+            Text = "未读取本机文件或网络。学生可在摘录预览中主动选择对应本地图片。",
+            Foreground = theme.Muted,
+            FontSize = compact ? 11 : 11.5,
+            Margin = new Thickness(0, 4, 0, 0),
+            TextWrapping = TextWrapping.Wrap,
+        });
+        AutomationProperties.SetName(stack, caption + "，仅占位，未读取文件");
+        return new BlockUIContainer(new Border
+        {
+            Background = theme.QuoteBg,
+            BorderBrush = theme.Line,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(12),
+            Child = stack,
+            HorizontalAlignment = HorizontalAlignment.Left,
+            Margin = new Thickness(0, 2, 0, compact ? 7 : 9),
+        });
+    }
+
     private static Section RenderQuote(
         QuoteBlock quote,
         MarkdownTheme theme,
         double fontSize,
         bool compact,
-        int listDepth)
+        int listDepth,
+        SelectionBuildContext? selection = null,
+        string path = "",
+        int topLevelIndex = -1)
     {
         var section = new Section
         {
@@ -399,7 +496,7 @@ internal static class MarkdownRenderer
             Padding = new Thickness(12, 8, 12, 8),
             Margin = new Thickness(0, 4, 0, compact ? 8 : 10),
         };
-        AppendBlocks(section.Blocks, quote, theme, fontSize, compact, listDepth);
+        AppendBlocks(section.Blocks, quote, theme, fontSize, compact, listDepth, selection, path, topLevelIndex);
         if (section.Blocks.FirstBlock is { } first)
             first.Margin = new Thickness(first.Margin.Left, 0, first.Margin.Right, first.Margin.Bottom);
         if (section.Blocks.LastBlock is { } last)
@@ -412,7 +509,10 @@ internal static class MarkdownRenderer
         MarkdownTheme theme,
         double fontSize,
         bool compact,
-        int depth)
+        int depth,
+        SelectionBuildContext? selection = null,
+        string path = "",
+        int topLevelIndex = -1)
     {
         var isTaskList = listBlock.OfType<ListItemBlock>().Any(HasLeadingTaskCheckbox);
         var wpfList = new WpfList
@@ -434,13 +534,16 @@ internal static class MarkdownRenderer
         if (listBlock.IsOrdered && int.TryParse(listBlock.OrderedStart, out var start) && start > 0)
             wpfList.StartIndex = start;
 
+        var itemIndex = 0;
         foreach (var itemBlock in listBlock.OfType<ListItemBlock>())
         {
             var li = new WpfListItem { Margin = new Thickness(0, 0, 0, 3) };
-            AppendBlocks(li.Blocks, itemBlock, theme, fontSize, compact, depth + 1);
+            var itemPath = selection == null ? "" : $"{path}/{itemIndex}:list-item";
+            AppendBlocks(li.Blocks, itemBlock, theme, fontSize, compact, depth + 1, selection, itemPath, topLevelIndex);
             if (li.Blocks.LastBlock is { } last)
                 last.Margin = new Thickness(last.Margin.Left, last.Margin.Top, last.Margin.Right, 0);
             wpfList.ListItems.Add(li);
+            itemIndex++;
         }
 
         return wpfList;
@@ -511,16 +614,45 @@ internal static class MarkdownRenderer
         };
     }
 
-    private static BlockUIContainer RenderCodeBlock(
+    private static System.Windows.Documents.Block RenderCodeBlock(
         string code,
         string? info,
         MarkdownTheme theme,
-        bool compact)
+        bool compact,
+        SelectionBuildContext? selection = null)
     {
         var language = (info ?? "").Trim();
         var space = language.IndexOf(' ');
         if (space >= 0) language = language[..space];
         var headerLabel = language.Length > 0 ? language : "code";
+
+        // In selectable student answers a code block is a real Paragraph so WPF can select
+        // any half-line. The non-selectable renderers keep the original card with copy button.
+        if (selection != null)
+        {
+            var codeParagraph = new Paragraph
+            {
+                Background = theme.CodeBlockBg,
+                Foreground = theme.CodeFg,
+                BorderBrush = theme.Line,
+                BorderThickness = new Thickness(1),
+                Padding = new Thickness(12, 9, 12, 9),
+                Margin = new Thickness(0, 4, 0, compact ? 8 : 10),
+                FontFamily = MonoFont,
+                FontSize = 13.5,
+                LineHeight = 21,
+                LineStackingStrategy = LineStackingStrategy.BlockLineHeight,
+                ToolTip = $"可拖选代码片段 · {headerLabel}",
+            };
+            var normalized = (code ?? "").Replace("\r\n", "\n").Replace('\r', '\n');
+            var lines = normalized.Split('\n');
+            for (var i = 0; i < lines.Length; i++)
+            {
+                if (i > 0) codeParagraph.Inlines.Add(new LineBreak());
+                codeParagraph.Inlines.Add(new Run(lines[i]));
+            }
+            return codeParagraph;
+        }
 
         var copyBtn = new Button
         {
@@ -843,7 +975,14 @@ internal static class MarkdownRenderer
                     Foreground = theme.InlineCodeFg,
                 },
             };
-            return new InlineUIContainer(pill) { BaselineAlignment = BaselineAlignment.Center };
+            return new InlineUIContainer(pill)
+            {
+                BaselineAlignment = BaselineAlignment.Center,
+                Tag = new SelectionInlineAtomTag
+                {
+                    Kind = "inline-code", Content = content, Restorable = CodeAtomMarkdown(content),
+                },
+            };
         }
 
         return new Run($" {content} ")
@@ -852,12 +991,37 @@ internal static class MarkdownRenderer
             FontSize = Math.Max(11.5, fontSize - 1.5),
             Background = theme.InlineCodeBg,
             Foreground = theme.InlineCodeFg,
+            Tag = new SelectionInlineAtomTag
+            {
+                Kind = "inline-code", Content = content, Restorable = CodeAtomMarkdown(content),
+            },
         };
+    }
+
+    private static string CodeAtomMarkdown(string content)
+    {
+        var longest = 0;
+        var run = 0;
+        foreach (var ch in content)
+        {
+            if (ch == '`') { run++; longest = Math.Max(longest, run); }
+            else run = 0;
+        }
+        var fence = new string('`', longest + 1);
+        var pad = content.StartsWith('`') || content.EndsWith('`') ? " " : "";
+        return fence + pad + content + pad + fence;
     }
 
     private static WpfInline RenderMathInline(string rawLatex, bool display, MarkdownTheme theme, double fontSize)
     {
         var trimmed = rawLatex.Trim();
+        var atom = new SelectionInlineAtomTag
+        {
+            Kind = "math",
+            Content = trimmed,
+            Display = display,
+            Restorable = display ? $"$${trimmed}$$" : $"${trimmed}$",
+        };
         if (LatexRenderer.TryRender(trimmed, display, fontSize, theme.Text, out var formula) && formula != null)
         {
             var img = new Image
@@ -870,7 +1034,7 @@ internal static class MarkdownRenderer
                 SnapsToDevicePixels = true,
                 ToolTip = trimmed.Length > 0 ? $"LaTeX：{trimmed}" : null,
             };
-            return new InlineUIContainer(img) { BaselineAlignment = BaselineAlignment.Center };
+            return new InlineUIContainer(img) { BaselineAlignment = BaselineAlignment.Center, Tag = atom };
         }
 
         return new Run(trimmed.Length > 0 ? $" {trimmed} " : rawLatex)
@@ -880,6 +1044,7 @@ internal static class MarkdownRenderer
             FontSize = Math.Max(12, fontSize - 1),
             Background = theme.InlineCodeBg,
             Foreground = theme.InlineCodeFg,
+            Tag = atom,
         };
     }
 

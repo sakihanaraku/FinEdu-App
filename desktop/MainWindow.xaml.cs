@@ -16,6 +16,16 @@ namespace FinEduApp;
 internal record Mode(string Code, string Name, string Question, string Example, bool TeacherOnly = false, bool StudentOnly = false)
 {
     public string DisplayName(string? owner) => Code == "tutor" && owner == "teacher" ? "备课讨论" : Name;
+    /// <summary>A role-specific action name. The route code is only what the legacy job endpoint needs.</summary>
+    public string ActionCode(string? owner) => Code switch
+    {
+        "tutor" => "discussion",
+        "lesson" => "design",
+        "quiz" => owner == "teacher" ? "exercise" : "practice",
+        "review" => owner == "teacher" ? "feedback" : "review",
+        _ => "coach"
+    };
+    public string ActionLabel(string? owner) => Name;
 }
 
 internal sealed class ChatMessage(string role, string text, string state = "normal", string attachments = "") : INotifyPropertyChanged
@@ -26,35 +36,92 @@ internal sealed class ChatMessage(string role, string text, string state = "norm
     private string reasoning = "";
     private string status = state;
     private bool failed;
+    private string quote = "";
 
     public string Role { get; } = role;
     /// <summary>Display-only summary of attachments sent with this user message (history stays text-only).</summary>
     public string Attachments { get; } = attachments;
+    // Phase 2 turn metadata lives on the messages, not on Entry: an Entry is the conversation
+    // identity; each question/answer pair can use a different action without changing it.
+    public string TurnId { get; internal set; } = Guid.NewGuid().ToString("N");
+    public string ActionCode { get; init; } = "";
+    public string ActionLabel { get; init; } = "";
+    public string FollowMark { get; init; } = "";
+    public string ReplyToTurnId { get; init; } = "";
+    public string ReplyToActionLabel { get; init; } = "";
+    public string SourcePrompt { get; init; } = "";
+    public string JobId { get; set; } = "";
+    public DeliveryPackage? Delivery { get; set; }
+    public bool Exporting { get; set; }
+    /// <summary>The exact selection attached to this question (kept separate from the prompt).</summary>
+    public string Quote
+    {
+        get => quote;
+        set { if (quote == value) return; quote = value; Changed(nameof(Quote)); Changed(nameof(HasQuote)); }
+    }
+    public bool HasQuote => Quote.Length > 0;
+    /// <summary>Only AI answer bodies (never the user's bubble) can produce a quote selection.</summary>
+    public bool CanSelectBody => Role != "user";
     public string Time { get; private set; } = DateTime.Now.ToString("HH:mm");
     public void MarkAnswered()
     {
         Time = DateTime.Now.ToString("HH:mm");
         Changed(nameof(Time));
     }
-    public string Text { get => content; set { if (content == value) return; content = value; Changed(nameof(Text)); } }
+    internal void MarkSaved(string time)
+    {
+        if (string.IsNullOrWhiteSpace(time)) return;
+        Time = time;
+        Changed(nameof(Time));
+    }
+    public string Text { get => content; set { if (content == value) return; content = value; Changed(nameof(Text)); Changed(nameof(CanFollowUp)); } }
     /// <summary>The optional thinking chain that produced this answer; empty when none was returned.</summary>
     public string Reasoning { get => reasoning; set { if (reasoning == value) return; reasoning = value; Changed(nameof(Reasoning)); } }
-    public string State { get => status; set { if (status == value) return; status = value; Changed(nameof(State)); } }
+    public string State { get => status; set { if (status == value) return; status = value; Changed(nameof(State)); Changed(nameof(CanFollowUp)); } }
     /// <summary>A question whose turn failed or was cancelled; excluded from later history.</summary>
-    public bool Failed { get => failed; set { if (failed == value) return; failed = value; Changed(nameof(Failed)); } }
+    public bool Failed { get => failed; set { if (failed == value) return; failed = value; Changed(nameof(Failed)); Changed(nameof(CanFollowUp)); } }
+    /// <summary>Only a completed, non-failed assistant result is a historical follow-up target.</summary>
+    public bool CanFollowUp => Role == "assistant" && State == "normal" && !Failed && Text.Length > 0;
+    private bool isTarget;
+    public bool IsTarget
+    {
+        get => isTarget;
+        internal set
+        {
+            if (isTarget == value) return;
+            isTarget = value;
+            Changed(nameof(IsTarget));
+            Changed(nameof(FollowUpText));
+            Changed(nameof(FollowUpAutomationName));
+        }
+    }
+    public string FollowUpText => IsTarget ? "取消追问" : "追问此结果";
+    public string FollowUpAutomationName => IsTarget ? "取消追问这条结果" : "针对这条结果追问";
+    private bool located;
+    /// <summary>Transient sidebar-location cue only; never persisted and never touches the conversation draft.</summary>
+    public bool IsLocated
+    {
+        get => located;
+        internal set { if (located == value) return; located = value; Changed(nameof(IsLocated)); }
+    }
     public event PropertyChangedEventHandler? PropertyChanged;
     private void Changed(string name) => PropertyChanged?.Invoke(this, new(name));
 }
 
-internal sealed class Entry(Mode mode, string prompt, string? owner) : INotifyPropertyChanged
+internal sealed class Entry(Mode mode, string prompt, string? owner, string? actionCode = null, string? actionLabel = null) : INotifyPropertyChanged
 {
     public bool Local { get; init; }
     public string? Owner { get; } = owner;
     private JobInfo info = new("", "sending", "", "");
     private string? customTitle;
 
+    /// <summary>The action that opened this conversation. Never use it for a later turn's submit mode.</summary>
     public Mode Mode { get; } = mode;
-    public bool IsConversation => Mode.Code is "tutor" or "coach";
+    /// <summary>Stable local conversation identity; B may map it to a Studio session id later.</summary>
+    public string ConversationId { get; } = Guid.NewGuid().ToString("N");
+    public string ActionCode { get; } = actionCode ?? mode.ActionCode(owner);
+    public string ActionLabel { get; } = actionLabel ?? mode.ActionLabel(owner);
+    public bool IsConversation => true;
     public string Prompt { get; } = prompt;
     public ObservableCollection<ChatMessage> Messages { get; } = [];
     public ChatMessage? Pending { get; set; }
@@ -64,7 +131,7 @@ internal sealed class Entry(Mode mode, string prompt, string? owner) : INotifyPr
     public DeliveryPackage? Delivery { get; set; }
     public bool Exporting { get; set; }
     public string Title => !string.IsNullOrWhiteSpace(customTitle) ? customTitle! : Prompt.ReplaceLineEndings(" ");
-    public string Caption { get; } = $"{mode.DisplayName(owner)} · {DateTime.Now:HH:mm}";
+    public string Caption { get; internal set; } = $"{actionLabel ?? mode.ActionLabel(owner)} · {DateTime.Now:HH:mm}";
     public JobInfo Info => info;
     public WorkflowStep[]? LastWorkflow { get; private set; }
     public bool AutoDelegate { get; set; }
@@ -105,6 +172,55 @@ internal sealed class Entry(Mode mode, string prompt, string? owner) : INotifyPr
         suggestionClosed = false;
     }
     public void ClearDrafts() => info = info with { Drafts = null };
+    // Final sidebar metadata is only a display copy of the encrypted Studio session summary.
+    // Nothing is inferred or saved here; edits go through StudioApi.PatchSessionAsync.
+    private string sidebarSubject = "";
+    private string sidebarStage = "";
+    private string sidebarTopic = "";
+    private bool sidebarExpanded;
+    public string SubjectTag => Owner is "student" or "teacher"
+        ? (sidebarSubject.Length > 0 ? sidebarSubject : Owner == "teacher" ? "未分类" : "综合") : "";
+    public Visibility SubjectTagVisibility => SubjectTag.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+    public string SidebarTitle => Title;
+    public string SidebarSubject => sidebarSubject;
+    public string SidebarStage => sidebarStage;
+    public string SidebarTopic => sidebarTopic;
+    public string SidebarMetaLine => Owner == "teacher" && sidebarSubject.Length + sidebarStage.Length + sidebarTopic.Length > 0
+  ? $"{(sidebarSubject.Length > 0 ? sidebarSubject : "未分类")} · {(sidebarStage.Length > 0 ? sidebarStage : "未设置")} · {(sidebarTopic.Length > 0 ? sidebarTopic : "未命名课题")}"
+  : Caption;
+  public string SidebarTitleHint => Owner == "student"
+  ? $"主学科：{SubjectTag}\n知识点：{(sidebarTopic.Length > 0 ? sidebarTopic : "未分类")}\n原问题：{Prompt}"
+  : $"学科：{(sidebarSubject.Length > 0 ? sidebarSubject : "未分类")}\n年级：{(sidebarStage.Length > 0 ? sidebarStage : "未设置")}\n课题：{(sidebarTopic.Length > 0 ? sidebarTopic : "未命名课题")}\n标题：{Title}";
+    public string SidebarSubjectHint => Owner == "student" ? $"主学科：{SubjectTag}（自动首次识别，可手动修改）" : $"学科：{SidebarMetaLine}";
+    public bool SidebarExpanded => sidebarExpanded;
+    public Visibility SidebarDetailsVisibility => sidebarExpanded ? Visibility.Visible : Visibility.Collapsed;
+    public string ExpandLabel => sidebarExpanded ? "收起" : "明细";
+    public string ExpandHint => sidebarExpanded ? "收起动作明细（不切换会话）" : "展开动作明细（不切换会话）";
+    public ObservableCollection<ChatMessage> ActionRows { get; } = [];
+    public Visibility NoActionsVisibility => ActionRows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+    internal void SetSidebarMeta(string? subject, string? stage, string? topic)
+    {
+        sidebarSubject = (subject ?? "").Trim();
+        sidebarStage = Owner == "teacher" ? (stage ?? "").Trim() : "";
+        sidebarTopic = (topic ?? "").Trim();
+        foreach (var name in new[] { nameof(SubjectTag), nameof(SubjectTagVisibility), nameof(SidebarTitle),
+                     nameof(SidebarMetaLine), nameof(SidebarTitleHint), nameof(SidebarSubjectHint) })
+            PropertyChanged?.Invoke(this, new(name));
+    }
+    internal void RefreshSidebarActions()
+    {
+        ActionRows.Clear();
+        foreach (var message in Messages.Where(m => m.Role == "assistant" && m.CanFollowUp))
+            ActionRows.Add(message);
+        PropertyChanged?.Invoke(this, new(nameof(NoActionsVisibility)));
+    }
+    internal void ToggleSidebarExpanded()
+    {
+        sidebarExpanded = !sidebarExpanded;
+        RefreshSidebarActions();
+        foreach (var name in new[] { nameof(SidebarExpanded), nameof(SidebarDetailsVisibility), nameof(ExpandLabel), nameof(ExpandHint) })
+            PropertyChanged?.Invoke(this, new(name));
+    }
     public bool Active => info.State is "sending" or "queued" or "running";
     public string Label => info.State switch
     {
@@ -130,10 +246,18 @@ internal sealed class Entry(Mode mode, string prompt, string? owner) : INotifyPr
         info = new("", "sending", "", "");
         PropertyChanged?.Invoke(this, new(nameof(Label)));
     }
+    internal void RestoreInfo(string jobId, string state, string answer, string? suggestionText)
+    {
+        LastWorkflow = null;
+        info = new(jobId, state, answer, "", Suggestion: suggestionText);
+        PropertyChanged?.Invoke(this, new(nameof(Label)));
+    }
     public void Rename(string title)
     {
         customTitle = string.IsNullOrWhiteSpace(title) ? null : title.Trim();
         PropertyChanged?.Invoke(this, new(nameof(Title)));
+        PropertyChanged?.Invoke(this, new(nameof(SidebarTitle)));
+        PropertyChanged?.Invoke(this, new(nameof(SidebarTitleHint)));
     }
 }
 
@@ -203,13 +327,14 @@ public partial class MainWindow : Window
     private IMultimodalGateway Multimodal => service.Offline ? offlineMultimodal : onlineMultimodal;
 
     private bool LessonDiscussion => teacher && mode.Code == "tutor";
-    /// <summary>教师备课讨论与学生学习教练都是多轮对话模式。</summary>
-    private bool Conversational => mode.Code is "tutor" or "coach";
+    /// <summary>All five actions use the same conversation timeline and composer.</summary>
+    private bool Conversational => Options.Contains(mode);
     private bool WorkflowAvailable => !service.Offline && AccountCurrent && CanShow(mode) &&
-        (Conversational || mode.Code == "lesson");
+        mode.Code is "tutor" or "coach" or "lesson";
     /// <summary>True when the composer is asking a follow-up inside the selected conversation.</summary>
-    private bool Following => Conversational && Selected is { IsConversation: true };
-    private bool FollowingActive => Conversational && Selected is { IsConversation: true, Active: true };
+    private bool Following => Selected is { IsConversation: true };
+    private bool FollowingActive => Selected is { IsConversation: true, Active: true };
+    private bool phase2KeepCurrentActionOnSelect;
 
     internal MainWindow(Backend service, Status status)
     {
@@ -253,7 +378,8 @@ public partial class MainWindow : Window
         };
         ApplyMeta();
         FitToWorkArea();
-        History.ItemsSource = entries;
+        History.ItemsSource = finalVisibleEntries;
+        FinalInitSidebar();
         Study.PreviewChanged += text => StudyPreview.Text = text;
         Study.Back += ShowTasks;
         Archive.Back += ShowTasks;
@@ -265,7 +391,7 @@ public partial class MainWindow : Window
         ModelSelector.DelegationChanged += enabled =>
         {
             CancelSend();
-            if (WorkflowAvailable && Selected is { } entry && entry.Mode == mode && entry.Owner == activeAccount)
+            if (WorkflowAvailable && Selected is { } entry && entry.Owner == activeAccount)
                 entry.AutoDelegate = enabled;
             if (!enabled) Workflow.Visibility = Visibility.Collapsed;
             RefreshWorkflow();
@@ -304,6 +430,8 @@ public partial class MainWindow : Window
         Render();
         RenderModelMenu();
         RefreshInput();
+        InitializePhase3Quote();
+        InitializePhase3Excerpt();
     }
 
     private void ApplyMeta()
@@ -519,7 +647,7 @@ public partial class MainWindow : Window
         // Clicking an already active page (e.g. ShowTasks on every history selection) must not
         // replay its entrance or restart a reveal that is still in flight.
         var wasVisible = page.Visibility == Visibility.Visible;
-        foreach (var candidate in new FrameworkElement[] { TaskArea, Study, Archive, Sharing })
+        foreach (var candidate in new FrameworkElement[] { TaskArea, Study, Archive, Sharing, FinalNotebookHost })
         {
             if (ReferenceEquals(candidate, page) || candidate.Visibility != Visibility.Visible) continue;
             candidate.BeginAnimation(UIElement.OpacityProperty, null);
@@ -530,6 +658,8 @@ public partial class MainWindow : Window
             }
             candidate.Visibility = Visibility.Collapsed;
         }
+        if (!ReferenceEquals(page, FinalNotebookHost)) FinalNotebookLeave();
+        if (!ReferenceEquals(page, TaskArea)) FinalExportClose();
         if (wasVisible) return;
         page.Visibility = Visibility.Visible;
         if (!IsLoaded || !Motion.Enabled) return;
@@ -541,9 +671,12 @@ public partial class MainWindow : Window
         Answer.ClearRecent();
         ClearAllSuggestions();
         ResetPermissions();
+        DismissSelection();
+        ClearPendingQuote();
+        ClearPhase2FollowTarget(cancelPending: true);
         History.SelectedItem = null;
-        foreach (var temporary in entries.Where(x => x.Local).ToArray())
-            entries.Remove(temporary);
+        ResetPhase2HistoryView();
+        FinalNotebookReset();
         menuEntry = null;
         ModelSelector.SetDelegation(false);
         Workflow.Visibility = Visibility.Collapsed;
@@ -575,6 +708,7 @@ public partial class MainWindow : Window
             activeAccount = service.Username;
             ResetAccountView();
         }
+        OnExcerptAccountModesChanged();
         ShowTasks();
         History.Items.Filter = item => item is Entry row && Owns(row) && CanShow(row.Mode);
         StudyButton.Visibility = ActiveStudent ? Visibility.Visible : Visibility.Collapsed;
@@ -622,6 +756,7 @@ public partial class MainWindow : Window
         menuEntry = null;
         UpdateComposer();
         Render();
+        if (AccountCurrent) _ = Phase2EnsureHistoryLoadedAsync();
     }
 
     private Task ShowStatusAsync()
@@ -1121,21 +1256,23 @@ public partial class MainWindow : Window
     {
         var previous = Array.IndexOf(Options, mode);
         var index = Modes.Children.IndexOf((RadioButton)sender);
+        if (index < 0 || index >= Options.Length) return;
         mode = Options[index];
         if (previous != index)
         {
-            if (!Conversational) ClearPendingAttachments();
+            // Changing the action only changes the highlight and the mode of the next send.
+            // Keep the selected entry, messages, prompt, attachments and scroll position.
+            CancelSend();
             ClosePermissions();
+            // Changing the next action keeps a pending quote, but the old text selection belongs
+            // to the previous toolbar context and collapses with its transient menu.
+            DismissSelection();
             newChatAccess = CoachAccess.Ask;
-            Workflow.Visibility = Visibility.Collapsed;
-            ModelSelector.SetDelegation(Selected?.Mode == mode && Selected.AutoDelegate);
+            ModelSelector.SetDelegation(Selected?.AutoDelegate == true);
+            EnsurePhase2TargetBelongsTo(Selected);
         }
-        // Picking another mode starts a task of that mode: do not keep an entry of the old mode
-        // selected (its result would otherwise stay on screen while the composer targets the new mode).
-        if (previous != index && Selected is { } selected && Array.IndexOf(Options, selected.Mode) != index)
-            History.SelectedItem = null;
         UpdateComposer();
-        Render();
+        RefreshWorkflow();
         RefreshInput();
         if (!IsLoaded || previous == index) return;
 
@@ -1151,7 +1288,7 @@ public partial class MainWindow : Window
 
     private void ModesResized(object sender, SizeChangedEventArgs e) => PositionModeAccent(false);
 
-    private Color ComposerBaseColor => TutorMode.IsChecked == true || CoachMode.IsChecked == true
+    private Color ComposerBaseColor => Conversational
         ? Color.FromRgb(0xC8, 0xDB, 0xD9)
         : Color.FromRgb(0xDC, 0xE5, 0xE6);
 
@@ -1189,8 +1326,11 @@ public partial class MainWindow : Window
     private void NewTask(object sender, RoutedEventArgs e)
     {
         ClosePermissions();
+        DismissSelection();
+        ClearPendingQuote();
         newChatAccess = CoachAccess.Ask;
         ClearAllSuggestions();
+        ClearPhase2FollowTarget(cancelPending: true);
         ShowTasks();
         History.SelectedItem = null;
         ModelSelector.SetDelegation(false);
@@ -1200,9 +1340,12 @@ public partial class MainWindow : Window
     }
     private void ClearInput(object sender, RoutedEventArgs e)
     {
+        DismissSelection();
         ClearPendingAttachments();
+        ClearPendingQuote();
         Prompt.Clear();
         Prompt.Focus();
+        RefreshInput();
     }
     private void UseExample(object sender, RoutedEventArgs e)
     {
@@ -1555,7 +1698,7 @@ public partial class MainWindow : Window
     private void RefreshWorkflow()
     {
         bool available = WorkflowAvailable;
-        var entry = available && Selected?.Owner == activeAccount && Selected?.Mode == mode ? Selected : null;
+        var entry = available && Selected is { } candidate && Owns(candidate) ? candidate : null;
         bool executing = entry is { Active: true, Info.Steps.Length: > 0 };
         Workflow.ShowRun(entry?.LastWorkflow, executing);
         var running = executing ? entry!.Info.Steps!.Count(s => s.State == "running") : 0;
@@ -1568,30 +1711,49 @@ public partial class MainWindow : Window
         bool coach = mode.Code == "coach";
         bool conversation = Conversational;
         bool signedIn = activeAccount != null;
+        bool welcome = conversation && signedIn && !Following;
+        var copy = ActionCopy();
         TaskQuestion.Visibility = ClearButton.Visibility = TaskEmptyIcon.Visibility =
             conversation ? Visibility.Collapsed : Visibility.Visible;
         ChatActions.Visibility = ChatWelcome.Visibility = ChatExamples.Visibility =
-            conversation && signedIn ? Visibility.Visible : Visibility.Collapsed;
-        ChatExamples.Visibility = tutor && signedIn ? Visibility.Visible : Visibility.Collapsed;
-        CoachExamples.Visibility = coach && signedIn ? Visibility.Visible : Visibility.Collapsed;
-        ChatWelcomeTitle.Visibility = coach ? Visibility.Collapsed : Visibility.Visible;
-        CoachWelcomeTitle.Visibility = CoachWelcomeSub.Visibility = coach ? Visibility.Visible : Visibility.Collapsed;
+            welcome ? Visibility.Visible : Visibility.Collapsed;
+        ChatExamples.Visibility = welcome && tutor ? Visibility.Visible : Visibility.Collapsed;
+        CoachExamples.Visibility = welcome && coach ? Visibility.Visible : Visibility.Collapsed;
+        ChatWelcomeTitle.Visibility = coach || service.Offline ? Visibility.Visible : Visibility.Collapsed;
+        CoachWelcomeTitle.Visibility = CoachWelcomeSub.Visibility =
+            coach && !service.Offline ? Visibility.Visible : Visibility.Collapsed;
+        ActionWelcomeSub.Visibility = !coach && !service.Offline && copy.Caption.Length > 0
+            ? Visibility.Visible : Visibility.Collapsed;
+        ActionWelcomeSub.Text = copy.Caption;
         StudyArchiveButton.Visibility = coach && ActiveStudent ? Visibility.Visible : Visibility.Collapsed;
-        ChatWelcomeTitle.Text = service.Offline ? "本地问答 · 仅本次离线会话" : "今天想讨论哪节课？";
+        NotebookButton.Visibility = ActiveStudent && !service.Offline ? Visibility.Visible : Visibility.Collapsed;
+        if (!ActiveStudent && FinalNotebookHost.Visibility == Visibility.Visible)
+        {
+            FinalNotebookLeave();
+            EnterPage(TaskArea);
+        }
+        FinalExportRefresh();
+        ChatWelcomeTitle.Text = service.Offline ? "本地问答 · 仅本次离线会话" : mode.ActionCode(activeAccount) switch
+        {
+            "design" => "今天想设计哪节课？",
+            "exercise" => "想生成哪类练习？",
+            "practice" => "今天想练什么？",
+            "feedback" => "想点评哪份作业？",
+            "review" => "哪道题想再弄懂？",
+            _ => "今天想讨论哪节课？"
+        };
         if (service.Offline)
         {
             ChatExamples.Visibility = CoachExamples.Visibility = Visibility.Collapsed;
             CoachWelcomeTitle.Visibility = CoachWelcomeSub.Visibility = Visibility.Collapsed;
+            ActionWelcomeSub.Visibility = Visibility.Collapsed;
             ChatWelcomeTitle.Visibility = Visibility.Visible;
         }
         Prompt.IsEnabled = signedIn;
         Question.Text = Following ? "你想继续追问什么？" : LessonDiscussion ? "想讨论哪节课？" : mode.Question;
         if (ActiveStudent && mode.Code == "review")
             Question.Text = "贴入原题和作答 · 每 5 次成绩自动调用 AI 评价";
-        Hint.Text = coach
-            ? (Following ? "继续追问…" : "直接提问、粘贴作答，或说说你的学习目标…")
-            : LessonDiscussion ? (Following ? "继续讨论这节课…" : "输入年级、课题或想讨论的教学问题…")
-            : tutor ? (Following ? "继续追问…" : "输入你的问题…") : "例如：" + mode.Example;
+        Hint.Text = copy.Hint;
         Example.Visibility = Following || !signedIn ? Visibility.Collapsed : Visibility.Visible;
         if (service.Offline)
         {
@@ -1600,8 +1762,14 @@ public partial class MainWindow : Window
             Hint.Text = "输入问题，内容仅在本机处理…";
         }
         Run.Style = (Style)FindResource(conversation ? "ChatSend" : "Primary");
-        Run.Content = conversation ? (Following ? "发送追问" : "发送问题") : "提交任务   ↗";
-        Run.ToolTip = conversation ? "发送 (Ctrl + Enter)" : null;
+        var target = SelectedFollowTarget;
+        Run.Content = conversation ? (Following ? target != null ? "发送追问" : "发送消息" : "发送") : "提交任务   ↗";
+        Run.ToolTip = conversation
+            ? target != null ? $"以「{CurrentActionLabel}」发送定向追问 (Ctrl + Enter)" : $"以「{CurrentActionLabel}」发送 (Ctrl + Enter)"
+            : null;
+        AutomationProperties.SetName(Run, conversation
+            ? target != null ? $"以{CurrentActionLabel}发送定向追问" : $"以{CurrentActionLabel}发送消息"
+            : "提交任务");
         Copy.Style = (Style)FindResource(conversation ? "ChatAction" : typeof(Button));
     }
 
@@ -1660,22 +1828,51 @@ public partial class MainWindow : Window
     {
         if (!AccountCurrent || !Run.IsEnabled || selectedModel is not { } model) return;
         if (service.Offline ? model.Id != "local-gguf" : status?.Configured != true) return;
-        if (Selected is { } current && !Owns(current)) return;
-        if (Conversational && Selected is { IsConversation: true, Active: true }) return;
+        var current = Selected;
+        if (current is { } open && !Owns(open)) return;
+        if (Selected is { IsConversation: true, Active: true }) return;
+        // Freeze this click's action and reply target. The Entry is only the conversation
+        // identity; switching the action later must never rewrite what this turn sends.
+        var turnMode = mode;
+        var turnActionCode = CurrentActionCode;
+        var turnActionLabel = CurrentActionLabel;
         var effort = selectedEffort;
         var promptText = Prompt.Text.Trim();
-        var followUp = Conversational && Selected is { IsConversation: true, Active: false };
+        var followUp = Selected is { IsConversation: true, Active: false };
+        var target = followUp ? SelectedFollowTarget : null;
+        var replyToTurnId = target?.TurnId ?? "";
+        var replyToActionLabel = target?.ActionLabel ?? "";
+        var followMark = target == null ? "" : "定向追问";
         if (entries.Count(x => x.Active && x.Owner == activeAccount) >= MaxActiveTasks) { MessageBox.Show(this, "队列已满，请稍后再提交。"); return; }
 
-        ChatTurn[] history = followUp ? BuildHistory(Selected!) : [];
+        var quoteSnapshot = pendingQuote;
+        var quoteText = quoteSnapshot?.Text ?? "";
+        if (quoteText.Length > 0 &&
+            (current is not { IsConversation: true } || quoteSnapshot!.Snapshot.SourceConversationId != current.ConversationId))
+        {
+            ClearPendingQuote();
+            quoteSnapshot = null;
+            quoteText = "";
+            RefreshInput();
+        }
+        if (quoteText.Length > Phase3MaxQuoteLength)
+        {
+            ShowQuoteNotice($"引用文本 {quoteText.Length} 字，超过单条引用上限 {Phase3MaxQuoteLength} 字，未发送。请缩短选区后重试。");
+            return;
+        }
+
         bool workflow = WorkflowAvailable && ModelSelector.Delegating;
-        bool coach = !service.Offline && mode.Code == "coach";
+        var routeStudio = !service.Offline && !workflow;
+        // Studio enforces its own server-side context policy. Only the original non-Studio API
+        // keeps its legacy history window; the client never bypasses either API's limits.
+        ChatTurn[] history = followUp && !routeStudio ? BuildHistory(Selected!) : [];
+        bool coach = !service.Offline && turnMode.Code == "coach";
         if (coach)
         {
             if (!ActiveStudent) return;
             if (consent == null && !Access.HasFlag(CoachAccess.Send))
             {
-                pendingSend = new(activeAccount, Selected, Prompt.Text, model, effort, workflow, history.Length);
+                pendingSend = new(activeAccount, Selected, Prompt.Text, model, effort, workflow, history.Length, quoteText);
                 RefreshInput();
                 RenderPermission();
                 StudyDecline.Focus();
@@ -1687,6 +1884,7 @@ public partial class MainWindow : Window
         var ct = lifetime.Token;
         string[] attachmentIds;
         var attachmentSummary = "";
+        var sentAttachments = new List<StudioAttachmentRef>();
         if (pendingAttachments.Count > 0)
         {
             if (workflow)
@@ -1695,27 +1893,46 @@ public partial class MainWindow : Window
                     MessageBoxButton.OK, MessageBoxImage.Information);
                 return;
             }
+            sentAttachments = pendingAttachments.Select(x => new StudioAttachmentRef
+            {
+                Name = x.Name, Kind = x.Kind == MultimodalKind.Image ? "image" : "file", Size = x.Size
+            }).ToList();
             var uploaded = await UploadPendingAttachmentsAsync(ct);
             if (uploaded == null || ct.IsCancellationRequested || !AccountCurrent) return;
             if (selectedModel?.Id != model.Id || Prompt.Text.Trim() != promptText) return;
+            if (mode != turnMode || SelectedFollowTarget != target || Selected != (followUp ? current : null)) return;
+            if (CurrentQuoteText != quoteText) return;
             attachmentIds = uploaded;
             var sent = pendingAttachments.Where(x => x.RemoteId is { Length: > 0 }).ToList();
             attachmentSummary = sent.Count == 0 ? "" : $"已上传 {sent.Count} 个附件\n" + string.Join("\n", sent.Select(x => x.Summary));
         }
         else attachmentIds = [];
         Entry entry;
+        ChatMessage? turnUser = null;
+        ChatMessage? turnAnswer = null;
+        Phase2TurnRoute? turnRoute = null;
+        var accepted = false;
         if (followUp)
         {
             entry = Selected!;
+            entry.AutoDelegate = workflow;
         }
         else
         {
-            entry = new Entry(mode, promptText, activeAccount) { Local = service.Offline, AutoDelegate = workflow, Access = Access };
+            var access = Access;
+            entry = new Entry(ConversationAnchor(activeAccount), promptText, activeAccount, turnActionCode, turnActionLabel)
+            {
+                Local = service.Offline, AutoDelegate = workflow, Access = access
+            };
             var historyBefore = CaptureHistoryRows();
             entries.Insert(0, entry);
             if (entries.Count(x => x.Owner == activeAccount) > MaxEntries)
                 entries.Remove(entries.Last(x => x.Owner == activeAccount && !x.Active));
-            History.SelectedItem = entry;
+            // The new entry already carries this turn's actual action; don't replay a mode
+            // selection as if the user clicked another action while submitting.
+            phase2KeepCurrentActionOnSelect = true;
+            try { History.SelectedItem = entry; }
+            finally { phase2KeepCurrentActionOnSelect = false; }
             History.ScrollIntoView(entry);
             QueueHistoryMotion(historyBefore, added: entry);
         }
@@ -1726,16 +1943,36 @@ public partial class MainWindow : Window
             if (followUp) entry.BeginTurn();
             UpdateSuggestionView(animate: false, immediate: true);
             var freshUser = followUp || entry.Messages.Count == 0;
+            var turnId = Guid.NewGuid().ToString("N");
             var userMessage = freshUser
-                ? new ChatMessage("user", promptText, attachments: attachmentSummary) { Fresh = true }
+                ? new ChatMessage("user", promptText, attachments: attachmentSummary)
+                {
+                    Fresh = true, TurnId = turnId, ActionCode = turnActionCode, ActionLabel = turnActionLabel,
+                    FollowMark = followMark, ReplyToTurnId = replyToTurnId, ReplyToActionLabel = replyToActionLabel,
+                    SourcePrompt = promptText, Quote = quoteText
+                }
                 : entry.Messages[0];
             if (!entry.Messages.Contains(userMessage)) entry.Messages.Add(userMessage);
-            var pending = new ChatMessage("assistant", "正在思考…", "pending") { Fresh = true };
+            var pending = new ChatMessage("assistant", "正在思考…", "pending")
+            {
+                Fresh = true, TurnId = turnId, ActionCode = turnActionCode, ActionLabel = turnActionLabel,
+                FollowMark = followMark, ReplyToTurnId = replyToTurnId, ReplyToActionLabel = replyToActionLabel,
+                SourcePrompt = promptText
+            };
             entry.Messages.Add(pending);
             entry.Pending = pending;
             entry.PendingUser = userMessage;
+            turnUser = userMessage;
+            turnAnswer = pending;
+            turnRoute = Phase2TurnStarted(entry, userMessage, pending, target, sentAttachments, attachmentIds,
+                model.Id, effort);
+            // The target belongs to this turn now; clear only the composer selection.
+            if (target != null) ClearPhase2FollowTarget(cancelPending: false);
+            ClearPendingQuote();
+            DismissSelection();
             Prompt.Clear();
             Prompt.Focus();
+            RefreshInput();
             followConversation = true;
             Render();
             ScrollConversationToEnd();
@@ -1743,15 +1980,32 @@ public partial class MainWindow : Window
 
         try
         {
-            var submitted = await service.Submit(entry.Mode.Code, promptText, model.Id, effort, ct, history, workflow, coach,
-                attachmentIds);
+            JobInfo submitted;
+            if (turnRoute is { UsesStudioJob: true })
+            {
+                var studioTurn = await Phase2BeginStudioTurnAsync(turnRoute, ct);
+                submitted = await Phase2SubmitStudioJobAsync(turnRoute, studioTurn, ct);
+            }
+            else
+            {
+                // Offline and delegated turns deliberately keep the original local/sub-agent path.
+                submitted = await service.Submit(turnMode.Code, promptText, model.Id, effort, ct, history, workflow,
+                    coach, attachmentIds);
+            }
             if (attachmentIds.Length > 0)
             {
                 pendingAttachments.Clear();
                 RefreshAttachmentUI();
             }
             if (!entry.Active) return;
+            if (turnRoute is { UsesStudioJob: true } && Phase2JobTerminal(submitted.State))
+                submitted = await Phase2ReconcileStudioTerminalAsync(turnRoute, submitted, ct);
+            if (!entry.Active) return;
+            if (turnUser != null) turnUser.JobId = submitted.Id;
+            if (turnAnswer != null) turnAnswer.JobId = submitted.Id;
+            if (turnAnswer != null) Phase2TurnAccepted(entry, turnAnswer, submitted);
             ApplyUpdate(entry, submitted);
+            accepted = true;
             var failures = 0;
             while (entry.Active && !entry.Dropped && entry.Info.Id == submitted.Id)
             {
@@ -1763,8 +2017,14 @@ public partial class MainWindow : Window
                 if (!Owns(entry)) continue;
                 try
                 {
-                    var snapshot = await service.Poll(submitted.Id, ct);
-                    if (!entry.Active || entry.Info.Id != submitted.Id) break;
+                    JobInfo snapshot = turnRoute is { UsesStudioJob: true }
+                        ? await Phase2PollStudioJobAsync(turnRoute, submitted.Id, ct)
+                        : await service.Poll(submitted.Id, ct);
+                    if (!entry.Active || entry.Dropped || entry.Info.Id != submitted.Id) break;
+                    if (!Owns(entry)) continue;
+                    if (turnRoute is { UsesStudioJob: true } && Phase2JobTerminal(snapshot.State))
+                        snapshot = await Phase2ReconcileStudioTerminalAsync(turnRoute, snapshot, ct);
+                    if (!entry.Active || entry.Dropped || entry.Info.Id != submitted.Id) break;
                     if (!Owns(entry)) continue;
                     ApplyUpdate(entry, snapshot);
                     failures = 0;
@@ -1775,24 +2035,45 @@ public partial class MainWindow : Window
                     if (!Owns(entry)) continue;
                     if (++failures < 3) continue;
                     // Stop polling a job we can no longer observe; tell the backend to free its slot.
-                    try { await service.Cancel(submitted.Id, ct); } catch { }
+                    JobInfo? cancelled = null;
+                    try { cancelled = await Phase2CancelJobAsync(entry, submitted.Id, ct); } catch { }
                     if (entry.Info.Id != submitted.Id) break;
-                    ApplyUpdate(entry, new("", "failed", "", ex is ServiceError ? ex.Message : "无法获取本地任务状态，请检查服务。"));
+                    var failure = ex is ServiceError ? ex.Message : "无法获取本地任务状态，请检查服务。";
+                    if (turnRoute is { UsesStudioJob: true } && cancelled is { } ended && Phase2JobTerminal(ended.State))
+                    {
+                        if (!entry.Dropped && Owns(entry)) ApplyUpdate(entry, ended);
+                    }
+                    else
+                    {
+                        await Phase2AbortStudioTurnAsync(turnRoute, "failed", failure);
+                        if (!ct.IsCancellationRequested && entry.Active && Owns(entry))
+                            ApplyUpdate(entry, new("", "failed", "", failure));
+                    }
                     break;
                 }
             }
-            if (entry.Dropped && entry.Active && entry.Info.Id == submitted.Id && Owns(entry))
+            var alreadyDeleted = turnRoute is { UsesStudioJob: true } &&
+                phase2EntryLinks.TryGetValue(entry, out var deletedLink) && deletedLink.Deleted;
+            if (entry.Dropped && entry.Active && entry.Info.Id == submitted.Id && Owns(entry) && !alreadyDeleted)
             {
-                try { await service.Cancel(entry.Info.Id, ct); } catch { }
+                try { await Phase2CancelJobAsync(entry, entry.Info.Id, ct); } catch { }
             }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            await Phase2AbortStudioTurnAsync(turnRoute, "cancelled", "");
         }
         catch (Exception ex)
         {
             if (ex is ServiceError error && error.Message.Contains("失效"))
                 foreach (var attachment in pendingAttachments) attachment.RemoteId = null;
+            if (!accepted) RestorePendingQuoteAfterFailure(quoteSnapshot, entry);
             RefreshInput();
+            var failure = ex is ServiceError ? ex.Message : "无法提交任务，请检查本地服务。";
+            if (!ct.IsCancellationRequested)
+                await Phase2AbortStudioTurnAsync(turnRoute, "failed", failure);
             if (!ct.IsCancellationRequested && entry.Active)
-                ApplyUpdate(entry, new("", "failed", "", ex is ServiceError ? ex.Message : "无法提交任务，请检查本地服务。"));
+                ApplyUpdate(entry, new("", "failed", "", failure));
         }
     }
 
@@ -1807,6 +2088,11 @@ public partial class MainWindow : Window
         // A poll may return exactly the same text. Follow actual size changes in
         // ConversationScrolled instead of submitting another end-scroll on every poll.
         entry.Update(info);
+        var pendingAction = entry.Pending?.ActionCode ?? "";
+        if (entry.Pending is { } trackingPending && trackingPending.JobId.Length == 0 && entry.Info.Id.Length > 0)
+            trackingPending.JobId = entry.Info.Id;
+        if (entry.PendingUser is { } trackingUser && trackingUser.JobId.Length == 0 && entry.Info.Id.Length > 0)
+            trackingUser.JobId = entry.Info.Id;
         if (entry.Local && entry.Active && entry.Pending is { } local && info.Answer.Length > 0)
             local.Text = info.Answer;
         if (firstSnapshot && info.Steps is { Length: > 0 } && ReferenceEquals(Selected, entry))
@@ -1829,10 +2115,10 @@ public partial class MainWindow : Window
             if (!string.IsNullOrEmpty(info.Reasoning))
                 streaming.Reasoning = info.Reasoning;
         }
-        if (wasActive && ActiveStudent && Owns(entry) && entry.Mode.Code == "review" && entry.Info.State == "completed")
+        if (wasActive && ActiveStudent && Owns(entry) && pendingAction == "review" && entry.Info.State == "completed")
             Study.Refresh(reloadMemories: true);
         if (entry.Dropped) return;
-        if (entry.Mode.Code == "quiz" && !entry.IsConversation) EnsureDelivery(entry);
+        var finishedUser = entry.PendingUser;
         if (entry.IsConversation && entry.Pending is { } pending && !entry.Active)
         {
             // Final markdown and the action row may change the height after Active clears.
@@ -1859,6 +2145,9 @@ public partial class MainWindow : Window
             }
             entry.Pending = null;
             entry.PendingUser = null;
+            if (state == "completed") EnsurePhase2Delivery(entry, pending);
+            Phase2TurnFinished(entry, finishedUser ?? pending, pending);
+            entry.RefreshSidebarActions();
             if (ReferenceEquals(Selected, entry))
             {
                 RefreshInput();
@@ -1871,30 +2160,39 @@ public partial class MainWindow : Window
         if (wasActive && entry.Info is { State: "completed" } completed)
             ApplyJobSuggestion(entry, completed);
         if (wasActive && entry.Info is { State: "completed", Drafts.Length: > 0 } && entry.AutoWriteThisTurn &&
-            ActiveStudent && entry.Mode.Code == "coach")
+            ActiveStudent && pendingAction == "coach")
             SaveDecision(entry, true, automatic: true);
         Render();
     }
 
     private void SelectJob(object sender, SelectionChangedEventArgs e)
     {
+        if (finalRebindingHistory) return;
+        FinalClearLocated();
         ClosePermissions();
+        DismissSelection();
+        ClearPendingQuote();
         newChatAccess = CoachAccess.Ask;
         CancelSend();
         ModelSelector.SetDelegation(Selected?.AutoDelegate == true);
         Workflow.Visibility = Visibility.Collapsed;
-        if (Selected is { } item)
+        var item = Selected;
+        if (item is { } selectedEntry)
         {
             ShowTasks();
-            EnsureDelivery(item);
-            ((RadioButton)Modes.Children[Array.IndexOf(Options, item.Mode)]).IsChecked = true;
-            if (item.LastWorkflow != null && WorkflowAvailable) Workflow.Open();
-            // Single-task entries load their prompt for editing; a conversation's composer is
-            // always a fresh follow-up, so clear any stale draft carried over from another entry.
-            if (!item.IsConversation) Prompt.Text = item.Prompt;
-            else if (Prompt.Text.Length > 0) Prompt.Clear();
+            if (!phase2KeepCurrentActionOnSelect)
+            {
+                var selectedMode = Phase2ActionFor(selectedEntry);
+                var radio = (RadioButton)Modes.Children[Array.IndexOf(Options, selectedMode)];
+                if (radio.IsChecked != true) radio.IsChecked = true;
+            }
+            if (selectedEntry.LastWorkflow != null && WorkflowAvailable) Workflow.Open();
+            // The composer in a conversation is always a fresh turn; clear any stale draft
+            // carried over when switching to a different entry (new entries clear after capture).
+            if (Prompt.Text.Length > 0) Prompt.Clear();
         }
-        if (Selected is { IsConversation: true })
+        EnsurePhase2TargetBelongsTo(item);
+        if (item is not null)
             ScrollConversationToEnd();
         else
             Answer.ScrollToHome();
@@ -1933,6 +2231,9 @@ public partial class MainWindow : Window
     private void ConversationScrolled(object sender, ScrollChangedEventArgs e)
     {
         if (e.OriginalSource != ConversationScroll) return;
+        if (IsSelectionToolbarVisible && Environment.TickCount64 >= phase3IgnoreScrollUntil &&
+            (Math.Abs(e.VerticalChange) > 0.01 || Math.Abs(e.HorizontalChange) > 0.01))
+            DismissSelection();
         if (e.VerticalChange < -0.5 && e.ExtentHeightChange >= -0.01)
         {
             // The reader moved up on their own: cancel a queued tail scroll and stop chasing the stream.
@@ -1969,9 +2270,7 @@ public partial class MainWindow : Window
         var count = entries.Count(x => x.Active && x.Owner == activeAccount && CanShow(x.Mode));
         Counter.Text = count == 0 ? "" : $"{count} 个进行中";
         var conversation = item is { IsConversation: true };
-        var tutorIdle = item == null && mode.Code == "tutor";
-        var coachIdle = item == null && mode.Code == "coach";
-        var conversationIdle = tutorIdle || coachIdle;
+        var conversationIdle = item == null;
         ResultHeader.Visibility = conversationIdle ? Visibility.Collapsed : Visibility.Visible;
         ResultTitle.Text = conversation ? item!.Title : "生成结果";
         ResultStatus.Text = item?.Label ?? "";
@@ -1990,8 +2289,21 @@ public partial class MainWindow : Window
         {
             Copy.IsEnabled = item!.Messages.Any(x => x.Role == "assistant" && x.State == "normal" && x.Text.Length > 0);
             Empty.Visibility = Visibility.Collapsed;
-            DeliveryPanel.Visibility = Visibility.Collapsed;
             AnswerLabel.Visibility = Visibility.Collapsed;
+            // A quiz answer owns its own delivery. Later turns in another action do not hide it.
+            var chatDeliveryMessage = Phase2DeliveryMessage(item);
+            var chatDelivery = chatDeliveryMessage?.Delivery;
+            var chatExporting = chatDeliveryMessage?.Exporting == true;
+            DeliveryHint.Text = chatExporting
+                ? "正在后台生成文档和图片…"
+                : "Markdown 在应用内打开 · Word / 图片用系统默认程序打开";
+            var chatDeliveryVisible = chatExporting ||
+                (chatDelivery != null && (chatDelivery.Files.Count > 0 || !string.IsNullOrEmpty(chatDelivery.Error)));
+            DeliveryPanel.Visibility = chatDeliveryVisible ? Visibility.Visible : Visibility.Collapsed;
+            if (!ReferenceEquals(DeliveryList.ItemsSource, chatDelivery?.Files)) DeliveryList.ItemsSource = chatDelivery?.Files;
+            DeliveryError.Text = chatDelivery?.Error ?? "";
+            DeliveryError.Visibility = string.IsNullOrEmpty(chatDelivery?.Error) ? Visibility.Collapsed : Visibility.Visible;
+            DeliveryFolder.IsEnabled = chatDelivery?.Folder is { Length: > 0 } chatFolder && Directory.Exists(chatFolder);
             return;
         }
         var isQuiz = item?.Mode.Code == "quiz";
@@ -2018,9 +2330,10 @@ public partial class MainWindow : Window
         EmptyText.Text = activeAccount == null
             ? "尚未登录，请点击左下角账户重新登录。"
             : item == null
-                ? (coachIdle ? "可以直接提问，也可以从下面的示例开始"
-                    : LessonDiscussion ? "聊聊教学目标、课堂活动，或学生可能遇到的难点"
-                    : tutorIdle ? "直接提问，或从下面的例子开始" : "输入问题，或从示例开始")
+                ? (mode.Code == "coach" ? "可以直接提问，也可以从下面的示例开始"
+                    : mode.Code == "tutor" ? LessonDiscussion ? "聊聊教学目标、课堂活动，或学生可能遇到的难点"
+                        : "直接提问，或从下面的例子开始"
+                    : ActionCopy().Welcome)
                 : item.Active ? $"{item.Label}，可以继续新建任务" : "已取消，可编辑后重新提交";
     }
 
@@ -2030,7 +2343,7 @@ public partial class MainWindow : Window
         var id = item.Info.Id;
         try
         {
-            var result = await service.Cancel(id, lifetime.Token);
+            var result = await Phase2CancelJobAsync(item, id, lifetime.Token);
             if (item.Info.Id == id) ApplyUpdate(item, result);
         }
         catch (Exception) { if (!lifetime.IsCancellationRequested && Owns(item)) MessageBox.Show(this, "未能确认取消，请重试。"); }
@@ -2154,35 +2467,10 @@ public partial class MainWindow : Window
     // File delivery for quiz (练习生成): local Markdown / DOCX / PNG files.
     // =====================================================================
 
-    private void EnsureDelivery(Entry entry)
-    {
-        if (!Owns(entry) || entry.Exporting || entry.Delivery != null || entry.Mode.Code != "quiz" || entry.Dropped) return;
-        if (entry.Info.State != "completed" || string.IsNullOrWhiteSpace(entry.Info.Answer)) return;
-        entry.Exporting = true;
-        _ = ExportDeliveryAsync(entry);
-    }
-
-    private async Task ExportDeliveryAsync(Entry entry)
-    {
-        var token = lifetime.Token;
-        try
-        {
-            entry.Delivery = await DeliveryBuilder.BuildAsync(entry.Prompt, entry.Info.Answer, entry.Info.Id,
-                service.AccountRoot, token);
-        }
-        catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
-        catch (Exception ex)
-        {
-            entry.Delivery = new DeliveryPackage { Error = "文件交付生成失败：" + ex.Message };
-        }
-        finally { entry.Exporting = false; }
-        if (!token.IsCancellationRequested && !entry.Dropped && ReferenceEquals(Selected, entry) && Owns(entry))
-            Render();
-    }
-
     private void OpenDeliveryFile(object sender, RoutedEventArgs e)
     {
-        if (sender is not Button { Tag: DeliveryFile file } || Selected?.Delivery?.Files.Contains(file) != true) return;
+        if (sender is not Button { Tag: DeliveryFile file } ||
+            Phase2DeliveryMessage(Selected)?.Delivery?.Files.Contains(file) != true) return;
         try
         {
             if (file.InApp) new DocumentWindow(file.Path) { Owner = this }.ShowDialog();
@@ -2196,7 +2484,7 @@ public partial class MainWindow : Window
 
     private void OpenDeliveryFolder(object sender, RoutedEventArgs e)
     {
-        if (Selected?.Delivery?.Folder is not { Length: > 0 } folder) return;
+        if (Phase2DeliveryMessage(Selected)?.Delivery?.Folder is not { Length: > 0 } folder) return;
         try { DeliveryOpen.Reveal(folder); }
         catch (Exception ex)
         {
@@ -2237,12 +2525,13 @@ public partial class MainWindow : Window
 
     private static string Shorten(string text, int max) => text.Length <= max ? text : text[..max] + "…";
 
-    private void MenuRename(object sender, RoutedEventArgs e)
+    private async void MenuRename(object sender, RoutedEventArgs e)
     {
         if ((menuEntry ?? Selected) is not { } entry || !Owns(entry)) return;
         menuEntry = null;
         var dialog = new RenameWindow(Shorten(entry.Title, 80)) { Owner = this };
         if (dialog.ShowDialog() != true) return;
+        if (!await Phase2RenameRemoteAsync(entry, dialog.NewTitle) || !Owns(entry)) return;
         entry.Rename(dialog.NewTitle);
         Render();
         QueueHistoryMotion(renamed: entry);
@@ -2281,10 +2570,11 @@ public partial class MainWindow : Window
         foreach (var entry in visible)
         {
             if (!Owns(entry)) return;
+            if (!await Phase2DeleteRemoteAsync(entry) || !Owns(entry)) return;
             entry.Dropped = true;
-            if (entry.Active && entry.Info.Id.Length > 0)
+            if (entry.Active && entry.Info.Id.Length > 0 && !Phase2DeleteAlreadyCancelledStudio(entry))
             {
-                try { entry.Update(await service.Cancel(entry.Info.Id, lifetime.Token)); } catch { }
+                try { entry.Update(await Phase2CancelJobAsync(entry, entry.Info.Id, lifetime.Token)); } catch { }
             }
             entries.Remove(entry);
         }
@@ -2297,10 +2587,11 @@ public partial class MainWindow : Window
     private async Task DropEntryAsync(Entry entry)
     {
         if (!Owns(entry)) return;
+        if (!await Phase2DeleteRemoteAsync(entry) || !Owns(entry)) return;
         entry.Dropped = true;
-        if (entry.Active && entry.Info.Id.Length > 0)
+        if (entry.Active && entry.Info.Id.Length > 0 && !Phase2DeleteAlreadyCancelledStudio(entry))
         {
-            try { entry.Update(await service.Cancel(entry.Info.Id, lifetime.Token)); } catch { }
+            try { entry.Update(await Phase2CancelJobAsync(entry, entry.Info.Id, lifetime.Token)); } catch { }
         }
         var index = History.Items.IndexOf(entry);
         var historyBefore = CaptureHistoryRows();
@@ -2322,8 +2613,7 @@ public partial class MainWindow : Window
         if (!suggestionSettings.Enabled || lifetime.IsCancellationRequested) return null;
         if (!AccountCurrent || !TaskArea.IsVisible || !Prompt.IsEnabled) return null;
         if (Prompt.Text.Length > 0) return null;
-        if (Selected is not { Dropped: false } entry ||
-            entry.Mode != mode || entry.Owner != activeAccount) return null;
+        if (Selected is not { Dropped: false } entry || entry.Owner != activeAccount) return null;
         if (entry.Active || entry.Pending != null || entry.Info.State != "completed") return null;
         if (entry.SuggestionClosed || entry.Suggestion is not { Length: > 0 }) return null;
         if (entry.SuggestionJobId is not { Length: > 0 } jobId || jobId != entry.Info.Id) return null;
@@ -2480,7 +2770,7 @@ public partial class MainWindow : Window
     // =====================================================================
 
     /// <summary>
-    /// Completed turns of a tutor conversation, oldest first, trimmed to the backend budget:
+    /// Completed turns of a conversation (all five actions), oldest first, trimmed to the backend budget:
     /// at most 24 messages, 8000 chars each and 20000 chars in total. Failed/cancelled questions,
     /// error bubbles and the in-flight pending bubble are never sent back as history.
     /// </summary>
@@ -2515,7 +2805,15 @@ public partial class MainWindow : Window
         {
             if (message.State != "normal" || message.Failed || message.Text.Length == 0) continue;
             if (builder.Length > 0) builder.Append("\n\n");
-            builder.Append(message.Role == "user" ? "你：" : "AI：").Append(message.Text);
+            if (message.FollowMark.Length > 0)
+            {
+                builder.Append(message.FollowMark);
+                if (message.ReplyToActionLabel.Length > 0) builder.Append("（针对「").Append(message.ReplyToActionLabel).Append("」结果）");
+                builder.Append(" · ");
+            }
+            builder.Append(message.Role == "user" ? "你：" : "AI：");
+            if (message.ActionLabel.Length > 0) builder.Append("【").Append(message.ActionLabel).Append("】");
+            builder.Append(message.Text);
             if (message.Attachments.Length > 0) builder.Append('\n').Append(message.Attachments);
         }
         return builder.ToString();

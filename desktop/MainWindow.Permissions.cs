@@ -67,13 +67,14 @@ public partial class MainWindow
 
     // Consent is single-use and only valid for the exact request displayed in this conversation.
     private sealed record SendRequest(string? Owner, Entry? Conversation, string Prompt, ModelInfo Model, string Effort,
-        bool Workflow, int HistoryCount);
+        bool Workflow, int HistoryCount, string Quote);
     private SendRequest? pendingSend;
     private ArchiveDraft[]? displayedDrafts;
 
     private bool MatchesSend(SendRequest request) =>
         ActiveStudent && request.Owner == activeAccount && mode.Code == "coach" &&
         TaskArea.IsVisible && Selected == request.Conversation && Prompt.Text == request.Prompt &&
+        CurrentQuoteText == request.Quote &&
         selectedModel == request.Model && selectedEffort == request.Effort &&
         ModelSelector.Delegating == request.Workflow;
 
@@ -163,6 +164,11 @@ public partial class MainWindow
     {
         base.OnKeyDown(e);
         if (e.Handled || e.Key != Key.Escape) return;
+        if (DismissSelectionForEscape())
+        {
+            e.Handled = true;
+            return;
+        }
         if (PermissionMenu.IsVisible)
         {
             ClosePermissions();

@@ -27,6 +27,8 @@
             <Setter Property="TextWrapping" Value="Wrap"/>
             <Setter Property="LineHeight" Value="20"/>
         </Style>
+        <SolidColorBrush x:Key="RowBrush" Color="#F7FAFA"/>
+        <SolidColorBrush x:Key="AmberInk" Color="#8A5A00"/>
     </UserControl.Resources>
     <!-- No Background on the root or header strip: the window caption buttons sit in the top-right corner
          (this view is layered after them), so empty header space must stay hit-test transparent. -->
@@ -89,8 +91,53 @@
                             <StackPanel x:Name="ProfilePage" Visibility="Collapsed">
                                 <TextBlock Text="学习者画像" FontSize="21" FontWeight="Bold"/>
                                 <TextBlock Style="{StaticResource Hint}" Margin="0,6,0,0"
-                                           Text="由目标诊断与日常批改沉淀：学习目标、可用时间、基线分、掌握度与学习偏好。"/>
-                                <local:MarkdownView x:Name="ProfileBody" FontSize="14" Margin="0,10,0,0"/>
+                                           Text="先看简化摘要：哪里稳、哪里卡、下一步和依据；需要核对原始记录时可展开详细依据。"/>
+                                <Border x:Name="ProfileSummaryPanel" Background="{StaticResource RowBrush}" BorderBrush="{StaticResource Line}"
+                                        BorderThickness="1" CornerRadius="10" Padding="16,12" Margin="0,12,0,0">
+                                    <StackPanel>
+                                        <Grid Margin="0,0,0,8">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="72"/>
+                                                <ColumnDefinition Width="*"/>
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Text="哪里稳" FontSize="13.5" FontWeight="SemiBold" Foreground="{StaticResource Teal}" VerticalAlignment="Top"/>
+                                            <TextBlock x:Name="ProfileStableText" Grid.Column="1" TextWrapping="Wrap" LineHeight="22" FontSize="13.5"
+                                                       AutomationProperties.AutomationId="ProfileStableText"/>
+                                        </Grid>
+                                        <Grid Margin="0,0,0,8">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="72"/>
+                                                <ColumnDefinition Width="*"/>
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Text="哪里卡" FontSize="13.5" FontWeight="SemiBold" Foreground="{StaticResource AmberInk}" VerticalAlignment="Top"/>
+                                            <TextBlock x:Name="ProfileStuckText" Grid.Column="1" TextWrapping="Wrap" LineHeight="22" FontSize="13.5"
+                                                       AutomationProperties.AutomationId="ProfileStuckText"/>
+                                        </Grid>
+                                        <Grid Margin="0,0,0,8">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="72"/>
+                                                <ColumnDefinition Width="*"/>
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Text="下一步" FontSize="13.5" FontWeight="SemiBold" Foreground="{StaticResource Teal}" VerticalAlignment="Top"/>
+                                            <TextBlock x:Name="ProfileNextText" Grid.Column="1" TextWrapping="Wrap" LineHeight="22" FontSize="13.5"
+                                                       AutomationProperties.AutomationId="ProfileNextText"/>
+                                        </Grid>
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="72"/>
+                                                <ColumnDefinition Width="*"/>
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Text="依据" FontSize="13.5" FontWeight="SemiBold" Foreground="{StaticResource Muted}" VerticalAlignment="Top"/>
+                                            <TextBlock x:Name="ProfileEvidenceText" Grid.Column="1" TextWrapping="Wrap" LineHeight="22" FontSize="13.5"
+                                                       Foreground="{StaticResource Muted}"
+                                                       AutomationProperties.AutomationId="ProfileEvidenceText"/>
+                                        </Grid>
+                                    </StackPanel>
+                                </Border>
+                                <Expander x:Name="ProfileDetailsExpander" Header="查看详细依据（原始画像）" IsExpanded="False"
+                                          Margin="0,12,0,0" AutomationProperties.AutomationId="ProfileDetailsExpander">
+                                    <local:MarkdownView x:Name="ProfileBody" FontSize="14" Margin="0,8,0,0"/>
+                                </Expander>
                                 <TextBlock x:Name="ProfileEmpty" Style="{StaticResource Hint}" FontSize="14" Margin="0,20,0,0"
                                            Visibility="Collapsed" Text="还没有学习者画像；和教练完成目标诊断后请确认写入。"/>
                             </StackPanel>
@@ -154,12 +201,28 @@
                     </ScrollViewer>
                     <!-- The article owns its viewport. An outer scrolling StackPanel would
                          measure the entire document at infinite height on each width change. -->
-                    <DockPanel x:Name="SkillPage" Visibility="Collapsed" Margin="24,18,16,20" MaxWidth="620">
-                        <TextBlock DockPanel.Dock="Top" Text="学习方法论" FontSize="21" FontWeight="Bold"/>
-                        <TextBlock DockPanel.Dock="Top" Style="{StaticResource Hint}" Margin="0,6,0,0"
-                                   Text="学习教练遵循的学习闭环、提问策略与批改标准，来自内置 Skill「study-coach」。"/>
-                        <local:MarkdownView x:Name="SkillBody" FontSize="14" Margin="0,10,0,0"/>
-                    </DockPanel>
+                    <ScrollViewer x:Name="SkillPage" Visibility="Collapsed" VerticalScrollBarVisibility="Auto"
+                                  HorizontalScrollBarVisibility="Disabled" Padding="24,18,16,20"
+                                  AutomationProperties.Name="学习方法论">
+                        <StackPanel MaxWidth="620" HorizontalAlignment="Left">
+                            <TextBlock Text="学习方法论" FontSize="21" FontWeight="Bold"/>
+                            <TextBlock Style="{StaticResource Hint}" Margin="0,6,0,0"
+                                       Text="这是给学习教练用的内部规则，默认只展示简短说明；完整规则收在下方详细入口里，需要时再展开。"/>
+                            <Border Background="{StaticResource RowBrush}" BorderBrush="{StaticResource Line}"
+                                    BorderThickness="1" CornerRadius="10" Padding="16,12" Margin="0,12,0,0">
+                                <StackPanel>
+                                    <TextBlock Text="教练会怎样帮助你" FontSize="14" FontWeight="SemiBold" Foreground="{StaticResource Teal}"/>
+                                    <TextBlock x:Name="SkillBriefText" Margin="0,6,0,0" TextWrapping="Wrap" FontSize="13.5" LineHeight="24"
+                                               AutomationProperties.AutomationId="SkillBriefText"
+                                               Text="先了解你的目标和卡点，再用提问引导你自己想清楚，而不是直接替你写答案。练习或批改后，教练会指出哪里做对了、哪里还需要练，并给出下一步建议。画像和计划只会在你确认后更新。"/>
+                                </StackPanel>
+                            </Border>
+                            <Expander x:Name="SkillDetailsExpander" Header="查看完整方法论规则（详细入口，仅供查阅）" IsExpanded="False"
+                                      Margin="0,12,0,0" AutomationProperties.AutomationId="SkillDetailsExpander">
+                                <local:MarkdownView x:Name="SkillBody" FontSize="14" Margin="0,8,0,0"/>
+                            </Expander>
+                        </StackPanel>
+                    </ScrollViewer>
                     <StackPanel x:Name="LoadingPanel" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="30">
                         <TextBlock Text="正在读取学习档案…" FontSize="16" FontWeight="SemiBold" HorizontalAlignment="Center"/>
                         <TextBlock Style="{StaticResource Hint}" Margin="0,8,0,0" TextAlignment="Center"

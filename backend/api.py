@@ -8,6 +8,7 @@ import secrets
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Literal
 
 import httpx
@@ -19,7 +20,7 @@ from pydantic import BaseModel, Field, StrictBool, field_validator, model_valida
 from .accounts import (DEMO_ACCOUNTS, KEY_INVALID_MESSAGE, AccountStore, AlreadyRegistered, Auth,
                        InvalidPassword, Locked, RegistrationError, Unavailable, derive_secret_entropy,
                        parse_password, seal_credential, unseal_credential)
-from .agent import MAX_GENERATION_REQUESTS, AgentError, Generation, Model, Scheduler, list_models
+from .agent import MAX_GENERATION_REQUESTS, AgentError, Generation, Model, Scheduler, StudioJob, list_models
 from .memory import KIND_LABELS, KINDS, MemoryClient, MemoryFailure, MemoryMCPServer, StorageFailure
 from .multimodal import (ATTACHMENT_BODY_LIMIT, MAX_ATTACHMENTS_PER_MESSAGE, OFFLINE_MULTIMODAL,
                          ApiMultimodal, AttachmentError, AttachmentStore, OfflineMultimodal,
@@ -31,6 +32,11 @@ from .remote_authority import RemoteAuthority
 from .local_ai import LocalAI
 from .remote_sharing import SharingSession
 from .sharing import SharingService, add_sharing_routes
+from .studio import StudioStore, reset_studio_cache, studio_store
+from .studio_core import (ACTION_MODES, FORBIDDEN_NOTEBOOK_MESSAGE, STUDIO_BODY_LIMIT, StudioConflict, StudioError,
+                          StudioInvalid, StudioNotFound, VALIDATION_MESSAGE as STUDIO_VALIDATION_MESSAGE,
+                          safe_error_text)
+from .studio_routes import add_studio_routes
 from .study import StudyError, apply_study_ops, read_archive
 from .vault import Vault, dpapi, valid_key
 from .workspace import STORAGE_ERRORS, Workspace
@@ -74,6 +80,8 @@ class AccountContext:
     workspace: Workspace | None
     catalog: dict[str, Model] = field(default_factory=dict)
     demo: bool = False
+    root: Path | None = None
+    salt: bytes | None = field(default=None, repr=False)
 
 
 class HistoryMessage(BaseModel):
@@ -92,6 +100,12 @@ class AttachmentRef(BaseModel):
     id: str = Field(min_length=16, max_length=64, pattern=r'^[A-Za-z0-9_-]+$')
 
 
+class StudioRef(BaseModel):
+    model_config = {'extra': 'forbid'}
+    sessionId: str = Field(min_length=1, max_length=128, pattern=r'^[A-Za-z0-9_-]+$')
+    turnId: str = Field(min_length=1, max_length=128, pattern=r'^[A-Za-z0-9_-]+$')
+
+
 class Submission(BaseModel):
     mode: Literal['tutor', 'lesson', 'quiz', 'review', 'coach']
     prompt: str = Field(min_length=1, max_length=8000)
@@ -101,6 +115,7 @@ class Submission(BaseModel):
     workflow: StrictBool = False
     confirmSend: StrictBool = False
     attachments: list[AttachmentRef] = Field(default_factory=list, max_length=MAX_ATTACHMENTS_PER_MESSAGE)
+    studio: StudioRef | None = None
 
     @field_validator('prompt')
     @classmethod
@@ -260,6 +275,7 @@ def create_app(token: str, vault: Vault, transport=None,
                     sessions.clear()
                     await checkpoint_leases()
                     offline.sessions.clear()
+                    reset_studio_cache()
 
     scheduler: Scheduler
     share_client: httpx.AsyncClient
@@ -273,12 +289,17 @@ def create_app(token: str, vault: Vault, transport=None,
         if 'origin' in request.headers or not secrets.compare_digest(supplied, token.encode()):
             return JSONResponse({'detail': '拒绝访问。'}, status_code=403, headers=no_store)
         key_route = request.url.path in ('/key', '/key/test')
-        if request.method in ('PUT', 'POST') or (request.method == 'DELETE' and request.url.path == '/key'):
+        path = request.url.path
+        if request.method in ('PUT', 'POST', 'PATCH') or (request.method == 'DELETE' and path == '/key'):
             auth_route = request.url.path.startswith('/auth/')
             if key_route:
                 limit = KEY_BODY_LIMIT
             elif request.method == 'POST' and request.url.path == '/attachments':
                 limit = ATTACHMENT_BODY_LIMIT
+            elif (request.url.path in ('/studio/notebook/assets', '/studio/notebook/entries')
+                  or (request.method == 'PATCH' and re.fullmatch(r'/studio/notebook/entries/[^/]+', request.url.path))):
+                # Studio 富文本条目与图片上传的正文上限；其他路由仍沿用原限制。
+                limit = STUDIO_BODY_LIMIT
             elif request.method == 'PUT' or auth_route:
                 limit = 4096
             else:
@@ -291,7 +312,6 @@ def create_app(token: str, vault: Vault, transport=None,
                 return JSONResponse({'detail': '请求大小无效。'}, status_code=413, headers=no_store)
         # The process session only proves the caller is this app; the account token proves the
         # user behind it. Everything except the three sign-in routes needs both.
-        path = request.url.path
         raw = request.headers.get('X-FinEdu-Auth', '')
         lease = offline.get(raw)
         local_route = ((request.method == 'GET' and path == '/local/models')
@@ -301,7 +321,8 @@ def create_app(token: str, vault: Vault, transport=None,
         if local_route and not lease:
             return JSONResponse({'detail': '请先离线登录。'}, status_code=401, headers=no_store)
         if lease and path not in ('/auth/login', '/auth/state'):
-            allowed = (request.method == 'GET' and (path in OFFLINE_READS or
+            studio_route = path == '/studio' or path.startswith('/studio/')
+            allowed = studio_route or (request.method == 'GET' and (path in OFFLINE_READS or
                        re.fullmatch(r'/sharing/v1/resources/[A-Za-z0-9_-]{1,80}/content', path)))
             if not allowed and not local_route and not (request.method == 'DELETE' and path == '/auth/logout'):
                 detail = OFFLINE_MULTIMODAL if path == '/attachments' else '离线模式仅允许查看个人资料。'
@@ -318,6 +339,11 @@ def create_app(token: str, vault: Vault, transport=None,
     @api.exception_handler(RequestValidationError)
     async def invalid(request: Request, exc: RequestValidationError):
         return JSONResponse({'detail': '请检查任务类型、输入长度、对话历史及所选模型参数。'}, status_code=422)
+
+    @api.exception_handler(StudioError)
+    async def studio_error(request: Request, exc: StudioError):
+        # Studio 使用契约规定的固定安全中文文案；损坏数据不泄露原文。
+        return JSONResponse({'detail': exc.message}, status_code=exc.status, headers={'Cache-Control': 'no-store'})
 
     def bearer(request: Request) -> bytes:
         return request.headers.get('X-FinEdu-Auth', '').encode('utf-8')
@@ -544,7 +570,8 @@ def create_app(token: str, vault: Vault, transport=None,
             # A catalog can be reused only for the very same provider credential.
             catalog = next((c.catalog for c in contexts.values() if value and c.key == value and c.catalog), {})
             contexts[username] = AccountContext(value, failed, stored, source, updated_at,
-                                                workspace, catalog, username in DEMO_ACCOUNTS)
+                                                workspace, catalog, username in DEMO_ACCOUNTS,
+                                                root=root, salt=salt)
         return profile
 
     def current(request: Request) -> AccountContext:
@@ -716,7 +743,8 @@ def create_app(token: str, vault: Vault, transport=None,
             if previous is None:
                 raise HTTPException(401, '请先登录。')
             contexts[username] = AccountContext(key, False, True, 'database', updated_at,
-                                                previous.workspace, {}, username in DEMO_ACCOUNTS)
+                                                previous.workspace, {}, username in DEMO_ACCOUNTS,
+                                                root=previous.root, salt=previous.salt)
             return status_payload(contexts[username])
 
     @api.delete('/key')
@@ -743,7 +771,8 @@ def create_app(token: str, vault: Vault, transport=None,
             if previous is None:
                 raise HTTPException(401, '请先登录。')
             contexts[username] = AccountContext(None, False, False, 'none', updated_at,
-                                                previous.workspace, {}, username in DEMO_ACCOUNTS)
+                                                previous.workspace, {}, username in DEMO_ACCOUNTS,
+                                                root=previous.root, salt=previous.salt)
             return status_payload(contexts[username])
 
     @api.post('/key/test')
@@ -841,6 +870,37 @@ def create_app(token: str, vault: Vault, transport=None,
             raise HTTPException(403, '仅学生账户可访问学习工作区。')
         return workspace
 
+    def studio_scope(request: Request) -> StudioStore:
+        """解析 Studio 的数据根、角色、盐与账户名：在线取自账户上下文，离线取自租约。"""
+        lease = getattr(request.state, 'offline', None)
+        if lease:
+            profile = account_profile(lease.username, lease.salt)
+            base = auth.store.path.parent
+            root = base / 'profiles' / profile if profile else base
+            role = 'teacher' if lease.username == 'teacher' else 'student'
+            return studio_store(root, role=role, salt=lease.salt, username=lease.username)
+        ctx = current(request)
+        username = auth.username(bearer(request))
+        if not username or ctx.root is None or ctx.salt is None:
+            raise HTTPException(401, '请先登录。')
+        role = 'teacher' if username == 'teacher' else 'student'
+        return studio_store(ctx.root, role=role, salt=ctx.salt, username=username)
+
+    def studio_attachment_lookup(request: Request, ids: list[str]) -> list[dict]:
+        """把 Studio 轮次上的附件 id 解析为本人待发送附件元数据（仅在线可用）。"""
+        if getattr(request.state, 'offline', None):
+            raise StudioConflict('离线状态下不可用附件。')
+        owner = auth.username(bearer(request))
+        if not owner or owner not in contexts:
+            raise HTTPException(401, '请先登录。')
+        try:
+            drafts = attachments.select(owner, ids)
+        except AttachmentError as exc:
+            raise StudioConflict(str(exc)) from None
+        return [attachments.public(draft) for draft in drafts]
+
+    add_studio_routes(api, studio_scope, attachments_lookup=studio_attachment_lookup)
+
     @api.get('/workspace')
     async def progress(request: Request, end: int = 0):
         store = student_workspace(request)
@@ -916,6 +976,96 @@ def create_app(token: str, vault: Vault, transport=None,
     async def local_job(request: Request, job_id: str):
         return local_ai.lookup(request.headers['X-FinEdu-Auth'], job_id, request.method == 'DELETE')
 
+    def save_studio_job(job) -> None:
+        """Scheduler 在任务终态后同步调用：把清洗后的结果或失败/取消状态落独立 Studio 库。"""
+        studio_job = job.studio
+        if studio_job is None:
+            return
+        store: StudioStore = studio_job.store
+        try:
+            if job.state == 'completed':
+                store.complete_turn(
+                    studio_job.turn_id, answer=job.answer,
+                    suggestion=job.suggestion if studio_job.role == 'student' else None,
+                    meta=job.meta)
+            elif job.state == 'failed':
+                store.fail_turn(studio_job.turn_id,
+                                {'state': 'failed', 'error': job.error or '生成失败，请稍后重试。'})
+            elif job.state == 'cancelled':
+                store.fail_turn(studio_job.turn_id, {'state': 'cancelled', 'error': '已停止本轮生成。'})
+            else:
+                return
+            job.studio_saved = True
+        except Exception as exc:
+            job.studio_saved = False
+            job.studio_error = safe_error_text(exc, '保存失败，请稍后重试。')
+
+    def normalize_prompt(text: str) -> str:
+        return text.replace('\r\n', '\n').replace('\r', '\n').strip()
+
+    async def submit_studio(request: Request, data: Submission, owner: str, ctx: AccountContext):
+        ref = data.studio
+        assert ref is not None
+        if data.history or data.workflow:
+            raise HTTPException(422, 'Studio 任务不支持历史或委派参数。')
+        if not data.confirmSend:
+            raise HTTPException(409, '请先确认向模型发送本轮内容。')
+        try:
+            store = studio_scope(request)
+            payload = await asyncio.to_thread(store.get_turn, ref.turnId)
+            turn = payload['turn']
+            if turn['sessionId'] != ref.sessionId:
+                raise StudioNotFound('未找到对应的会话或轮次。')
+            stored_user = ((turn.get('userMessage') or {}).get('content')) or ''
+            if normalize_prompt(data.prompt) != normalize_prompt(stored_user):
+                raise HTTPException(409, '提交的问题与已保存的轮次内容不一致，请重新发送。')
+            if data.mode not in ACTION_MODES.get(turn['action'], ()):
+                raise HTTPException(422, '所选任务类型与当前动作不匹配。')
+            stored_ids = await asyncio.to_thread(store.get_turn_attachment_ids, ref.turnId)
+        except StudioError as exc:
+            raise HTTPException(exc.status, exc.message) from None
+        requested_ids = [item.id for item in data.attachments]
+        if len(set(requested_ids)) != len(requested_ids):
+            raise HTTPException(422, '附件列表无效，请重新选择。')
+        if set(requested_ids) != set(stored_ids):
+            raise HTTPException(422, '附件与已保存的轮次不一致，请重新选择附件。')
+        if not ctx.key:
+            raise HTTPException(409, '请先配置 DeepSeek 密钥。')
+        model = ctx.catalog.get(data.model)
+        if model is None:
+            raise HTTPException(409, '所选模型不可用，请刷新模型列表。')
+        if data.effort not in (model.levels or ('none',)):
+            raise HTTPException(422, '所选模型不支持该思考等级。')
+        drafts: list[Any] = []
+        if requested_ids:
+            try:
+                drafts = attachments.select(owner, requested_ids)
+            except AttachmentError as exc:
+                raise HTTPException(exc.status, str(exc)) from None
+            for draft in drafts:
+                if draft.kind == 'image' and not model.images:
+                    raise HTTPException(422, '当前模型不支持图片输入。')
+                if draft.kind == 'file' and not model.files:
+                    raise HTTPException(422, '当前模型不支持文件上传。')
+        try:
+            plan = await asyncio.to_thread(store.claim_generation, ref.sessionId, ref.turnId)
+        except StudioError as exc:
+            raise HTTPException(exc.status, exc.message) from None
+        studio_job = StudioJob(
+            store=store, session_id=plan['sessionId'], turn_id=plan['turnId'], role=plan['role'],
+            action=plan['action'], system=plan['system'], prompt=plan['prompt'], history=plan['history'],
+            attachments=list(drafts), workspace=ctx.workspace if plan['role'] == 'student' else None)
+        try:
+            job = scheduler.submit(
+                ctx.key, data.mode, plan['prompt'], Generation(model.id, data.effort, model.limit),
+                history=plan['history'], workflow=False, owner=owner, workspace=None, attachments=tuple(drafts),
+                studio=studio_job, on_job_done=save_studio_job)
+        except asyncio.QueueFull:
+            raise HTTPException(429, '任务队列已满，请等待或取消其他任务。') from None
+        if requested_ids:
+            attachments.remove(owner, requested_ids)
+        return job.view()
+
     @api.post('/jobs', status_code=202)
     async def submit(request: Request, data: Submission):
         async with credential_lock:
@@ -923,6 +1073,8 @@ def create_app(token: str, vault: Vault, transport=None,
             if not owner:
                 raise HTTPException(401, '请先登录。')
             ctx = current(request)
+            if data.studio is not None:
+                return await submit_studio(request, data, owner, ctx)
             if data.mode == 'coach' and ctx.workspace is None:
                 raise HTTPException(403, '仅学生账户可使用学习教练。')
             if data.mode == 'coach' and not data.confirmSend:

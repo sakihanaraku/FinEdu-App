@@ -81,6 +81,8 @@ public partial class StudyArchiveView : UserControl
         activeTab = "profile";
         busy = false;
         exporting = false;
+        ProfileDetailsExpander.IsExpanded = false;
+        SkillDetailsExpander.IsExpanded = false;
         HideReportPreview();
         ErrorPanel.Visibility = Visibility.Collapsed;
         SkillPage.Visibility = Visibility.Collapsed;
@@ -105,6 +107,7 @@ public partial class StudyArchiveView : UserControl
         if (snapshot != null)
         {
             ProfileBody.Text = PlanBody.Text = ProgressSummary.Text = "";
+            ProfileStableText.Text = ProfileStuckText.Text = ProfileNextText.Text = ProfileEvidenceText.Text = "";
             ProgressTasks.Items.Clear();
             MasteryList.Items.Clear();
             MistakeList.Items.Clear();
@@ -112,6 +115,8 @@ public partial class StudyArchiveView : UserControl
         }
         snapshot = null;
         activeTab = "profile";
+        ProfileDetailsExpander.IsExpanded = false;
+        SkillDetailsExpander.IsExpanded = false;
         HideReportPreview();
         LoadingPanel.Visibility = Visibility.Collapsed;
         ErrorPanel.Visibility = Visibility.Collapsed;
@@ -365,7 +370,7 @@ public partial class StudyArchiveView : UserControl
         switch (key)
         {
             case "skill": SkillBody.Text = data.Skill?.Markdown ?? ""; break;
-            case "profile": RenderText(ProfileBody, ProfileEmpty, data.Profile); break;
+            case "profile": RenderProfile(data.Profile); break;
             case "plan": RenderText(PlanBody, PlanEmpty, data.Plan); break;
             case "progress": RenderProgress(data.Progress); break;
             case "mistakes": RenderMistakes(data.Mistakes); break;
@@ -379,6 +384,31 @@ public partial class StudyArchiveView : UserControl
             body.Visibility = missing ? Visibility.Collapsed : Visibility.Visible;
             empty.Visibility = missing ? Visibility.Visible : Visibility.Collapsed;
         }
+    }
+
+    /// <summary>
+    /// 默认只展示「哪里稳 / 哪里卡 / 下一步 / 依据」四段通俗摘要；原始 Markdown 收进可展开的详细依据，
+    /// 不再在打开画像时整段展示术语和内部结构。摘要由本地规则从同一份已确认画像推导。
+    /// </summary>
+    private void RenderProfile(string? text)
+    {
+        var missing = string.IsNullOrWhiteSpace(text);
+        ProfileSummaryPanel.Visibility = missing ? Visibility.Collapsed : Visibility.Visible;
+        ProfileDetailsExpander.Visibility = missing ? Visibility.Collapsed : Visibility.Visible;
+        ProfileEmpty.Visibility = missing ? Visibility.Visible : Visibility.Collapsed;
+        ProfileBody.Visibility = missing ? Visibility.Collapsed : Visibility.Visible;
+        ProfileBody.Text = text ?? "";
+        if (missing)
+        {
+            ProfileStableText.Text = ProfileStuckText.Text = ProfileNextText.Text = ProfileEvidenceText.Text = "";
+            ProfileDetailsExpander.IsExpanded = false;
+            return;
+        }
+        var brief = StudyBrief.SummarizeProfile(text);
+        ProfileStableText.Text = brief.Stable;
+        ProfileStuckText.Text = brief.Stuck;
+        ProfileNextText.Text = brief.NextStep;
+        ProfileEvidenceText.Text = brief.Evidence;
     }
 
     private void RenderProgress(StudyProgress? progress)

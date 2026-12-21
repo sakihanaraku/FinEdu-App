@@ -47,7 +47,10 @@ internal record MultimodalState(string Provider, bool Online, bool Available, st
 internal record InferenceProfile(string Backend, int Context, int MaxOutput, int Threads, int GpuLayers);
 internal record JobInfo(string Id, string State, string Answer, string Error, string? Reasoning = null,
     WorkflowStep[]? Steps = null, ArchiveDraft[]? Drafts = null, string? Suggestion = null,
-    InferenceProfile? LocalProfile = null);
+    InferenceProfile? LocalProfile = null, StudioJobMeta? Meta = null,
+    StudioJobStatus? Studio = null, string? StudioError = null);
+internal sealed record StudioJobMeta(string? Subject = null, string? Stage = null, string? Topic = null);
+internal sealed record StudioJobStatus(string SessionId, string TurnId, bool Saved = false);
 internal record StudyRound(int Number, double Score, DateTimeOffset Time, string[] Topics, string[] Mistakes, string Feedback);
 internal record StudySnapshot(int Total, StudyRound[] Rounds, int ReportEnd, string Report, bool Generating);
 internal record MemoryEntry(string Id, string Kind, string KindLabel, string Content, string Subject,
@@ -275,6 +278,10 @@ internal sealed partial class Backend : IDisposable
 
     private static ByteArrayContent JsonBody(object payload) =>
         new(JsonSerializer.SerializeToUtf8Bytes(payload)) { Headers = { ContentType = new("application/json") } };
+
+    /// <summary>JSON request for the independent Studio endpoints (session/turn/notebook/export).</summary>
+    internal Task<T> StudioSend<T>(HttpMethod method, string path, object? payload, CancellationToken ct)
+        where T : class => Send<T>(method, path, payload is null ? null : JsonBody(payload), ct);
 
     private async Task<AuthState> Authenticate(string path, SecureString password, CancellationToken ct, string mode)
     {

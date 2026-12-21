@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>Phase3BChecks</AssemblyName>
+    <RootNamespace>Phase3BChecks</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <Resource Include="..\..\desktop\Assets\UserAvatar.png" Link="Assets/UserAvatar.png" />
+    <ProjectReference Include="..\..\desktop\FinEduApp.csproj" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,160 @@
+<Window x:Class="FinEduApp.NotebookTagsWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:FinEduApp"
+        Title="标签管理"
+        Width="580" Height="640" MinWidth="500" MinHeight="520"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False"
+        FontFamily="Microsoft YaHei UI" FontSize="14"
+        Foreground="{StaticResource Ink}" Background="White"
+        AutomationProperties.Name="标签管理"
+        AutomationProperties.AutomationId="NotebookTagsWindow"
+        KeyDown="OnWindowKeyDown">
+    <WindowChrome.WindowChrome>
+        <WindowChrome CaptionHeight="40" ResizeBorderThickness="6" GlassFrameThickness="1" UseAeroCaptionButtons="False"/>
+    </WindowChrome.WindowChrome>
+    <Window.Resources>
+        <Style x:Key="Field" TargetType="TextBox">
+            <Setter Property="Foreground" Value="{StaticResource Ink}"/>
+            <Setter Property="Background" Value="White"/>
+            <Setter Property="BorderBrush" Value="{StaticResource Line}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="10,8"/>
+            <Setter Property="FontSize" Value="13.5"/>
+            <Setter Property="CaretBrush" Value="{StaticResource Ink}"/>
+            <Setter Property="SelectionBrush" Value="#8FD0C9"/>
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="TextBox">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="8">
+                            <ScrollViewer x:Name="PART_ContentHost" Margin="{TemplateBinding Padding}" Focusable="False"
+                                          HorizontalScrollBarVisibility="{TemplateBinding HorizontalScrollBarVisibility}"
+                                          VerticalScrollBarVisibility="{TemplateBinding VerticalScrollBarVisibility}"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource Teal}"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="Bd" Property="Opacity" Value="0.55"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="RowBtn" TargetType="Button">
+            <Setter Property="Foreground" Value="{StaticResource Ink}"/>
+            <Setter Property="Background" Value="White"/>
+            <Setter Property="BorderBrush" Value="{StaticResource Line}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="10,4"/>
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="MinHeight" Value="28"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="6"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#F0F5F5"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#E4EEEE"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="Bd" Property="Opacity" Value="0.45"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </Window.Resources>
+
+    <DockPanel>
+        <DockPanel DockPanel.Dock="Top" Height="40" Background="#F3F6F6">
+            <local:CaptionButtons DockPanel.Dock="Right"/>
+            <TextBlock Text="标签管理" Margin="16,0,0,0" VerticalAlignment="Center" FontSize="13"
+                       FontWeight="SemiBold" Foreground="{StaticResource Ink}"/>
+        </DockPanel>
+
+        <Border DockPanel.Dock="Top" Background="White" BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1"
+                Padding="20,14,20,12">
+            <StackPanel>
+                <DockPanel LastChildFill="False">
+                    <TextBlock DockPanel.Dock="Left" Text="标签管理" FontSize="20" FontWeight="Bold" Foreground="{StaticResource Ink}"/>
+                    <TextBlock x:Name="TagsCount" DockPanel.Dock="Right" Text="共 0 个标签" FontSize="12.5" Foreground="{StaticResource Muted}"
+                               VerticalAlignment="Center"/>
+                </DockPanel>
+                <TextBlock Text="删除标签只会从条目上解除关联，不会删除任何条目；内置的“易忘 / 积累”同样可以重命名或删除。"
+                           FontSize="12.5" Foreground="{StaticResource Muted}" TextWrapping="Wrap" LineHeight="19" Margin="0,6,0,0"/>
+            </StackPanel>
+        </Border>
+
+        <Border DockPanel.Dock="Bottom" Background="White" BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0"
+                Padding="20,11">
+            <DockPanel>
+                <Button DockPanel.Dock="Right" Style="{StaticResource Primary}" Content="完成" Click="CloseClick"
+                        Padding="24,8" MinWidth="92" AutomationProperties.AutomationId="TagsClose"
+                        AutomationProperties.Name="完成并关闭标签管理"/>
+                <TextBlock x:Name="FooterStatus" Foreground="{StaticResource Muted}" FontSize="12.5" VerticalAlignment="Center"
+                           TextTrimming="CharacterEllipsis" Margin="0,0,12,0" AutomationProperties.AutomationId="TagsStatus"/>
+            </DockPanel>
+        </Border>
+
+        <Grid Background="#F3F6F6">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="*"/>
+                <RowDefinition Height="Auto"/>
+            </Grid.RowDefinitions>
+
+            <Grid Grid.Row="0" Margin="20,14,20,0">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <TextBox x:Name="NewTagBox" Grid.Column="0" Style="{StaticResource Field}" MaxLength="20" MinHeight="38"
+                         VerticalContentAlignment="Center" KeyDown="NewTagKeyDown"
+                         AutomationProperties.AutomationId="TagsNewName" AutomationProperties.Name="新标签名称"/>
+                <Button x:Name="AddButton" Grid.Column="1" Style="{StaticResource Primary}" Content="添加标签" Click="AddClick"
+                        Padding="18,8" Margin="8,0,0,0" AutomationProperties.AutomationId="TagsAdd"
+                        AutomationProperties.Name="添加标签"/>
+            </Grid>
+
+            <Border x:Name="Banner" Grid.Row="1" Visibility="Collapsed" Background="#FDF0EC" BorderBrush="#F2C9BF" BorderThickness="1"
+                    CornerRadius="8" Padding="12,9" Margin="20,10,20,0">
+                <TextBlock x:Name="BannerText" TextWrapping="Wrap" Foreground="#8F2F1E" FontSize="13" LineHeight="20"
+                           AutomationProperties.AutomationId="TagsBanner" AutomationProperties.LiveSetting="Assertive"/>
+            </Border>
+
+            <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                          Focusable="False" Margin="20,12,14,10" Padding="0,0,6,0">
+                <StackPanel>
+                    <TextBlock x:Name="EmptyHint" Text="还没有标签。在上方输入名称添加一个吧；也可以直接关闭本窗口，稍后再添加。"
+                               FontSize="13" Foreground="{StaticResource Muted}" TextWrapping="Wrap" LineHeight="21"
+                               Margin="2,10,2,0" Visibility="Collapsed" AutomationProperties.AutomationId="TagsEmpty"/>
+                    <StackPanel x:Name="TagsList"/>
+                    <TextBlock x:Name="ListHint" Text="重命名时按 Enter 保存、Esc 取消；名称不超过 20 个字符。"
+                               FontSize="11.5" Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="2,4,2,0"/>
+                </StackPanel>
+            </ScrollViewer>
+
+            <Border Grid.Row="3" Background="White" BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0"
+                    Padding="20,9">
+                <TextBlock Text="标签变更会立即保存到本机加密数据；返回整理本后筛选与列表会自动刷新。"
+                           FontSize="11.5" Foreground="{StaticResource Muted}" TextWrapping="Wrap"/>
+            </Border>
+        </Grid>
+    </DockPanel>
+</Window>
