@@ -305,6 +305,7 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
             'model': PROMPT['model'],
             'thinking': {'type': 'disabled'},
             'stream': True,
+            'stream_options': {'include_usage': True},
             'messages': [
                 {'role': 'system', 'content': QUIZ_SYSTEM},
                 {'role': 'user', 'content': PROMPT['prompt']},

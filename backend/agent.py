@@ -73,6 +73,78 @@ class Generation:
     model: str
     effort: str
     max_tokens: int | None
+    context_window: int | None = None
+
+
+def _usage_count(value) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if value < 0 or value != value or value > 1_000_000_000_000:
+        return None
+    return int(value)
+
+
+@dataclass
+class Usage:
+    """Provider-reported usage across every model call made for one job."""
+
+    steps: int = 0
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    total_tokens: int = 0
+    cache_hit_tokens: int = 0
+    cache_miss_tokens: int = 0
+    cache_reported: bool = False
+    reasoning_tokens: int = 0
+    last_prompt_tokens: int = 0
+    context_window: int | None = None
+
+    def begin(self, context_window=None):
+        self.steps += 1
+        if not self.context_window and isinstance(context_window, int) and context_window > 0:
+            self.context_window = context_window
+
+    def record(self, raw):
+        if not isinstance(raw, Mapping):
+            return
+        prompt = _usage_count(raw.get('prompt_tokens'))
+        completion = _usage_count(raw.get('completion_tokens'))
+        total = _usage_count(raw.get('total_tokens'))
+        if total is None:
+            total = (prompt or 0) + (completion or 0)
+        if prompt is not None:
+            self.prompt_tokens += prompt
+            self.last_prompt_tokens = prompt
+        if completion is not None:
+            self.completion_tokens += completion
+        self.total_tokens += total
+        details = raw.get('completion_tokens_details')
+        reasoning = _usage_count(details.get('reasoning_tokens')) if isinstance(details, Mapping) else None
+        if reasoning is None:
+            reasoning = _usage_count(raw.get('reasoning_tokens'))
+        if reasoning is not None:
+            self.reasoning_tokens += reasoning
+        hit = _usage_count(raw.get('prompt_cache_hit_tokens'))
+        miss = _usage_count(raw.get('prompt_cache_miss_tokens'))
+        if hit is None and miss is None:
+            prompt_details = raw.get('prompt_tokens_details')
+            if isinstance(prompt_details, Mapping):
+                hit = _usage_count(prompt_details.get('cached_tokens'))
+        if hit is not None or miss is not None:
+            if (hit is None or miss is None) and prompt is not None:
+                hit = prompt - (miss or 0) if hit is None else hit
+                miss = prompt - (hit or 0) if miss is None else miss
+            if hit is not None and miss is not None and hit >= 0 and miss >= 0:
+                self.cache_hit_tokens += hit
+                self.cache_miss_tokens += miss
+                self.cache_reported = True
+
+    def view(self):
+        return dict(steps=self.steps, promptTokens=self.prompt_tokens,
+                    completionTokens=self.completion_tokens, totalTokens=self.total_tokens,
+                    cacheHitTokens=self.cache_hit_tokens, cacheMissTokens=self.cache_miss_tokens,
+                    cacheReported=self.cache_reported, reasoningTokens=self.reasoning_tokens,
+                    lastPromptTokens=self.last_prompt_tokens, contextWindow=self.context_window)
 
 
 def check_response(response: httpx.Response):
@@ -170,7 +242,10 @@ async def upload_file(client: httpx.AsyncClient, key: bytes, attachment: Attachm
 async def generate(client: httpx.AsyncClient, key: bytes, mode: str, prompt: str, options: Generation,
                    history: Sequence[Mapping[str, str]] = (), *, grading=False, memory='',
                    memory_capture=False, coach='', references='', delegate=False, lesson_discussion=False,
-                   attachments: Sequence[AttachmentDraft] = (), on_delta=None) -> tuple[str, str]:
+                   attachments: Sequence[AttachmentDraft] = (), on_delta=None,
+                   usage: Usage | None = None) -> tuple[str, str]:
+    if usage is not None:
+        usage.begin(options.context_window)
     thinking = options.effort != 'none'
     if mode == 'specialist':
         system = SPECIALIST_RULES
@@ -226,9 +301,18 @@ async def generate(client: httpx.AsyncClient, key: bytes, mode: str, prompt: str
     if thinking:
         body['reasoning_effort'] = options.effort
     body['stream'] = True
+    body['stream_options'] = {'include_usage': True}
     answer_parts: list[str] = []
     reasoning_parts: list[str] = []
     finish_reason = 'stop'
+    usage_recorded = False
+
+    def capture_usage(raw):
+        nonlocal usage_recorded
+        if usage is not None and not usage_recorded and isinstance(raw, Mapping):
+            usage.record(raw)
+            usage_recorded = True
+
     async with client.stream('POST', 'https://api.deepseek.com/chat/completions',
                              headers={b'Authorization': b'Bearer ' + key,
                                       b'Accept': b'text/event-stream'}, json=body) as response:
@@ -242,6 +326,7 @@ async def generate(client: httpx.AsyncClient, key: bytes, mode: str, prompt: str
             answer_parts.append(message.get('content') or '')
             reasoning_parts.append(message.get('reasoning_content') or '')
             finish_reason = choice.get('finish_reason') or 'stop'
+            capture_usage(payload.get('usage'))
         else:
             async for line in response.aiter_lines():
                 if not line or not line.startswith('data:'):
@@ -250,9 +335,18 @@ async def generate(client: httpx.AsyncClient, key: bytes, mode: str, prompt: str
                 if data == '[DONE]':
                     break
                 try:
-                    choice = json.loads(data)['choices'][0]
-                    delta = choice.get('delta') or {}
-                except (ValueError, KeyError, TypeError, IndexError):
+                    payload = json.loads(data)
+                except ValueError:
+                    continue
+                if not isinstance(payload, dict):
+                    continue
+                capture_usage(payload.get('usage'))
+                choices = payload.get('choices')
+                if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+                    continue
+                choice = choices[0]
+                delta = choice.get('delta') or {}
+                if not isinstance(delta, dict):
                     continue
                 text = delta.get('content') or ''
                 thought = delta.get('reasoning_content') or ''
@@ -334,6 +428,7 @@ class Job:
     steps: list[WorkflowStep] = field(default_factory=list)
     drafts: list[dict] = field(default_factory=list, repr=False)
     suggestion: str | None = None
+    usage: Usage = field(default_factory=Usage)
 
     def view(self):
         view = dict(id=self.id, state=self.state, answer=self.answer,
@@ -344,6 +439,7 @@ class Job:
         if self.steps:
             view['steps'] = [dict(role=s.role, state=s.state, result=s.result, task=s.task,
                                   dependsOn=list(s.depends_on)) for s in self.steps]
+        view['usage'] = self.usage.view()
         return view
 
     def finish_steps(self):
@@ -390,7 +486,7 @@ def parse_delegation(answer: str) -> list[WorkflowStep]:
 
 async def run_specialists(steps: list[WorkflowStep], client: httpx.AsyncClient, key: bytes,
                           prompt: str, options: Generation, history: Sequence[Mapping[str, str]],
-                          requests: asyncio.Semaphore) -> str:
+                          requests: asyncio.Semaphore, usage: Usage | None = None) -> str:
     """Children share the parent's deadline, but never hold a request slot while waiting on a dependency."""
     children = steps[1:-1]
     finished = {i: asyncio.Event() for i in range(1, len(children) + 1)}
@@ -413,7 +509,8 @@ async def run_specialists(steps: list[WorkflowStep], client: httpx.AsyncClient, 
             step.state = 'running'
             try:
                 text, _ = await generate(client, key, 'specialist', assigned, options, history,
-                                         references=json.dumps(notes, ensure_ascii=False) if notes else '')
+                                         references=json.dumps(notes, ensure_ascii=False) if notes else '',
+                                         usage=usage)
                 # Suggestions from children are never adopted; discard the marker line too.
                 text, _ = _strip_suggestion_safely(text)
                 # Discard protocol lines (including malformed ones) before display or reuse.
@@ -509,7 +606,7 @@ class Scheduler:
                                                   grading=bool(workspace and mode == 'review'), memory=memory,
                                                   memory_capture=bool(workspace and mode in ('tutor', 'quiz')),
                                                   coach=coach, attachments=attachments,
-                                                  on_delta=on_delta, **kwargs)
+                                                  on_delta=on_delta, usage=job.usage, **kwargs)
 
                     answer, reasoning = await respond(delegate=bool(job.steps), attachments=attachments)
                     if job.steps and (assignments := parse_delegation(answer)):
@@ -517,7 +614,7 @@ class Scheduler:
                         job.steps.extend(assignments)
                         job.steps.append(WorkflowStep('summary'))
                         references = await run_specialists(job.steps, self.client, key, prompt, options, history,
-                                                           self.requests)
+                                                           self.requests, job.usage)
                         answer, reasoning = await respond(references=references)
                     if DELEGATION_MARKER in answer:
                         raise AgentError('本轮不能继续委派，请重新提问。')
@@ -581,7 +678,8 @@ class Scheduler:
                         try:
                             batch = await asyncio.to_thread(workspace.batch_prompt, end)
                             async with asyncio.timeout(self.timeout), self.requests:
-                                report, _ = await generate(self.client, key, 'progress', batch, options)
+                                report, _ = await generate(self.client, key, 'progress', batch, options,
+                                                           usage=job.usage)
                             # Progress reports never carry suggestions; discard the marker line.
                             report, _ = _strip_suggestion_safely(report)
                             report, _ = strip_memory_markers(report)

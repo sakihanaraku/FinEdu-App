@@ -692,33 +692,30 @@
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/>
                     </Grid.RowDefinitions>
-                    <DockPanel x:Name="ResultHeader" Margin="0,0,0,12">
-                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                    <Grid x:Name="ResultHeader" Margin="0,0,0,12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                        </Grid.RowDefinitions>
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock x:Name="ResultTitle" Text="生成结果" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                            <TextBlock x:Name="ResultStatus" Margin="12,0,0,0" Foreground="{StaticResource Teal}" FontSize="13" VerticalAlignment="Center"/>
+                        </StackPanel>
+                        <StackPanel Grid.Column="1" Orientation="Horizontal">
+                            <Button x:Name="UsageButton" Click="ToggleUsage" Content="高级用量" FontSize="13" Padding="12,5" Margin="0,0,8,0"
+                                    ToolTip="查看轮次、步数、Token 用量、缓存命中率与上下文用量" AutomationProperties.Name="高级用量"
+                                    AutomationProperties.AutomationId="UsageButton"/>
                             <Button x:Name="Stop" Visibility="Collapsed" Click="StopJob" Content="取消任务" FontSize="13" Padding="12,5"/>
                             <Button x:Name="Copy" IsEnabled="False" Click="CopyAnswer" Content="复制结果" FontSize="13" Padding="12,5" Margin="8,0,0,0"/>
                         </StackPanel>
-                        <Grid>
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*"/>
-                                <ColumnDefinition Width="Auto"/>
-                            </Grid.ColumnDefinitions>
-                            <TextBlock x:Name="ResultTitle" Text="生成结果" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
-                            <TextBlock x:Name="ResultStatus" Grid.Column="1" Margin="12,0" Foreground="{StaticResource Teal}" FontSize="13" VerticalAlignment="Center"/>
-                            <Grid.Style>
-                                <Style TargetType="Grid">
-                                    <Setter Property="HorizontalAlignment" Value="Left"/>
-                                    <Style.Triggers>
-                                        <DataTrigger Binding="{Binding IsChecked, ElementName=TutorMode}" Value="True">
-                                            <Setter Property="HorizontalAlignment" Value="Stretch"/>
-                                        </DataTrigger>
-                                        <DataTrigger Binding="{Binding IsChecked, ElementName=CoachMode}" Value="True">
-                                            <Setter Property="HorizontalAlignment" Value="Stretch"/>
-                                        </DataTrigger>
-                                    </Style.Triggers>
-                                </Style>
-                            </Grid.Style>
-                        </Grid>
-                    </DockPanel>
+                        <TextBlock x:Name="UsageSummary" Grid.Row="1" Grid.ColumnSpan="2" Margin="0,6,0,0" FontSize="12"
+                                   Foreground="{StaticResource Muted}" TextTrimming="CharacterEllipsis" Visibility="Collapsed"
+                                   AutomationProperties.AutomationId="UsageSummary"/>
+                    </Grid>
                     <local:ThinkingPanel Grid.Row="1" x:Name="AnswerThinking" Margin="-6,-3,0,9"/>
                     <TextBlock Grid.Row="2" x:Name="AnswerLabel" Text="文本" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource Muted}"
                                Margin="0,0,0,7" Visibility="Collapsed" AutomationProperties.AutomationId="AnswerLabel"/>
@@ -951,5 +948,79 @@
                 <Path.RenderTransform><ScaleTransform x:Name="SidebarGlyphFlip" ScaleX="1"/></Path.RenderTransform>
             </Path>
         </Button>
+        <Popup x:Name="UsagePopup" PlacementTarget="{Binding ElementName=UsageButton}" Placement="Bottom"
+               VerticalOffset="4" HorizontalOffset="-550" StaysOpen="True" AllowsTransparency="True"
+               PopupAnimation="Fade">
+            <Border Width="600" Margin="14" Background="White" CornerRadius="16" BorderBrush="{StaticResource Line}"
+                    BorderThickness="1" Padding="18,16" SnapsToDevicePixels="True"
+                    AutomationProperties.AutomationId="UsagePopup">
+                <Border.Effect>
+                    <DropShadowEffect Color="#0B2B30" BlurRadius="24" ShadowDepth="6" Direction="270" Opacity="0.18"/>
+                </Border.Effect>
+                <StackPanel>
+                    <Grid>
+                        <TextBlock Text="高级用量" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                        <TextBlock x:Name="UsageScope" HorizontalAlignment="Right" VerticalAlignment="Center"
+                                   FontSize="12" Foreground="{StaticResource Teal}"
+                                   AutomationProperties.AutomationId="UsageScope"/>
+                    </Grid>
+                    <UniformGrid Columns="5" Margin="0,14,0,0">
+                        <Border Background="#F6FAF9" CornerRadius="10" Padding="10,9" Margin="0,0,7,0">
+                            <StackPanel>
+                                <TextBlock Text="轮" FontSize="11" Foreground="{StaticResource Muted}"/>
+                                <TextBlock x:Name="UsageRounds" Text="—" FontSize="20" FontWeight="SemiBold" Margin="0,3,0,2"
+                                           AutomationProperties.AutomationId="UsageRounds"/>
+                                <TextBlock x:Name="UsageRoundsDetail" Text="对话轮次" FontSize="10.5"
+                                           Foreground="{StaticResource Muted}" TextWrapping="Wrap"
+                                           AutomationProperties.AutomationId="UsageRoundsDetail"/>
+                            </StackPanel>
+                        </Border>
+                        <Border Background="#F6FAF9" CornerRadius="10" Padding="10,9" Margin="0,0,7,0">
+                            <StackPanel>
+                                <TextBlock Text="步" FontSize="11" Foreground="{StaticResource Muted}"/>
+                                <TextBlock x:Name="UsageSteps" Text="—" FontSize="20" FontWeight="SemiBold" Margin="0,3,0,2"
+                                           AutomationProperties.AutomationId="UsageSteps"/>
+                                <TextBlock x:Name="UsageStepsDetail" Text="模型调用" FontSize="10.5"
+                                           Foreground="{StaticResource Muted}" TextWrapping="Wrap"
+                                           AutomationProperties.AutomationId="UsageStepsDetail"/>
+                            </StackPanel>
+                        </Border>
+                        <Border Background="#F6FAF9" CornerRadius="10" Padding="10,9" Margin="0,0,7,0">
+                            <StackPanel>
+                                <TextBlock Text="用量" FontSize="11" Foreground="{StaticResource Muted}"/>
+                                <TextBlock x:Name="UsageTokens" Text="—" FontSize="20" FontWeight="SemiBold" Margin="0,3,0,2"
+                                           AutomationProperties.AutomationId="UsageTokens"/>
+                                <TextBlock x:Name="UsageTokensDetail" Text="输入 · 输出" FontSize="10.5"
+                                           Foreground="{StaticResource Muted}" TextWrapping="Wrap"
+                                           AutomationProperties.AutomationId="UsageTokensDetail"/>
+                            </StackPanel>
+                        </Border>
+                        <Border Background="#F6FAF9" CornerRadius="10" Padding="10,9" Margin="0,0,7,0">
+                            <StackPanel>
+                                <TextBlock Text="命中率" FontSize="11" Foreground="{StaticResource Muted}"/>
+                                <TextBlock x:Name="UsageCache" Text="—" FontSize="20" FontWeight="SemiBold" Margin="0,3,0,2"
+                                           AutomationProperties.AutomationId="UsageCache"/>
+                                <TextBlock x:Name="UsageCacheDetail" Text="缓存输入占比" FontSize="10.5"
+                                           Foreground="{StaticResource Muted}" TextWrapping="Wrap"
+                                           AutomationProperties.AutomationId="UsageCacheDetail"/>
+                            </StackPanel>
+                        </Border>
+                        <Border Background="#F6FAF9" CornerRadius="10" Padding="10,9">
+                            <StackPanel>
+                                <TextBlock Text="上下文用量" FontSize="11" Foreground="{StaticResource Muted}"/>
+                                <TextBlock x:Name="UsageContext" Text="—" FontSize="20" FontWeight="SemiBold" Margin="0,3,0,2"
+                                           AutomationProperties.AutomationId="UsageContext"/>
+                                <TextBlock x:Name="UsageContextDetail" Text="最近一次输入" FontSize="10.5"
+                                           Foreground="{StaticResource Muted}" TextWrapping="Wrap"
+                                           AutomationProperties.AutomationId="UsageContextDetail"/>
+                            </StackPanel>
+                        </Border>
+                    </UniformGrid>
+                    <TextBlock x:Name="UsageNote" Margin="0,13,0,0" FontSize="11.5" Foreground="{StaticResource Muted}"
+                               TextWrapping="Wrap" LineHeight="18"
+                               AutomationProperties.AutomationId="UsageNote"/>
+                </StackPanel>
+            </Border>
+        </Popup>
     </Grid>
 </Window>

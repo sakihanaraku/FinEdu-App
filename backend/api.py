@@ -957,7 +957,7 @@ def create_app(token: str, vault: Vault, transport=None,
             try:
                 job = scheduler.submit(
                     ctx.key, data.mode, data.prompt,
-                    Generation(model.id, data.effort, model.limit),
+                    Generation(model.id, data.effort, model.limit, model.context_window),
                     history=[{'role': m.role, 'content': m.content} for m in data.history],
                     workflow=data.workflow,
                     owner=owner, workspace=ctx.workspace, attachments=drafts)

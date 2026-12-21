@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using System.ComponentModel;
+using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -57,6 +58,11 @@ internal sealed class Entry(Mode mode, string prompt, string? owner) : INotifyPr
     public bool IsConversation => Mode.Code is "tutor" or "coach";
     public string Prompt { get; } = prompt;
     public ObservableCollection<ChatMessage> Messages { get; } = [];
+    private JobUsage completedUsage = new();
+    public JobUsage Usage => JobUsage.Sum(completedUsage, info.Usage);
+    public int Rounds => IsConversation
+        ? Messages.Count(message => message.Role == "user")
+        : info.Id.Length > 0 || Active ? 1 : 0;
     public ChatMessage? Pending { get; set; }
     public ChatMessage? PendingUser { get; set; }
     public bool Dropped { get; set; }
@@ -124,6 +130,7 @@ internal sealed class Entry(Mode mode, string prompt, string? owner) : INotifyPr
     /// <summary>Starts a new turn in an existing tutor conversation (the entry was completed).</summary>
     public void BeginTurn()
     {
+        if (info.Usage is { } usage) completedUsage = JobUsage.Sum(completedUsage, usage);
         DraftDeferred = DraftError = false;
         DraftResult = null;
         ClearSuggestion();
@@ -170,6 +177,7 @@ public partial class MainWindow : Window
     private Status? status;
     private bool teacher;
     private string? activeAccount;
+    private Entry? usageEntry;
     // The login dialog can replace the backend token before the main view has rebound.
     private bool AccountCurrent => activeAccount != null && activeAccount == service.Username && !service.AuthLost;
     private bool ActiveStudent => AccountCurrent && service.IsStudent;
@@ -228,6 +236,7 @@ public partial class MainWindow : Window
         Motion.AnimationSettingChanged += OnMotionSettingChanged;
         Activated += (_, _) => RefreshWaitingAnimations();
         Deactivated += (_, _) => RefreshWaitingAnimations();
+        Deactivated += (_, _) => UsagePopup.IsOpen = false;
         StateChanged += (_, _) => RefreshWaitingAnimations();
         suggestionSettings = SuggestionSettings.Load();
         Prompt.AddHandler(TextCompositionManager.PreviewTextInputStartEvent,
@@ -244,6 +253,7 @@ public partial class MainWindow : Window
         PreviewMouseDown += (_, _) =>
         {
             if (!PermissionMenu.IsMouseOver && !PermissionPill.IsMouseOver) ClosePermissions();
+            if (UsagePopup.IsOpen && !UsageButton.IsMouseOver) UsagePopup.IsOpen = false;
         };
         TaskArea.SizeChanged += ResizeDraft;
         Composer.SizeChanged += ResizeDraft;
@@ -800,6 +810,12 @@ public partial class MainWindow : Window
 
     private void WindowPreviewKeyDown(object sender, KeyEventArgs e)
     {
+        if (e.Key == Key.Escape && UsagePopup.IsOpen)
+        {
+            UsagePopup.IsOpen = false;
+            e.Handled = true;
+            return;
+        }
         if (e.Key != Key.OemComma || Keyboard.Modifiers != ModifierKeys.Control) return;
         e.Handled = true;
         if (Account.IsEnabled) _ = OpenSettingsAsync();
@@ -1953,6 +1969,7 @@ public partial class MainWindow : Window
         ResultHeader.Visibility = conversationIdle ? Visibility.Collapsed : Visibility.Visible;
         ResultTitle.Text = conversation ? item!.Title : "生成结果";
         ResultStatus.Text = item?.Label ?? "";
+        RenderUsage(item, conversationIdle);
         bool canStop = item?.Info.State is "queued" or "running";
         Stop.Visibility = !conversation && canStop ? Visibility.Visible : Visibility.Collapsed;
         chatAction.Sync(conversation, canStop);
@@ -2000,6 +2017,90 @@ public partial class MainWindow : Window
                     : LessonDiscussion ? "聊聊教学目标、课堂活动，或学生可能遇到的难点"
                     : tutorIdle ? "直接提问，或从下面的例子开始" : "输入问题，或从示例开始")
                 : item.Active ? $"{item.Label}，可以继续新建任务" : "已取消，可编辑后重新提交";
+    }
+
+    private static string FormatTokens(long value) => value switch
+    {
+        < 1_000 => value.ToString("N0", CultureInfo.InvariantCulture),
+        < 1_000_000 => (value / 1_000.0).ToString("0.#", CultureInfo.InvariantCulture) + "K",
+        _ => (value / 1_000_000.0).ToString("0.##", CultureInfo.InvariantCulture) + "M"
+    };
+    private static string FormatPercent(double ratio) =>
+        (ratio * 100).ToString("0.#", CultureInfo.InvariantCulture) + "%";
+
+    private void RenderUsage(Entry? item, bool conversationIdle)
+    {
+        if (!ReferenceEquals(usageEntry, item))
+        {
+            UsagePopup.IsOpen = false;
+            usageEntry = item;
+        }
+        var visible = item != null && !conversationIdle;
+        UsageButton.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+        if (!visible)
+        {
+            UsageSummary.Visibility = Visibility.Collapsed;
+            UsagePopup.IsOpen = false;
+            return;
+        }
+        var usage = item!.Usage;
+        var conversation = item.IsConversation;
+        var rounds = item.Rounds;
+        var total = usage.TotalTokens;
+        var rate = usage.CacheHitRate;
+        var context = usage.LastPromptTokens;
+        var window = usage.ContextWindow is > 0 ? usage.ContextWindow : null;
+        var tokens = total > 0 ? FormatTokens(total) : "—";
+        var cache = rate is { } hit ? FormatPercent(hit) : "—";
+        var contextText = context > 0
+            ? window is { } limit
+                ? $"{FormatTokens(context)} / {FormatTokens(limit)} ({FormatPercent((double)context / limit)})"
+                : $"{FormatTokens(context)} tokens"
+            : "—";
+        var summary = $"{rounds} 轮 · {usage.Steps} 步 · 用量 {tokens} · 命中 {cache} · 上下文 {contextText}";
+        UsageSummary.Text = summary;
+        UsageSummary.ToolTip = summary;
+        UsageSummary.Visibility = Visibility.Visible;
+
+        UsageScope.Text = conversation ? "当前会话" : "单次任务";
+        UsageRounds.Text = rounds.ToString(CultureInfo.InvariantCulture);
+        UsageRoundsDetail.Text = conversation ? "对话轮次" : "单次任务";
+        UsageSteps.Text = usage.Steps.ToString("N0", CultureInfo.InvariantCulture);
+        UsageStepsDetail.Text = "模型调用";
+        UsageTokens.Text = tokens;
+        UsageTokensDetail.Text = total > 0
+            ? $"输入 {FormatTokens(usage.PromptTokens)} · 输出 {FormatTokens(usage.CompletionTokens)}"
+            : item.Local ? "本地未返回 Token" : "模型未返回 Token";
+        UsageCache.Text = cache;
+        UsageCacheDetail.Text = rate != null
+            ? $"{FormatTokens(usage.CacheHitTokens)} / {FormatTokens(usage.CacheInputTokens)}"
+            : item.Local ? "本地未返回缓存" : "模型未返回缓存";
+        UsageContext.Text = context > 0 ? FormatTokens(context) : "—";
+        UsageContextDetail.Text = context > 0
+            ? window is { } contextLimit
+                ? $"窗口 {FormatTokens(contextLimit)} · {FormatPercent((double)context / contextLimit)}"
+                : "上下文窗口未知"
+            : window is { } known ? $"窗口 {FormatTokens(known)} · 占用未知" : "模型未提供";
+        var note = item.Local
+            ? "本地推理只返回步数与上下文窗口，不返回 Token、缓存及当前上下文占用。"
+            : total > 0
+                ? "包含主对话、子代理与汇总调用；命中率按模型已报告的缓存输入计算。"
+                : "当前模型未返回 Token 用量与缓存；步数按实际发起的模型调用统计。";
+        if (usage.ReasoningTokens > 0) note += $" 推理 Token：{FormatTokens(usage.ReasoningTokens)}。";
+        UsageNote.Text = note;
+    }
+
+    private void ToggleUsage(object sender, RoutedEventArgs e)
+    {
+        if (Selected is not { } item || !UsageButton.IsEnabled) return;
+        if (UsagePopup.IsOpen)
+        {
+            UsagePopup.IsOpen = false;
+            return;
+        }
+        RenderUsage(item, false);
+        UsagePopup.PlacementTarget = UsageButton;
+        UsagePopup.IsOpen = true;
     }
 
     private async void StopJob(object sender, RoutedEventArgs e)
