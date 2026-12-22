@@ -693,6 +693,8 @@ print(b64url_encode(public))
             FINEDU_MANAGED_TRUST_KEY = "$trust".Trim()
             FINEDU_REQUIRE_MANAGED = '1'
         }
+        $null = $app.CloseMainWindow()
+        Assert-Exit
         $app = Start-TestApp
         $root = Wait-For { Get-Root } 'offline restart'
         $null = Wait-For { (Find-Control LoginButton).Current.IsEnabled } 'backend restart'
@@ -700,14 +702,21 @@ print(b64url_encode(public))
         Sign-In 'student' 'student'
         $root = Wait-For { $w = Get-Root; if ($w.Current.Name -like 'FinEdu v*') { $w } } 'offline student'
         $null = Wait-For { (Find-Control ApiTitle).Current.Name -like '离线 · 剩余*' } 'offline countdown'
-        $null = Assert-Modes @('基本问答','练习生成','作业点评')
+        $null = Assert-Modes @('本地问答')
         $initial = (Find-Control ApiTitle).Current.Name
         $null = Wait-For { (Find-Control ApiTitle).Current.Name -ne $initial } 'countdown tick'
+        $null = Wait-For { Is-Shown StudyArchiveButton } 'offline study archive button'
+        Click StudyArchiveButton
+        $null = Wait-For { (Is-Shown ArchiveTab_profile) -and (Find-Control ArchiveTab_profile).Current.IsEnabled } 'offline study archive'
+        $null = Wait-For { Find-VisibleText '还没有学习者画像；和教练完成目标诊断后请确认写入。' } 'offline study archive content'
+        if (Is-Shown ArchiveRetry) { throw 'Offline study archive failed to load.' }
+        Click StudyArchiveClose
+        $null = Wait-For { !(Is-Shown ArchiveTab_profile) -and (Is-Shown StudyArchiveButton) } 'return from offline archive'
         Click SharingButton
         $null = Wait-For { (Find-Control LibraryTitle).Current.Name -eq '我的资源' } 'personal resources'
         if ((Is-Shown ShareNew) -or (Find-Control Run).Current.IsEnabled) { throw 'Offline actions available.' }
         $null = Wait-For { (Find-Control Account).Current.Name -eq '离线已锁定' } 'offline expiry'
-        if ((Is-Shown LibraryTitle) -or (Is-Shown StudyButton)) { throw 'Account content still visible.' }
+        if ((Is-Shown LibraryTitle) -or (Is-Shown StudyButton) -or (Is-Shown StudyArchiveButton)) { throw 'Account content still visible.' }
         $null = $app.CloseMainWindow()
         Assert-Exit
         'Offline login and expiry UI smoke passed.'

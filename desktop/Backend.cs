@@ -88,7 +88,9 @@ internal record StudyMistake(string Id, string Date, string Topic, string Questi
     [property: JsonPropertyName("my_answer")] string MyAnswer,
     [property: JsonPropertyName("correct_answer")] string CorrectAnswer,
     [property: JsonPropertyName("error_type")] string ErrorType, int Stage,
-    [property: JsonPropertyName("next_review")] string NextReview);
+    [property: JsonPropertyName("next_review")] string NextReview,
+    [property: JsonPropertyName("source")] string? Source = null,
+    [property: JsonPropertyName("analysis")] string? Analysis = null);
 internal record StudyReport(string Week, string Markdown);
 internal record StudyArchiveSnapshot(StudySkill Skill, string Profile, string Plan, StudyProgress Progress,
     List<StudyMistake> Mistakes, List<StudyReport> Reports, string UpdatedAt);

@@ -6,6 +6,7 @@ import threading
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
 
@@ -18,8 +19,9 @@ from backend.accounts import AccountStore
 from backend.api import SECRET_ENV, create_app
 from backend.study import (ERR_READ, ERR_SKILL, MISTAKE_FIELDS, PROMPT_PROFILE, TRUNCATED, StudyError,
                            apply_study_ops, archive_root, build_coach_prompt, load_skill, read_archive,
-                           strip_study_markers)
+                           record_grade_mistakes, strip_study_markers)
 from backend.vault import Vault, dpapi
+from backend.workspace import Grade
 
 
 def mistake_entry(memory_id='001', **overrides):
@@ -42,7 +44,7 @@ class StudyStoreTests(unittest.TestCase):
             self.assertIn(step, text)
         for phrase in ('先出题、后答案', '概念理解', '计算失误', '审题偏差', '记忆遗忘', '迁移困难',
                        'stage', 'next_review', 'profile.md', 'plan/plan.md', 'progress/progress.json',
-                       'mistakes/mistakes.csv', 'reports/<YYYY-Www>.md', 'FINEDU_STUDY', '【周复盘】'):
+                       'mistakes/<id>.md', 'AI 解析', 'reports/<YYYY-Www>.md', 'FINEDU_STUDY', '【周复盘】'):
             self.assertIn(phrase, text)
         # A missing / malformed skill file yields the fixed, user-safe error.
         with tempfile.TemporaryDirectory() as folder:
@@ -148,27 +150,30 @@ class StudyStoreTests(unittest.TestCase):
             self.assertEqual(len(logs.output), 1)
             self.assertEqual(len(json.loads(progress_file.read_text(encoding='utf-8'))['tasks']), 2)
 
-    def test_mistakes_auto_ids_overwrite_review_and_csv_format(self):
+    def test_mistakes_auto_ids_overwrite_review_and_markdown_files(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             base = archive_root(root)
             auto = {key: value for key, value in mistake_entry().items() if key != 'id'}
             with self.assertLogs('backend.study', level='WARNING') as logs:
                 applied = apply_study_ops(root, [
-                    {'op': 'mistake', 'entry': mistake_entry('001')},
+                    {'op': 'mistake', 'entry': mistake_entry('001', analysis='## 解题思路\n\n移项要变号：`2x − 6`。')},
                     {'op': 'mistake', 'entry': {**auto, 'topic': '一元一次方程', 'question': '解 2x + 4 = 10',
                                                 'my_answer': 'x = 2', 'correct_answer': 'x = 3',
                                                 'error_type': '审题偏差'}},
                     {'op': 'mistake', 'entry': mistake_entry('bad', error_type='粗心')},
                     {'op': 'mistake', 'entry': mistake_entry('bad', stage=9)},
                     {'op': 'mistake', 'entry': mistake_entry('bad', date='2026/12/16')},
-                    {'op': 'mistake', 'entry': mistake_entry('001', my_answer='2x − 6', correct_answer='2x − 6')},
+                    {'op': 'mistake', 'entry': mistake_entry('001', my_answer='2x − 6', correct_answer='2x − 6',
+                                                             analysis='移项要变号：`2x − 6`。')},
                 ])
             self.assertEqual(len(logs.output), 3)
             self.assertEqual(applied, ['mistake', 'mistake', 'mistake'])
             rows = read_archive(root)['mistakes']
             self.assertEqual([row['id'] for row in rows], ['001', '002'])
             self.assertEqual(rows[0]['my_answer'], '2x − 6')
+            self.assertEqual((rows[0]['source'], rows[0]['analysis']),
+                             ('学习教练', '移项要变号：`2x − 6`。'))
             self.assertEqual((rows[1]['topic'], rows[1]['error_type'], rows[1]['stage']),
                              ('一元一次方程', '审题偏差', 1))
             # review only updates existing rows; its stage/date are validated.
@@ -188,11 +193,25 @@ class StudyStoreTests(unittest.TestCase):
                              ['mistake'])
             self.assertEqual(apply_study_ops(root, [{'op': 'mistake', 'entry': auto}]), ['mistake'])
             self.assertEqual([row['id'] for row in read_archive(root)['mistakes']],
-                             ['001', '002', 'keep-1', '003'])
-            raw = (base / 'mistakes' / 'mistakes.csv').read_bytes()
-            self.assertTrue(raw.startswith(b'\xef\xbb\xbf'))
-            header = raw.decode('utf-8-sig').splitlines()[0]
-            self.assertEqual(header, ','.join(MISTAKE_FIELDS))
+                             ['001', '002', '003', 'keep-1'])
+            mistake_dir = base / 'mistakes'
+            self.assertFalse((mistake_dir / 'mistakes.csv').exists())
+            self.assertEqual(sorted(path.name for path in mistake_dir.iterdir()),
+                             ['001.md', '002.md', '003.md', 'keep-1.md'])
+            text = (mistake_dir / '001.md').read_text(encoding='utf-8')
+            self.assertTrue(text.startswith('---\nid: "001"\n'))
+            self.assertIn('date: "2026-12-16"\n', text)
+            self.assertIn('my_answer: "2x − 6"\n', text)
+            self.assertIn('stage: 2\n', text)
+            self.assertIn('next_review: "2026-12-19"\n', text)
+            self.assertIn('source: "学习教练"\n', text)
+            self.assertIn('analysis: "移项要变号：`2x − 6`。"\n---\n\n', text)
+            self.assertIn('# 错题 001', text)
+            self.assertIn('## 题目\n\n展开 2(x − 3)', text)
+            self.assertIn('## 我的作答\n\n2x − 6', text)
+            self.assertIn('## 正确答案\n\n2x − 6', text)
+            self.assertIn('## AI 解析\n\n移项要变号：`2x − 6`。', text)
+            self.assertEqual([path.name for path in mistake_dir.iterdir() if path.suffix == '.tmp'], [])
             # The 500-row cap appends only while there is room.
             entries = [{'op': 'mistake', 'entry': mistake_entry(f'm{index:03d}', topic=f'知识点 {index}')}
                        for index in range(500)]
@@ -204,6 +223,47 @@ class StudyStoreTests(unittest.TestCase):
             self.assertEqual(len(ids), 500)
             self.assertIn('m495', ids)
             self.assertNotIn('m496', ids)
+            self.assertEqual(len(list(mistake_dir.glob('*.md'))), 500)
+
+    def test_grade_mistakes_are_archived_as_separate_markdown_files(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            grade = Grade(score=82, topics=['一元一次方程', '分配律'],
+                          mistakes=['第 1 题：移项没有变号。\n\n订正：2x − 6。', '第 2 题：除以负数未变号。'])
+            when = datetime(2026, 12, 22, 10, 30)
+            ids = record_grade_mistakes(root, 1, grade, when=when)
+            self.assertEqual(ids, ['001', '002'])
+            archive = read_archive(root)
+            self.assertEqual([row['id'] for row in archive['mistakes']], ['001', '002'])
+            first = archive['mistakes'][0]
+            self.assertEqual(first['date'], '2026-12-22')
+            self.assertEqual(first['next_review'], '2026-12-23')
+            self.assertEqual(first['topic'], '一元一次方程、分配律')
+            self.assertEqual(first['source'], '作业点评')
+            self.assertEqual(first['stage'], 1)
+            self.assertEqual(first['question'], grade.mistakes[0])
+            self.assertEqual(first['analysis'], grade.mistakes[0])
+            self.assertEqual((first['my_answer'], first['correct_answer'], first['error_type']), ('', '', ''))
+            self.assertIn('## 错题与 AI 解析\n\n第 1 题：移项没有变号。\n\n订正：2x − 6。', first['markdown'])
+            mistake_dir = archive_root(root) / 'mistakes'
+            second = (mistake_dir / '002.md').read_text(encoding='utf-8')
+            self.assertTrue(second.startswith('---\nid: "002"\n'))
+            self.assertIn('source: "作业点评"\n', second)
+            self.assertIn('analysis: "第 2 题：除以负数未变号。"\n', second)
+            # Each reviewed round gets fresh IDs; no CSV or other file is created.
+            more = record_grade_mistakes(root, 2, Grade(score=70, topics=['分配律'], mistakes=['第三题：漏乘括号。']),
+                                         when=when)
+            self.assertEqual(more, ['003'])
+            self.assertEqual([row['id'] for row in read_archive(root)['mistakes']], ['001', '002', '003'])
+            self.assertEqual(sorted(path.name for path in mistake_dir.iterdir()),
+                             ['001.md', '002.md', '003.md'])
+            # Invalid round numbers and empty mistake lists write nothing.
+            self.assertEqual(record_grade_mistakes(root, 0, grade, when=when), [])
+            self.assertEqual(record_grade_mistakes(root, 3, Grade(score=99, topics=['分配律'], mistakes=[]),
+                                                   when=when), [])
+            self.assertEqual(len(list(mistake_dir.iterdir())), 3)
+            # Auto-numbering continues after the largest existing numeric filename.
+            self.assertEqual(record_grade_mistakes(root, 4, grade, when=when), ['004', '005'])
 
     def test_reports_are_limited_to_twelve_newest_weeks(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -275,7 +335,7 @@ class StudyStoreTests(unittest.TestCase):
             self.assertIn('FINEDU_STUDY: {"op": "..."}', prompt)
             self.assertIn('## 当前学习档案（读取自工作区文件）', prompt)
             for heading in ('### profile.md', '### plan/plan.md', '### progress/progress.json',
-                            '### mistakes/mistakes.csv', '### reports/（周报周次）'):
+                            '### mistakes/<id>.md（每道错题）', '### reports/（周报周次）'):
                 self.assertIn(heading, prompt)
             self.assertIn('（尚无）', prompt)
             apply_study_ops(root, [
@@ -283,13 +343,13 @@ class StudyStoreTests(unittest.TestCase):
                 {'op': 'plan', 'markdown': '# 周计划\n周一：方程'},
                 {'op': 'progress', 'week': '2026-W51', 'streak': 2,
                  'tasks': [{'date': '2026-12-16', 'topic': '方程', 'status': 'doing'}], 'mastery': {'方程': 0.6}},
-                {'op': 'mistake', 'entry': mistake_entry('001')},
+                {'op': 'mistake', 'entry': mistake_entry('001', analysis='移项要变号。')},
                 {'op': 'report', 'week': '2026-W50', 'markdown': '# 周报 50'},
             ])
             prompt = build_coach_prompt(root)
             for text in ('目标：90 分', '周一：方程', '2026-W51', '方程', '分配律', '展开 2(x − 3)',
                          '我的作答: 2x − 3', '正确答案: 2x − 6', '错因: 计算失误', 'stage 1',
-                         '下次复习 2026-12-17', '2026-W50'):
+                         '下次复习 2026-12-17', 'AI解析: 移项要变号。', '2026-W50'):
                 self.assertIn(text, prompt)
             # Oversized archive text is clipped at the documented limits.
             apply_study_ops(root, [{'op': 'profile', 'markdown': '长' * 20_000}])
@@ -687,7 +747,11 @@ class StudyApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue((base / 'profile.md').is_file())
         self.assertTrue((base / 'plan' / 'plan.md').is_file())
         self.assertTrue((base / 'progress' / 'progress.json').is_file())
-        self.assertTrue((base / 'mistakes' / 'mistakes.csv').is_file())
+        self.assertTrue((base / 'mistakes' / '001.md').is_file())
+        self.assertFalse((base / 'mistakes' / 'mistakes.csv').exists())
+        mistake_text = (base / 'mistakes' / '001.md').read_text(encoding='utf-8')
+        self.assertIn('# 错题 001', mistake_text)
+        self.assertIn('- 复习安排：第 2 阶段 · 下次复习 2026-12-20', mistake_text)
         # The next coach prompt is built from the updated archive.
         await self.run_job('coach', prompt='【周计划】给我第一周计划', answer='继续。')
         system = self.calls[-1]['messages'][0]['content']
@@ -695,6 +759,52 @@ class StudyApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('2026-W51', system)
         self.assertIn('分配律', system)
         self.assertIn('下次复习 2026-12-20', system)
+
+    async def test_ai_review_archives_each_mistake_as_markdown(self):
+        await self.login('student')
+        grade = {'score': 85, 'topics': ['一元一次方程', '分配律'],
+                 'mistakes': ['第 1 题：2x + 4 = 10 移项符号写错，正确应为 x = 3。',
+                              '第 2 题：去括号时漏乘，正确应为 2x − 6。']}
+        answer = ('**批改完成**\n\n第 1 题移项时变号。第 2 题去括号漏乘。\n'
+                  'FINEDU_GRADE: ' + json.dumps(grade, ensure_ascii=False))
+        job = await self.run_job('review', prompt='原题和作答', answer=answer)
+        self.assertEqual(job['state'], 'completed')
+        self.assertNotIn('FINEDU_GRADE', job['answer'])
+        archive = (await self.client.get('/study/archive')).json()
+        self.assertEqual([row['id'] for row in archive['mistakes']], ['001', '002'])
+        for row, text in zip(archive['mistakes'], grade['mistakes'], strict=True):
+            self.assertEqual((row['question'], row['analysis'], row['source']), (text, text, '作业点评'))
+            self.assertEqual(row['stage'], 1)
+            self.assertIn(text, row['markdown'])
+            self.assertNotIn('---', row['markdown'])
+        base = archive_root(self.root) / 'mistakes'
+        self.assertEqual(sorted(path.name for path in base.iterdir()), ['001.md', '002.md'])
+        first = (base / '001.md').read_text(encoding='utf-8')
+        self.assertTrue(first.startswith('---\nid: "001"\n'))
+        self.assertIn('source: "作业点评"\n', first)
+        self.assertIn('# 错题 001', first)
+        self.assertIn('## 错题与 AI 解析\n\n' + grade['mistakes'][0], first)
+        # The next archive read sees the auto-numbering; a non-review mode never archives.
+        second_answer = ('批改完成。\nFINEDU_GRADE: ' + json.dumps(
+            {'score': 70, 'topics': ['分配律'], 'mistakes': ['第 3 题：符号错误。']}, ensure_ascii=False))
+        await self.run_job('tutor', prompt='普通问答', answer=second_answer)
+        self.assertEqual(len((await self.client.get('/study/archive')).json()['mistakes']), 2)
+        job = await self.run_job('review', prompt='第二轮', answer=second_answer)
+        self.assertEqual(job['state'], 'completed')
+        archive = (await self.client.get('/study/archive')).json()
+        self.assertEqual([row['id'] for row in archive['mistakes']], ['001', '002', '003'])
+        self.assertIn('第 3 题：符号错误。', (base / '003.md').read_text(encoding='utf-8'))
+        # Archiving is best-effort: a failure does not change the answer, grade or job state.
+        third_answer = ('正常回答。\nFINEDU_GRADE: ' + json.dumps(
+            {'score': 90, 'topics': ['分配律'], 'mistakes': ['第 4 题：漏项。']}, ensure_ascii=False))
+        with patch.object(agent_module, 'record_grade_mistakes', side_effect=OSError('disk gone')):
+            with self.assertLogs('backend.agent', level='WARNING') as logs:
+                job = await self.run_job('review', prompt='第三轮', answer=third_answer)
+        self.assertEqual(job['state'], 'completed')
+        self.assertTrue(job['answer'].startswith('**本次成绩：90 / 100**'))
+        self.assertTrue(any('Markdown' in line for line in logs.output))
+        archive = (await self.client.get('/study/archive')).json()
+        self.assertEqual([row['id'] for row in archive['mistakes']], ['001', '002', '003'])
 
     async def test_coach_is_student_only_and_archive_never_leaks(self):
         await self.login('teacher')

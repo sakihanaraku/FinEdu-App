@@ -512,13 +512,37 @@ public partial class StudyArchiveView : UserControl
         var head = new WrapPanel();
         head.Children.Add(Chip("错题 " + (mistake.Id ?? ""), ChipBrush, TealBrush, new Thickness(0, 0, 6, 4)));
         head.Children.Add(Chip(mistake.Topic ?? "", NeutralBrush, InkBrush, new Thickness(0, 0, 6, 4)));
-        head.Children.Add(Chip("错因：" + (mistake.ErrorType ?? ""), WarnSoft, WarnBrush, new Thickness(0, 0, 6, 4)));
+        var errorType = mistake.ErrorType?.Trim() ?? "";
+        if (errorType.Length > 0)
+            head.Children.Add(Chip("错因：" + errorType, WarnSoft, WarnBrush, new Thickness(0, 0, 6, 4)));
+        else
+            head.Children.Add(Chip("待复盘", WarnSoft, WarnBrush, new Thickness(0, 0, 6, 4)));
+        var source = mistake.Source?.Trim() ?? "";
+        if (source.Length > 0) head.Children.Add(Chip("来源：" + source, NeutralBrush, MutedBrush, new Thickness(0, 0, 6, 4)));
         head.Children.Add(Chip(mistake.Date ?? "", NeutralBrush, MutedBrush, new Thickness(0, 0, 0, 4)));
         stack.Children.Add(head);
 
-        AddWrapped(stack, "题目：", mistake.Question ?? "", 2);
-        AddWrapped(stack, "我的作答：", mistake.MyAnswer ?? "", 4);
-        AddWrapped(stack, "正确答案：", mistake.CorrectAnswer ?? "", 4);
+        var question = mistake.Question?.Trim() ?? "";
+        var analysis = mistake.Analysis?.Trim() ?? "";
+        // Grading reports each wrong item as one analysed passage: the backend uses that passage
+        // as both the question (for reminders) and the analysis. Long passages keep the full text
+        // in Analysis while Question holds its first 500 characters, so compare that prefix too.
+        var combined = analysis.Length > 0 &&
+            (question.Length == 0 || analysis == question ||
+             (question.Length == 500 && analysis.StartsWith(question, StringComparison.Ordinal)));
+        if (combined)
+        {
+            AddWrapped(stack, "错题与解析：", analysis, 2);
+        }
+        else
+        {
+            if (question.Length > 0) AddWrapped(stack, "题目：", question, 2);
+            if (analysis.Length > 0) AddWrapped(stack, "AI 解析：", analysis, 4);
+        }
+        var myAnswer = mistake.MyAnswer?.Trim() ?? "";
+        var correctAnswer = mistake.CorrectAnswer?.Trim() ?? "";
+        if (myAnswer.Length > 0) AddWrapped(stack, "我的作答：", mistake.MyAnswer ?? "", 4);
+        if (correctAnswer.Length > 0) AddWrapped(stack, "正确答案：", mistake.CorrectAnswer ?? "", 4);
         AddWrapped(stack, "复习安排：", "第 " + mistake.Stage + " 阶段 · 下次复习 " + (mistake.NextReview ?? ""), 4);
 
         card.Child = stack;

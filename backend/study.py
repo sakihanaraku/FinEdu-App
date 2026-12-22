@@ -16,7 +16,7 @@ import re
 import tempfile
 import threading
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
@@ -39,6 +39,8 @@ MAX_SUBJECT = 80
 MAX_QUESTION = 500
 MAX_ANSWER = 500
 MAX_ERROR_TYPE = 40
+MAX_ANALYSIS = 4_000
+MAX_SOURCE = 80
 MAX_TASK_TOPIC = 80
 MAX_MASTERY_KEY = 40
 
@@ -61,7 +63,8 @@ TASK_STATUSES = ('todo', 'doing', 'done', 'skipped')
 ERROR_TYPES = ('概念理解', '计算失误', '审题偏差', '记忆遗忘', '迁移困难')
 
 MISTAKE_FIELDS = ('id', 'date', 'topic', 'question', 'my_answer', 'correct_answer',
-                  'error_type', 'stage', 'next_review')
+                  'error_type', 'stage', 'next_review', 'source', 'analysis')
+LEGACY_MISTAKE_FIELDS = MISTAKE_FIELDS[:9]
 _MISTAKE_FIXED = ('date', 'topic', 'question', 'my_answer', 'correct_answer',
                   'error_type', 'stage', 'next_review')
 
@@ -74,10 +77,10 @@ FINEDU_STUDY: {"op": "..."}
 1. profile：{"op":"profile","markdown":"完整的新版 profile.md 内容"}（1–20000 字；同一天重复诊断时覆盖旧画像）
 2. plan：{"op":"plan","markdown":"完整的新版 plan/plan.md 内容"}（1–20000 字；先给草案、学生确认后再写入）
 3. progress：{"op":"progress","week":"YYYY-Www","streak":3,"tasks":[{"date":"YYYY-MM-DD","topic":"知识点","status":"todo|doing|done|skipped","score":80}],"mastery":{"知识点":0.72}}（可只带需要更新的字段；tasks 按 (date, topic) 覆盖或追加；mastery 合并；streak 为 0–10000 的整数）
-4. mistake：{"op":"mistake","entry":{"id":"001","date":"YYYY-MM-DD","topic":"知识点","question":"题干","my_answer":"学生的真实作答","correct_answer":"正确答案","error_type":"概念理解|计算失误|审题偏差|记忆遗忘|迁移困难","stage":1,"next_review":"YYYY-MM-DD"}}（id 可省略以自动编号；同 id 覆盖；最多 500 行；stage 取 0–8）
+4. mistake：{"op":"mistake","entry":{"id":"001","date":"YYYY-MM-DD","topic":"知识点","question":"题干","my_answer":"学生的真实作答","correct_answer":"正确答案","error_type":"概念理解|计算失误|审题偏差|记忆遗忘|迁移困难","stage":1,"next_review":"YYYY-MM-DD","analysis":"AI 对该错题的解题思路、错因与订正解析"}}（id 可省略以自动编号；同 id 覆盖该错题的 mistakes/<id>.md；最多 500 道；stage 取 0–8；analysis 可省略）
 5. review：{"op":"review","id":"001","stage":2,"next_review":"YYYY-MM-DD"}（更新已有错题的复习阶段与下次复习日期；stage 取 0–8；id 必须已存在）
 6. report：{"op":"report","week":"YYYY-Www","markdown":"完整周报 markdown"}（1–20000 字；最多保留 12 份周报，超出时保留最新周次）
-规则：每条指令必须是一行合法 JSON；单轮最多应用 20 条指令；不要输出任何其它文件路径；不要写入真实姓名、联系方式、学校等个人信息或密钥/凭据；不需要更新档案时就完全不输出 FINEDU_STUDY 行。画像、计划、周报是待审批草案，用户必须在应用内确认后才能写入，即使用户已在对话中同意也不得声称已保存。正文简述拟议变更，不显示指令本身。"""
+规则：每条指令必须是一行合法 JSON；单轮最多应用 20 条指令；不要输出任何其它文件路径；不要写入真实姓名、联系方式、学校等个人信息或密钥/凭据；不需要更新档案时就完全不输出 FINEDU_STUDY 行。画像、计划、周报是待审批草案，用户必须在应用内确认后才能写入，即使用户已在对话中同意也不得声称已保存。正文简述拟议变更，不显示指令本身。错题本每道错题保存在独立的 mistakes/<id>.md 中；作业点评的 AI 解析由应用自动归档，不需要另发 mistake 指令。"""
 
 
 class StudyError(Exception):
@@ -233,8 +236,13 @@ def _read_progress(path: Path) -> dict:
     return _clean_progress(data)
 
 
-def _validated_fields(source) -> dict | None:
-    """Validate the fixed fields of a mistake row (shared by the CSV reader and the op handler)."""
+def _validated_fields(source, *, partial: bool = False) -> dict | None:
+    """Validate mistake metadata read from Markdown or supplied by a coach mistake op.
+
+    ``partial=True`` is used for files written by the app's automatic grading hook: those
+    entries may not know a separate answer or error category yet and leave those fields blank.
+    Coach-supplied mistake ops must stay complete.
+    """
     if not isinstance(source, dict):
         return None
     fields = {}
@@ -244,8 +252,8 @@ def _validated_fields(source) -> dict | None:
             return None
         fields[key] = value.strip()
     limits = (('topic', 1, MAX_SUBJECT), ('question', 1, MAX_QUESTION),
-              ('my_answer', 0, MAX_ANSWER), ('correct_answer', 1, MAX_ANSWER),
-              ('error_type', 1, MAX_ERROR_TYPE))
+              ('my_answer', 0, MAX_ANSWER), ('correct_answer', 0 if partial else 1, MAX_ANSWER),
+              ('error_type', 0 if partial else 1, MAX_ERROR_TYPE))
     for key, low, high in limits:
         value = source.get(key)
         if not isinstance(value, str):
@@ -253,7 +261,7 @@ def _validated_fields(source) -> dict | None:
         text = value.strip()
         if not low <= len(text) <= high:
             return None
-        if key == 'error_type' and text not in ERROR_TYPES:
+        if key == 'error_type' and text and text not in ERROR_TYPES:
             return None
         fields[key] = text
     stage = source.get('stage')
@@ -265,10 +273,95 @@ def _validated_fields(source) -> dict | None:
     if type(stage) is not int or not 0 <= stage <= 8:
         return None
     fields['stage'] = stage
+    analysis = source.get('analysis', '')
+    if not isinstance(analysis, str):
+        return None
+    analysis = analysis.strip()
+    if len(analysis) > MAX_ANALYSIS:
+        return None
+    fields['analysis'] = analysis
+    label = source.get('source', '')
+    if not isinstance(label, str):
+        return None
+    label = label.strip()
+    if len(label) > MAX_SOURCE:
+        return None
+    fields['source'] = label
     return fields
 
 
-def _read_mistakes(path: Path) -> list[dict]:
+def _mistake_sort_key(row: dict):
+    memory_id = row['id']
+    return (0, int(memory_id), '') if memory_id.isdigit() else (1, 0, memory_id)
+
+
+def _mistake_markdown(row: dict) -> str:
+    """Render the human-readable Markdown body of one mistake file."""
+    error_type = row.get('error_type') or '待复盘'
+    label = row.get('source') or '学习教练'
+    lines = [
+        f"# 错题 {row['id']}",
+        '',
+        f"- 日期：{row['date']}",
+        f"- 知识点：{row['topic']}",
+        f"- 错因：{error_type}",
+        f"- 来源：{label}",
+        f"- 复习安排：第 {row['stage']} 阶段 · 下次复习 {row['next_review']}",
+    ]
+    analysis = row.get('analysis', '')
+    if analysis and analysis == row.get('question', ''):
+        # Review grading returns each wrong item as one analysed passage. Keep it once and
+        # still expose it as both the question (for reminders) and the AI analysis.
+        lines += ['', '## 错题与 AI 解析', '', analysis]
+    else:
+        lines += [
+            '', '## 题目', '', row.get('question') or '（未记录）',
+            '', '## 我的作答', '', row.get('my_answer') or '（未作答）',
+            '', '## 正确答案', '', row.get('correct_answer') or '（见 AI 解析）',
+            '', '## AI 解析', '', analysis or '（暂无解析）',
+        ]
+    return '\n'.join(lines).rstrip() + '\n'
+
+
+def _render_mistake_file(row: dict) -> str:
+    """One mistake = one Markdown file with JSON-encoded front matter and readable body."""
+    lines = ['---']
+    for key in MISTAKE_FIELDS:
+        lines.append(f"{key}: {json.dumps(row.get(key, ''), ensure_ascii=False)}")
+    lines += ['---', '', _mistake_markdown(row)]
+    return '\n'.join(lines)
+
+
+def _parse_mistake_file(text: str, memory_id: str) -> dict | None:
+    lines = text.replace('\r\n', '\n').replace('\r', '\n').split('\n')
+    if not lines or lines[0].strip() != '---':
+        return None
+    try:
+        end = next(index for index in range(1, len(lines)) if lines[index].strip() == '---')
+    except StopIteration:
+        return None
+    meta = {}
+    for line in lines[1:end]:
+        if not line.strip():
+            continue
+        key, marker, raw = line.partition(':')
+        if not marker:
+            return None
+        try:
+            meta[key.strip()] = json.loads(raw.strip())
+        except (ValueError, TypeError):
+            return None
+    if meta.get('id', memory_id) != memory_id:
+        return None
+    fields = _validated_fields(meta, partial=True)
+    if fields is None:
+        return None
+    body = '\n'.join(lines[end + 1:]).strip()
+    return {'id': memory_id, **fields, 'markdown': body + '\n' if body else ''}
+
+
+def _read_legacy_csv(path: Path) -> list[dict]:
+    """Read old mistakes.csv files for continuity; new writes are always per-mistake .md."""
     if not path.exists():
         return []
     try:
@@ -284,10 +377,11 @@ def _read_mistakes(path: Path) -> list[dict]:
             memory_id = raw.get('id')
             if not isinstance(memory_id, str) or not ID_RE.fullmatch(memory_id):
                 continue
-            fields = _validated_fields(raw)
+            fields = _validated_fields(raw, partial=True)
             if fields is None:
                 continue
-            row = {'id': memory_id, **fields}
+            fields['source'] = fields['source'] or '旧版 CSV'
+            row = {'id': memory_id, **fields, 'markdown': _mistake_markdown({'id': memory_id, **fields})}
             for index, existing in enumerate(rows):
                 if existing['id'] == memory_id:
                     rows[index] = row
@@ -301,14 +395,31 @@ def _read_mistakes(path: Path) -> list[dict]:
     return rows
 
 
-def _write_mistakes(path: Path, rows: list[dict]):
-    buffer = io.StringIO(newline='')
-    writer = csv.DictWriter(buffer, fieldnames=list(MISTAKE_FIELDS), lineterminator='\n',
-                            extrasaction='ignore')
-    writer.writeheader()
-    for row in rows:
-        writer.writerow(row)
-    _write_atomic(path, '\ufeff' + buffer.getvalue())
+def _read_mistakes(directory: Path) -> list[dict]:
+    """Read one Markdown file per mistake, plus legacy CSV rows not yet present as Markdown."""
+    if not directory.is_dir():
+        return []
+    try:
+        paths = [path for path in directory.iterdir()
+                 if path.is_file() and path.suffix.lower() == '.md' and ID_RE.fullmatch(path.stem)]
+    except OSError as exc:
+        raise StudyError(ERR_READ) from exc
+    rows: dict[str, dict] = {}
+    for path in sorted(paths, key=lambda item: item.name):
+        try:
+            text = path.read_text(encoding='utf-8-sig')
+        except (OSError, UnicodeDecodeError) as exc:
+            raise StudyError(ERR_READ) from exc
+        parsed = _parse_mistake_file(text, path.stem)
+        if parsed is not None:
+            rows[parsed['id']] = parsed
+    for legacy in _read_legacy_csv(directory / 'mistakes.csv'):
+        rows.setdefault(legacy['id'], legacy)
+    return sorted(rows.values(), key=_mistake_sort_key)[:MAX_MISTAKES]
+
+
+def _write_mistake(directory: Path, row: dict):
+    _write_atomic(directory / f"{row['id']}.md", _render_mistake_file(row))
 
 
 def _apply_progress_op(op: dict, current: dict) -> dict | None:
@@ -365,33 +476,37 @@ def _apply_progress_op(op: dict, current: dict) -> dict | None:
     return result
 
 
-def _apply_mistake_op(op: dict, rows: list[dict]) -> list[dict] | None:
+def _next_mistake_id(existing_ids) -> str:
+    numbers = [int(item) for item in existing_ids if item.isdigit()]
+    return f'{max(numbers) + 1 if numbers else 1:03d}'
+
+
+def _apply_mistake_op(op: dict, rows: list[dict]) -> tuple[list[dict], dict] | None:
     entry = op.get('entry')
     fields = _validated_fields(entry)
     if fields is None:
         return None
     raw_id = entry.get('id')
-    existing_ids = [row['id'] for row in rows]
     if raw_id is None or raw_id == '':
-        numbers = [int(item) for item in existing_ids if item.isdigit()]
-        memory_id = f'{max(numbers) + 1 if numbers else 1:03d}'
+        memory_id = _next_mistake_id([row['id'] for row in rows])
     elif isinstance(raw_id, str) and ID_RE.fullmatch(raw_id):
         memory_id = raw_id
     else:
         return None
+    fields['source'] = '学习教练'
     row = {'id': memory_id, **fields}
     updated = [dict(item) for item in rows]
     for index, item in enumerate(updated):
         if item['id'] == memory_id:
             updated[index] = row
-            return updated
+            return updated, row
     if len(updated) >= MAX_MISTAKES:
         return None
     updated.append(row)
-    return updated
+    return updated, row
 
 
-def _apply_review_op(op: dict, rows: list[dict]) -> list[dict] | None:
+def _apply_review_op(op: dict, rows: list[dict]) -> tuple[list[dict], dict] | None:
     memory_id = op.get('id')
     stage = op.get('stage')
     next_review = op.get('next_review')
@@ -406,8 +521,55 @@ def _apply_review_op(op: dict, rows: list[dict]) -> list[dict] | None:
         if item['id'] == memory_id:
             item['stage'] = stage
             item['next_review'] = next_review
-            return updated
+            return updated, item
     return None
+
+
+def record_grade_mistakes(root, round_number: int, grade, *, when: datetime | None = None) -> list[str]:
+    """Archive every wrong item returned by one successful AI review as its own Markdown file.
+
+    The review grade already carries the question gist, mistake and correction per item.
+    This hook does not depend on the coach's hidden mistake op and runs at most once per saved
+    round (the caller only invokes it when ``Workspace.append`` inserts a new round).
+    """
+    if type(round_number) is not int or round_number < 1:
+        return []
+    texts = getattr(grade, 'mistakes', None) or []
+    topics = getattr(grade, 'topics', None) or []
+    topic = '、'.join(item.strip() for item in topics if isinstance(item, str) and item.strip())
+    topic = topic[:MAX_SUBJECT] or '作业点评'
+    today = (when or datetime.now().astimezone()).date()
+    created: list[str] = []
+    with _archive_write_lock(root):
+        directory = archive_root(root) / 'mistakes'
+        rows = _read_mistakes(directory)
+        used = {row['id'] for row in rows}
+        for raw in texts:
+            if not isinstance(raw, str):
+                continue
+            analysis = raw.strip()
+            if not analysis or len(analysis) > MAX_ANALYSIS:
+                continue
+            if len(used) >= MAX_MISTAKES:
+                break
+            memory_id = _next_mistake_id(used)
+            row = {
+                'id': memory_id,
+                'date': today.isoformat(),
+                'topic': topic,
+                'question': analysis[:MAX_QUESTION],
+                'my_answer': '',
+                'correct_answer': '',
+                'error_type': '',
+                'stage': 1,
+                'next_review': (today + timedelta(days=1)).isoformat(),
+                'source': '作业点评',
+                'analysis': analysis,
+            }
+            _write_mistake(directory, row)
+            used.add(memory_id)
+            created.append(memory_id)
+    return created
 
 
 def _prune_reports(directory: Path):
@@ -459,7 +621,7 @@ def apply_study_ops(root, ops) -> list[str]:
     """Validate and apply hidden study ops to the workspace files (best effort, never raises).
 
     The whole read-merge-write sequence is serialized per workspace so concurrent coach jobs
-    cannot overwrite each other's updates to progress.json or mistakes.csv.
+    cannot overwrite each other's updates to progress.json or one mistake's Markdown file.
     """
     with _archive_write_lock(root):
         return _apply_study_ops(archive_root(root), ops)
@@ -490,17 +652,17 @@ def _apply_study_ops(base: Path, ops) -> list[str]:
                 _write_atomic(base / 'progress' / 'progress.json',
                               json.dumps(updated, ensure_ascii=False, indent=2) + '\n')
             elif name == 'mistake':
-                rows = _read_mistakes(base / 'mistakes' / 'mistakes.csv')
-                updated = _apply_mistake_op(op, rows)
-                if updated is None:
+                rows = _read_mistakes(base / 'mistakes')
+                result = _apply_mistake_op(op, rows)
+                if result is None:
                     raise ValueError
-                _write_mistakes(base / 'mistakes' / 'mistakes.csv', updated)
+                _write_mistake(base / 'mistakes', result[1])
             elif name == 'review':
-                rows = _read_mistakes(base / 'mistakes' / 'mistakes.csv')
-                updated = _apply_review_op(op, rows)
-                if updated is None:
+                rows = _read_mistakes(base / 'mistakes')
+                result = _apply_review_op(op, rows)
+                if result is None:
                     raise ValueError
-                _write_mistakes(base / 'mistakes' / 'mistakes.csv', updated)
+                _write_mistake(base / 'mistakes', result[1])
             elif name == 'report':
                 week = op.get('week')
                 text = _check_markdown(op.get('markdown'), MAX_REPORT)
@@ -556,11 +718,17 @@ def _read_archive_data(root) -> dict:
     profile = _read_markdown_file(base / 'profile.md')
     plan = _read_markdown_file(base / 'plan' / 'plan.md')
     progress = _read_progress(base / 'progress' / 'progress.json')
-    mistakes = _read_mistakes(base / 'mistakes' / 'mistakes.csv')
+    mistakes_dir = base / 'mistakes'
+    mistakes = _read_mistakes(mistakes_dir)
     reports = _read_reports(base / 'reports')
+    try:
+        mistake_stamps = [_mtime(path) for path in mistakes_dir.iterdir()
+                          if path.is_file() and path.suffix.lower() in ('.md', '.csv')]
+    except OSError:
+        mistake_stamps = []
     stamps = [stamp for stamp in (
         _mtime(base / 'profile.md'), _mtime(base / 'plan' / 'plan.md'),
-        _mtime(base / 'progress' / 'progress.json'), _mtime(base / 'mistakes' / 'mistakes.csv'),
+        _mtime(base / 'progress' / 'progress.json'), *mistake_stamps,
         *(_mtime(base / 'reports' / f'{week}.md') for week, _ in reports),
     ) if stamp is not None]
     updated = datetime.fromtimestamp(max(stamps)).strftime('%Y-%m-%dT%H:%M:%S') if stamps else ''
@@ -599,7 +767,8 @@ def _archive_prompt_text(data: dict) -> str:
         mistake_lines.append(
             f"{row['id']} | {row['date']} | {row['topic']} | {row['question']} | 我的作答: {answer} | "
             f"正确答案: {row['correct_answer']} | 错因: {row['error_type']} | stage {row['stage']} | "
-            f"下次复习 {row['next_review']}")
+            f"下次复习 {row['next_review']}" +
+            (f" | AI解析: {row['analysis']}" if row.get('analysis') else ''))
     reports = ', '.join(week for week, _ in data['reports'])
     return '\n'.join((
         '### profile.md',
@@ -608,7 +777,7 @@ def _archive_prompt_text(data: dict) -> str:
         _clip(plan, PROMPT_PLAN) if plan else '（尚无）',
         '### progress/progress.json',
         _clip(progress_text, PROMPT_PROGRESS) if progress_text else '（尚无）',
-        '### mistakes/mistakes.csv',
+        '### mistakes/<id>.md（每道错题）',
         _clip('\n'.join(mistake_lines), PROMPT_MISTAKES) if mistake_lines else '（尚无）',
         '### reports/（周报周次）',
         reports if reports else '（尚无）',

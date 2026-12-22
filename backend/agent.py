@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import json
+import logging
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -12,9 +13,11 @@ import httpx
 from .memory import (MEMORY_POLICY, MemoryFailure, build_memory_prompt, record_model_memories,
                      record_weaknesses, strip_memory_markers)
 from .multimodal import (FILE_ID_RE, AttachmentDraft, model_capabilities)
-from .study import build_coach_prompt, stage_study_ops, strip_study_markers
+from .study import build_coach_prompt, record_grade_mistakes, stage_study_ops, strip_study_markers
 from .suggestion import SUGGESTION_POLICY, strip_suggestion
 from .workspace import BATCH, GRADE_NOTE, REPORT_ROLE, STORAGE_ERRORS, Workspace, split_grade
+
+logger = logging.getLogger(__name__)
 
 ROLES = {
     'tutor': '你是耐心的学科导师。先提炼关键概念，再用例子分步解释，指出易错点，最后给一个自测问题。',
@@ -22,6 +25,7 @@ ROLES = {
     'lesson': '你是课程设计师。给出教学目标、重点难点、分段时间安排、课堂互动和课后评价，确保时间总和一致。',
     'quiz': '你是命题老师。按指定学段和难度出题，先给全部题目，随后单独列出参考答案、解析和对应知识点。',
     'review': '你是学习反馈教练。根据所给原题和作答逐步检查，指出正确之处和首个错误，给出改进提示；缺少信息时先询问。',
+    'textbook': '你是 FinEdu 教师教材工作台的教材研发助手。严格遵循当前阶段的格式要求，用中文 Markdown 输出可直接审核的教材草稿；只依据教师提供的材料，不编造引用、数据或作者信息。',
 }
 LESSON_DISCUSSION = ('你是教师的备课讨论伙伴。围绕教师当前的问题，结合学段、学情和教学目标，'
                      '给出可操作的课堂建议，说明不同教法的取舍。必要时追问关键信息，未要求时不必展开成整份教案。')
@@ -657,6 +661,17 @@ class Scheduler:
                         await asyncio.to_thread(record_weaknesses, workspace, end, grade)
                     except Exception:
                         pass
+                if workspace and end and grade is not None and grade.mistakes:
+                    # One AI review result = one Markdown file per wrong item. The archive hook
+                    # is best-effort and finishes before the task completes so the notebook is
+                    # immediately refreshable; it never changes the saved grade or the answer.
+                    job.saving = True
+                    try:
+                        await asyncio.to_thread(record_grade_mistakes, workspace.root, end, grade)
+                    except Exception:
+                        logger.warning('Could not archive the AI review mistakes to Markdown.')
+                    finally:
+                        job.saving = False
                 if workspace and mode == 'coach' and study_ops:
                     job.saving = True
                     try:

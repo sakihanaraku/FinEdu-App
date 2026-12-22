@@ -4,6 +4,9 @@
 
 ## [未发布]
 
+- **教材工作台交互统一**：顶部模型选择改复用主界面的「模型与思考」胶囊浮层（模型列表、思考档位、刷新/恢复默认、错误与空态均沿用现有 `ModelMenu`），移除教材页独立下拉，不改变主界面当前选择。欢迎、新建、项目视图切换复用主界面 `Motion.Enter(panel, 10, Motion.Page)` 的入场动效，并遵守系统「减少动画」设置。
+- **新增教材工作台（教师专属在线 MVP）**：主窗口为内置 `teacher` 增加独立「教材工作台」入口，不挤占「练习生成」「学习教练」等模式。教师可新建教材项目并导入 Markdown、TXT、可提取文本的 PDF 材料，依次完成「材料导入 → 内容分析 → 大纲确认 → 样章确认 → 按章生成与修改 → Markdown 导出」；每个阶段展示结果并等待确认，驳回只重做当前阶段，逐章生成可单独重试并填写修改意见。后端 `TextbookService` 按账户隔离保存项目、源材料、解析稿、章节草稿、审批记录与导出，使用原子写入与中断标记，关闭应用后重启可恢复已确认内容，遗留生成标为可重试而不会自动重发；任务仅使用专用教材提示词和受限 JSON 校验，不写普通会话、学习档案、学习记忆或共享平台。界面采用内嵌 WPF 视图（项目列表、六阶段卡片、章节清单、草稿预览、确认/驳回与导出），仅教师在线会话可进入，离线仅隐藏入口且接口独立拒绝。新增 `backend/textbook.py`、`backend/textbook_routes.py`、`desktop/TextbookView.xaml(.cs)` 和 8 项离线回归（阶段草稿/审批/驳回重做/逐章重试、原子保存与重启恢复、材料解析与限额、账户隔离、仅教师在线 HTTP 接口）；文档补充 `README.md` 与 `HANDOVER.md` 的接口契约、限制及 UIA 标识。
+- **作业点评错题自动落盘与离线学习档案**：作业点评成功保存有效评分后，后端把 AI 返回的每道错题连同解析逐题原子写入本机账户学习档案的 `mistakes\<id>.md`（YAML front matter + 可读 Markdown，含来源、题目、作答、正确答案、错因、复习安排与 AI 解析）；同一轮不重复，空解析或超长解析跳过，写失败只记日志，不影响评分、成绩和任务完成。错题本读取改为每道错题一个 Markdown 文件，兼容旧版 `mistakes.csv` 只读；「学习档案 → 错题」卡片渲染来源与 AI 解析。学生离线进入「本地问答」时也显示主窗口「学习档案」按钮，可只读查看本机档案、内嵌预览周报与导出，不联网、不写入；离线授权到期后入口隐藏。新增 2 项后端回归，扩展 `tests/ui_login.ps1 -OfflineCheck` 离线冒烟。
 - **统一服务端目录更名**：正式 C 服务端目录 `server-c/` → `server/`（含 `server/authority/`、`server/sharing/`、`server/local-ai/`、`server/third_party/llama.cpp/` 等子目录，以及构建/发布/启动脚本、`.gitignore`、后端与测试路径、README 和文档）。可执行文件名 `finedu_server_c.exe`、协议、配置键与数据布局不变；独立共享测试入口 `tests/sharing_test_server_c/` 保留。以下历史条目中的旧目录名反映当时的布局。
 - **授权服务目录更名**：Python 在线授权参考实现 `authority/` → `authority_py/`（后端与测试以 `from authority_py...` 导入，命令行改为 `python -m authority_py`）；C / MSVC 独立授权入口 `authority-c/` → `authority/`（构建输出 `authority/build/finedu_authority_c.exe`）。`server/authority/` 核心源码、可执行文件名、协议与配置键不变；构建路径、`.gitignore`、文档与注释同步更新。以下历史条目中的旧目录名反映当时的布局。
 

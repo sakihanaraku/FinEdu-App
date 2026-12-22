@@ -304,6 +304,27 @@
                         <TextBlock x:Name="SharingLabel" Text="共享平台" Margin="9,0,0,0" FontWeight="SemiBold"/>
                     </StackPanel>
                 </Button>
+                <Button x:Name="TextbookButton" Click="ShowTextbook" Height="40" Padding="0" Margin="0,0,0,16"
+                        Visibility="Collapsed" AutomationProperties.Name="教材工作台"
+                        ToolTip="教材工作台 · 分阶段编写教材" Foreground="White">
+                    <Button.Style>
+                        <Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+                            <Setter Property="Background" Value="#21474E"/>
+                            <Setter Property="BorderBrush" Value="#315860"/>
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding IsVisible, ElementName=Textbook}" Value="True">
+                                    <Setter Property="Background" Value="#285B5B"/>
+                                    <Setter Property="BorderBrush" Value="#65B9AB"/>
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </Button.Style>
+                    <StackPanel Orientation="Horizontal">
+                        <Path Stroke="#96E6CC" StrokeThickness="1.6" VerticalAlignment="Center"
+                              Data="M3,5 L11,3 L19,5 L19,18 L11,16 Z M11,3 V16 M19,5 L23,4 L23,17 L19,18"/>
+                        <TextBlock x:Name="TextbookLabel" Text="教材工作台" Margin="9,0,0,0" FontWeight="SemiBold"/>
+                    </StackPanel>
+                </Button>
                 <Button x:Name="StudyButton" Click="ShowStudy" Background="#21474E" BorderThickness="0" Foreground="White"
                         Visibility="Collapsed" Padding="0" Margin="0,0,0,18" AutomationProperties.Name="最近状态" ToolTip="学生工作区 · 最近状态">
                     <Grid>
@@ -1010,6 +1031,7 @@
         <local:StudentWorkspace x:Name="Study" Margin="30,22,30,20" Visibility="Collapsed"/>
         <local:StudyArchiveView x:Name="Archive" Margin="30,22,30,20" Visibility="Collapsed"/>
         <local:SharingView x:Name="Sharing" Margin="30,22,30,20" Visibility="Collapsed"/>
+        <local:TextbookView x:Name="Textbook" Margin="30,22,30,20" Visibility="Collapsed"/>
         </Grid>
         <local:CaptionButtons Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Top"/>
         <Button x:Name="SidebarToggle" Grid.Column="1" HorizontalAlignment="Left" VerticalAlignment="Center"

@@ -278,6 +278,7 @@ public partial class MainWindow : Window
         Study.Back += ShowTasks;
         Archive.Back += ShowTasks;
         Sharing.Back += ShowTasks;
+        Textbook.Back += ShowTasks;
         Archive.ReminderChanged += SetReminders;
         reminderTimer.Tick += (_, _) => RefreshReminder();
         reminderTimer.Start();
@@ -509,8 +510,20 @@ public partial class MainWindow : Window
         if (!AccountCurrent) return;
         if (Sharing.IsVisible) { ShowTasks(); return; }
         Archive.Close();
+        Textbook.Close();
         Sharing.Open(service, lifetime.Token);
         EnterPage(Sharing);
+    }
+
+    private void ShowTextbook(object sender, RoutedEventArgs e)
+    {
+        if (!AccountCurrent || !teacher || service.Offline) return;
+        if (Textbook.IsVisible) { ShowTasks(); return; }
+        Sharing.Close();
+        Archive.Close();
+        Study.Connect(null, lifetime.Token);
+        Textbook.Open(service, lifetime.Token, selectedModel?.Id, selectedEffort);
+        EnterPage(Textbook);
     }
 
     private void ShowStudy(object sender, RoutedEventArgs e)
@@ -518,6 +531,7 @@ public partial class MainWindow : Window
         if (!ActiveStudent) return;
         Sharing.Close();
         Archive.Close();
+        Textbook.Close();
         Study.Refresh(reloadMemories: true);
         EnterPage(Study);
     }
@@ -526,6 +540,7 @@ public partial class MainWindow : Window
     {
         Sharing.Close();
         Archive.Close();
+        Textbook.Close();
         EnterPage(TaskArea);
     }
 
@@ -539,7 +554,7 @@ public partial class MainWindow : Window
         // Clicking an already active page (e.g. ShowTasks on every history selection) must not
         // replay its entrance or restart a reveal that is still in flight.
         var wasVisible = page.Visibility == Visibility.Visible;
-        foreach (var candidate in new FrameworkElement[] { TaskArea, Study, Archive, Sharing })
+        foreach (var candidate in new FrameworkElement[] { TaskArea, Study, Archive, Sharing, Textbook })
         {
             if (ReferenceEquals(candidate, page) || candidate.Visibility != Visibility.Visible) continue;
             candidate.BeginAnimation(UIElement.OpacityProperty, null);
@@ -586,8 +601,8 @@ public partial class MainWindow : Window
             AutomationProperties.SetName(SharingButton, "我的资源");
         }
         teacher = service.Username == "teacher";
-        // Offline sessions keep the student conversation mode but present it as basic Q&A:
-        // no learning-coach skill or archive workflow is available without the online API.
+        // Offline sessions keep the student conversation mode but present it as basic Q&A.
+        // The read-only study archive is local, so it stays available while offline.
         CoachMode.Content = service.Offline ? "本地问答" : "学习教练";
         TutorMode.Content = service.Offline ? "本地问答" : "备课讨论";
         if (activeAccount != service.Username)
@@ -598,6 +613,7 @@ public partial class MainWindow : Window
         ShowTasks();
         History.Items.Filter = item => item is Entry row && Owns(row) && CanShow(row.Mode);
         StudyButton.Visibility = ActiveStudent ? Visibility.Visible : Visibility.Collapsed;
+        TextbookButton.Visibility = AccountCurrent && teacher && !service.Offline ? Visibility.Visible : Visibility.Collapsed;
         Study.Connect(ActiveStudent ? service : null, lifetime.Token);
         StudyNotice.IsEnabled = true;
         reminders = null;
@@ -1703,7 +1719,9 @@ public partial class MainWindow : Window
         CoachExamples.Visibility = coach && signedIn ? Visibility.Visible : Visibility.Collapsed;
         ChatWelcomeTitle.Visibility = coach ? Visibility.Collapsed : Visibility.Visible;
         CoachWelcomeTitle.Visibility = CoachWelcomeSub.Visibility = coach ? Visibility.Visible : Visibility.Collapsed;
-        StudyArchiveButton.Visibility = coach && ActiveStudent ? Visibility.Visible : Visibility.Collapsed;
+        // The archive is read from the local account directory, so an offline student can still
+        // open it even though offline sessions only offer the basic Q&A mode.
+        StudyArchiveButton.Visibility = ActiveStudent && (coach || service.Offline) ? Visibility.Visible : Visibility.Collapsed;
         ChatWelcomeTitle.Text = service.Offline ? "本地问答 · 仅本次离线会话" : "今天想讨论哪节课？";
         if (service.Offline)
         {
@@ -2772,6 +2790,7 @@ public partial class MainWindow : Window
             welcomeOffset.Y = 0;
         }
         Sharing.Close();
+        Textbook.Close();
         reminderTimer.Stop();
         offlineTimer.Stop();
         lifetime.Cancel();

@@ -32,6 +32,8 @@ from .local_ai import LocalAI
 from .remote_sharing import SharingSession
 from .sharing import SharingService, add_sharing_routes
 from .study import StudyError, apply_study_ops, read_archive
+from .textbook import TEXTBOOK_BODY_LIMIT, TextbookService
+from .textbook_routes import add_textbook_routes
 from .vault import Vault, dpapi, valid_key
 from .workspace import STORAGE_ERRORS, Workspace
 
@@ -133,6 +135,7 @@ def create_app(token: str, vault: Vault, transport=None,
     offline = OfflineSessions()
     local_ai = LocalAI(offline)
     sharing = SharingService(auth.store.path.parent / 'sharing')
+    textbook = TextbookService(auth.store.path.parent)
     unified = (offline_authority if isinstance(offline_authority, RemoteAuthority)
                and offline_authority.unified else None)
     sessions: dict[str, SharingSession] = {}
@@ -241,6 +244,7 @@ def create_app(token: str, vault: Vault, transport=None,
                                          timeout=httpx.Timeout(10, read=1800),
                                          limits=httpx.Limits(max_connections=MAX_GENERATION_REQUESTS + 1)) as client):
                 scheduler = Scheduler(client)
+                textbook.attach(client)
                 reaper = asyncio.create_task(collect())
                 authority_watcher = asyncio.create_task(poll_authority())
                 local_monitor = asyncio.create_task(local_ai.monitor())
@@ -254,6 +258,7 @@ def create_app(token: str, vault: Vault, transport=None,
                     await local_ai.close()
                     local_auth.close()
                     await scheduler.cancel_all()
+                    await textbook.shutdown()
                     contexts.clear()
                     for session in sessions.values():
                         session.close()
@@ -279,6 +284,8 @@ def create_app(token: str, vault: Vault, transport=None,
                 limit = KEY_BODY_LIMIT
             elif request.method == 'POST' and request.url.path == '/attachments':
                 limit = ATTACHMENT_BODY_LIMIT
+            elif request.method == 'POST' and request.url.path.startswith('/textbook/'):
+                limit = TEXTBOOK_BODY_LIMIT
             elif request.method == 'PUT' or auth_route:
                 limit = 4096
             else:
@@ -420,7 +427,8 @@ def create_app(token: str, vault: Vault, transport=None,
             raise HTTPException(503, ACCOUNT_UNAVAILABLE) from None
 
     def active_job(username: str) -> bool:
-        return any(job.owner == username and job.finished is None for job in scheduler.jobs.values())
+        return (any(job.owner == username and job.finished is None for job in scheduler.jobs.values())
+                or (username == 'teacher' and textbook.active()))
 
     def status_payload(ctx: AccountContext) -> dict:
         return {'configured': ctx.key is not None, 'loadError': ctx.load_error, 'stored': ctx.sealed,
@@ -515,6 +523,7 @@ def create_app(token: str, vault: Vault, transport=None,
         attachments.clear(username)
         await asyncio.gather(*(scheduler.cancel(job, shutdown=True) for job in scheduler.jobs.values()
                                if job.owner == username and job.task))
+        await textbook.cancel_user(username)
 
     async def prune_contexts():
         active = {name for name, _ in auth.tokens.values()}
@@ -999,4 +1008,5 @@ def create_app(token: str, vault: Vault, transport=None,
         await scheduler.cancel(job)
         return job.view()
 
+    add_textbook_routes(api, auth, bearer, current, textbook)
     return api
