@@ -1,4 +1,4 @@
-/* Bridge between the unified server and the authority modules (server-c/authority/).
+/* Bridge between the unified server and the authority modules (server/authority/).
    Compiled with -include au_prefix.h so every authority symbol is prefixed. */
 #include "authority_glue.h"
 #include "server.h"

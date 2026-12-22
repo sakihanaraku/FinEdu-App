@@ -38,7 +38,7 @@ popd
 exit /b 0
 
 :args_done
-set "MODEL_TARGET=server-c\build\local\model.gguf"
+set "MODEL_TARGET=server\build\local\model.gguf"
 if defined SKIP_SETUP goto skip_model_setup
 if exist "%MODEL_TARGET%" goto launch_app
 goto model_setup_menu

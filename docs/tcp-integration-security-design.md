@@ -18,10 +18,10 @@ WPF 客户端
 
 推荐在 TLS 之上使用版本化、长度前缀的消息协议。HTTP 入口只保留给本机开发测试或兼容迁移，不对公网开放。
 
-当前 `server-c` 的已知状态是：
+当前 `server` 的已知状态是：
 
-- `server-c/README.md` 明确写明服务端“不含 TLS”；
-- `server-c/unified.c` 使用 Winsock socket，并通过 `MSG_PEEK` 检查 HTTP 请求行来选择授权或共享处理器；
+- `server/README.md` 明确写明服务端“不含 TLS”；
+- `server/unified.c` 使用 Winsock socket，并通过 `MSG_PEEK` 检查 HTTP 请求行来选择授权或共享处理器；
 - 当前远程 Python 客户端仍使用 HTTP 请求；
 - 因此现有原始 C 端口不能直接暴露到公网。
 
@@ -155,7 +155,7 @@ WPF 客户端
 ## 7. 迁移顺序
 
 1. 先由 C 端确认 TLS 终止位置、证书方案、帧格式、消息编号、最大帧、错误码和上传语义。
-2. 在 `server-c` 新增独立的 `tcp_protocol.c/.h` 和 TLS 连接层；现有 HTTP 处理器先保留为回环兼容入口。
+2. 在 `server` 新增独立的 `tcp_protocol.c/.h` 和 TLS 连接层；现有 HTTP 处理器先保留为回环兼容入口。
 3. 将 Python `backend/remote_authority.py` 与 `backend/remote_sharing.py` 抽象为传输无关接口，再增加 `remote_tcp.py`。
 4. 桌面端继续只调用本机 Python 后端，不把远端 token 或 TCP 细节放入 WPF。
 5. 增加半包、粘包、恶意长度、TLS 证书失败、重连、服务端重启、令牌过期、设备撤销、跨组织访问和上传中断测试。

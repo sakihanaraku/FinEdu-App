@@ -1,7 +1,7 @@
 /* FinEdu unified server (C build, MinGW-w64).
  *
  * One process and one port expose both services:
- *   - online authority routes (health, admin, v1) from server-c/authority/
+ *   - online authority routes (health, admin, v1) from server/authority/
  *   - sharing platform routes under /sharing/v1 from sharing/
  *
  * Sharing requests authenticate with the short-lived Ed25519 online access token

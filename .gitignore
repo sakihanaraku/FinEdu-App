@@ -11,12 +11,12 @@ account.json
 *.user
 
 authority/build/
-server-c/build/
-server-c/data/
-server-c/sqlite/
+server/build/
+server/data/
+server/sqlite/
 
 # The local auth helper, compiled inference workers, GGUF weights and GPU
 # caches stay untracked; local-ai sources and vendored llama.cpp are tracked.
-server-c/local/
-server-c/build/local/
+server/local/
+server/build/local/
 FinEdu-CUDA/

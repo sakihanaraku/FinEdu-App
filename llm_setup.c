@@ -240,7 +240,7 @@ static BOOL setup_paths(void)
         wcscpy_s(exe, PATH_CAP, L".");
     }
     if (fmtw(g_root, PATH_CAP, L"%ls", exe) < 0) return FALSE;
-    if (fmtw(g_server_dir, PATH_CAP, L"%ls\\server-c", g_root) < 0) return FALSE;
+    if (fmtw(g_server_dir, PATH_CAP, L"%ls\\server", g_root) < 0) return FALSE;
     if (fmtw(g_build_dir, PATH_CAP, L"%ls\\build", g_server_dir) < 0) return FALSE;
     if (fmtw(g_local_dir, PATH_CAP, L"%ls\\local", g_build_dir) < 0) return FALSE;
     if (fmtw(g_target, PATH_CAP, L"%ls\\model.gguf", g_local_dir) < 0) return FALSE;
@@ -428,7 +428,7 @@ static void print_worker_hint(void)
     }
     wprint(L"[提示] 尚未检测到本地推理组件 finedu-local.exe。\n");
     wprint(L"       模型已配置，但离线问答还需要先构建 CPU 推理组件:\n");
-    wprint(L"         powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"%ls\\server-c\\build-local.ps1\"\n", g_root);
+    wprint(L"         powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"%ls\\server\\build-local.ps1\"\n", g_root);
     wprint(L"       构建完成后重新运行 start_offline.cmd。\n");
 }
 
@@ -1006,7 +1006,7 @@ static void print_help(void)
     wprint(L"  llm_setup --status                        查看当前模型和推理组件\n");
     wprint(L"  llm_setup --help                          显示此帮助\n");
     wprint(L"\n说明:\n");
-    wprint(L"  - 配置会把模型复制为 server-c\\build\\local\\model.gguf。\n");
+    wprint(L"  - 配置会把模型复制为 server\\build\\local\\model.gguf。\n");
     wprint(L"  - 替换旧模型时，旧文件保留为 model.gguf.bak。\n");
     wprint(L"  - Qwen3 来自 ggml-org/Qwen3-1.7B-GGUF 的 Q4_K_M 量化，固定提交并校验 SHA256。\n");
     wprint(L"  - 下载约 1.2 GiB，模型许可为 Apache-2.0。\n");

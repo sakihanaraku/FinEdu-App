@@ -1,11 +1,11 @@
 # FinEdu 统一服务端（C 语言版）
 
-发布：在仓库根目录执行 `powershell -NoProfile -ExecutionPolicy Bypass -File server-c\publish.ps1`。将 `server-c/build/FinEdu-Server-win-x64.zip` 解压到可写目录并运行 `start-server.bat`，无需 Python。升级已有实例时请保留原数据目录并通过 `--data` 指向它；空目录会初始化新身份。构建机可通过 `SQLITE3_DLL` 或 `server-c/vendor/sqlite3.dll` 指定可信的 x64 SQLite 库。
+发布：在仓库根目录执行 `powershell -NoProfile -ExecutionPolicy Bypass -File server\publish.ps1`。将 `server/build/FinEdu-Server-win-x64.zip` 解压到可写目录并运行 `start-server.bat`，无需 Python。升级已有实例时请保留原数据目录并通过 `--data` 指向它；空目录会初始化新身份。构建机可通过 `SQLITE3_DLL` 或 `server/vendor/sqlite3.dll` 指定可信的 x64 SQLite 库。
 
-> 本地离线问答的 worker 源码位于 `server-c/local-ai/`，固定版本的 llama.cpp 上游源码子集位于 `server-c/third_party/llama.cpp/`（MIT，见[第三方声明](../THIRD_PARTY_NOTICES.md#llamacpp)）。它由 `server-c/build-local.ps1` 单独构建给桌面端使用，不链接进本目录的远端 `finedu_server_c.exe`，也不进入 `publish.ps1` 的发布包。模型权重、编译产物与 CUDA 缓存不入库；说明见[本地问答与本地构建](../docs/offline-auth.md#本地问答)。
+> 本地离线问答的 worker 源码位于 `server/local-ai/`，固定版本的 llama.cpp 上游源码子集位于 `server/third_party/llama.cpp/`（MIT，见[第三方声明](../THIRD_PARTY_NOTICES.md#llamacpp)）。它由 `server/build-local.ps1` 单独构建给桌面端使用，不链接进本目录的远端 `finedu_server_c.exe`，也不进入 `publish.ps1` 的发布包。模型权重、编译产物与 CUDA 缓存不入库；说明见[本地问答与本地构建](../docs/offline-auth.md#本地问答)。
 
-`server-c/` 是正式服务端主线，把**线上授权服务**（`server-c/authority/`）与**共享平台服务端**
-（`server-c/sharing/`）整合进同一个进程、同一个端口：
+`server/` 是正式服务端主线，把**线上授权服务**（`server/authority/`）与**共享平台服务端**
+（`server/sharing/`）整合进同一个进程、同一个端口：
 
 - 授权路由：`GET /health`、`/admin/users`、`/admin/enrollments`、`/admin/revoke`、
   `POST /v1/enroll`、`POST /v1/device/authorize`、`GET /v1/device/status`
@@ -33,7 +33,7 @@
 
 ## 快速启动（批处理）
 
-仓库根目录或 `server-c/` 下的 `start-server.bat` 会自动：缺少可执行文件时调用 `build.ps1`
+仓库根目录或 `server/` 下的 `start-server.bat` 会自动：缺少可执行文件时调用 `build.ps1`
 构建；首次启动生成签名密钥；未提供管理令牌时随机生成并打印；其余参数原样传给服务端。
 
 ```bat
@@ -46,7 +46,7 @@ Start-Server.bat --help
 
 | 批处理参数 | 说明 | 默认值 |
 | --- | --- | --- |
-| `--data DIR` | 数据目录（数据库、密钥、共享存储都在其下） | `server-c\sqlite` |
+| `--data DIR` | 数据目录（数据库、密钥、共享存储都在其下） | `server\sqlite` |
 | `--admin TOKEN` | `/admin/*` 管理令牌（写入 `FINEDU_AUTHORITY_ADMIN_TOKEN`） | 环境变量，否则随机生成并打印 |
 | `--port N` / `--host` / `--db` / `--key` / `--root` / `--issuer` 等 | 直接透传给服务端 | 见下 |
 
@@ -56,20 +56,20 @@ Start-Server.bat --help
 
 ```powershell
 # 构建（需要 64 位 MinGW-w64 gcc 与 64 位 sqlite3.dll）
-powershell -NoProfile -ExecutionPolicy Bypass -File server-c\build.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File server\build.ps1
 
-.\server-c\build\finedu_server_c.exe keygen --out .\signing-key.json
+.\server\build\finedu_server_c.exe keygen --out .\signing-key.json
 # 管理令牌可选：不设 FINEDU_AUTHORITY_ADMIN_TOKEN 时使用库中哈希 / 首次自动生成并打印
 $env:FINEDU_AUTHORITY_ADMIN_TOKEN = '<至少 16 位随机管理令牌>'   # 可选
-.\server-c\build\finedu_server_c.exe serve `
-  --db .\server-c\sqlite\authority.sqlite3 --key .\server-c\sqlite\signing-key.json `
-  --root .\server-c\sqlite\sharing-root --port 8787
+.\server\build\finedu_server_c.exe serve `
+  --db .\server\sqlite\authority.sqlite3 --key .\server\sqlite\signing-key.json `
+  --root .\server\sqlite\sharing-root --port 8787
 ```
 
 `admin-token --db PATH [--token VALUE]` 设置或轮换管理令牌哈希（省略 `--token` 时随机生成并
 打印一次；至少 16 字符）。`serve` 参数：`--db PATH`（缺省回退 `FINEDU_AUTHORITY_DB`）、`--key PATH`、`--root PATH`
 （共享存储在 `<root>\sharing`；缺省 `%LOCALAPPDATA%\FinEduApp\unified-server`，也回退
-`FINEDU_SERVER_ROOT`；使用批处理时默认指向 `server-c\sqlite\sharing-root`）、`--host ADDR`（默认 `127.0.0.1`）、`--port N`（默认 8787，回退
+`FINEDU_SERVER_ROOT`；使用批处理时默认指向 `server\sqlite\sharing-root`）、`--host ADDR`（默认 `127.0.0.1`）、`--port N`（默认 8787，回退
 `FINEDU_SERVER_PORT`）、`--issuer NAME`（默认 `finedu-authority`）、
 `--access-ttl N`（访问令牌/许可证在线窗口秒数，默认 900，回退 `FINEDU_ACCESS_TTL`）、
 `--max-connections N`（默认 64，回退 `FINEDU_MAX_CONNECTIONS`）、
@@ -116,23 +116,23 @@ POST /sharing/v1/uploads     Authorization: Bearer <accessToken> ...
 
 ## 整合方式
 
-- **链接层**：独立授权构建入口 `authority/` 与共享测试入口 `tests/sharing_test_server_c/` 保留独立构建/测试入口，共用 `server-c/authority/` 的正式源码；
+- **链接层**：独立授权构建入口 `authority/` 与共享测试入口 `tests/sharing_test_server_c/` 保留独立构建/测试入口，共用 `server/authority/` 的正式源码；
   `build.ps1` 把两边源文件一起编译进统一 exe。共享代码使用 `unsigned __int128`（MinGW gcc
   必需），因此统一构建用 MinGW-w64 gcc；`authority/` 仍可用 MSVC 单独构建。
 - **符号隔离**：两边都有 `json_parse` / `xmalloc` / `wide_to_utf8` 等同名导出，
   `au_prefix.h` 通过 `-include` 为授权侧全部导出符号加 `au_` 前缀；共享 `server.c` 的独立
   `main` 在统一构建里被改名为 `sharing_test_server_main`。
 - **代码适配（向后兼容）**：
-  - `server-c/authority/server.c` 提供 `authority_handle_socket()`（单请求处理，统一入口按路径分发）；
+  - `server/authority/server.c` 提供 `authority_handle_socket()`（单请求处理，统一入口按路径分发）；
     `store.c` 新增 `store_license_identity()`（按设备/用户/角色查询当前状态与登录名）。
-  - `server-c/sharing/server.c` 提供外部身份模式与 `server_api.h`
+  - `server/sharing/server.c` 提供外部身份模式与 `server_api.h`
     （`server_ctx_external` / `server_handle_socket`）；旧的本机账户模式与独立
     `finedu_sharing_test_server_c.exe` 行为保持不变。
-  - `server-c/authority_glue.c` 负责加载密钥、启动授权库、按 `authority_py/tokens.py` 的规则
-    校验许可证令牌并映射身份；`server-c/unified.c` 负责参数、监听、路径分发
+  - `server/authority_glue.c` 负责加载密钥、启动授权库、按 `authority_py/tokens.py` 的规则
+    校验许可证令牌并映射身份；`server/unified.c` 负责参数、监听、路径分发
     （连接上 `MSG_PEEK` 判断 `/sharing/v1` 前缀）和 60 秒共享临时文件清理线程。
 - **并发与容量**：每连接一个线程，活动连接数受 `max_connections` 上限保护，超限连接不创建
-  线程并立即返回 503；授权数据库访问由 `server-c/authority` 的临界区串行化，共享存储由
+  线程并立即返回 503；授权数据库访问由 `server/authority` 的临界区串行化，共享存储由
   `SharingService.lock` 保护，两套锁互不嵌套。共享服务在创建上传、完成发布时检查待上传
   总量、单空间已发布容量与磁盘余量。
 
@@ -140,7 +140,7 @@ POST /sharing/v1/uploads     Authorization: Bearer <accessToken> ...
 
 | 路径前缀 | 处理方 | 鉴权 |
 | --- | --- | --- |
-| `/health`、`/admin/*`、`/v1/*` | 授权服务（`server-c/authority`，独立入口 `authority/`） | 无 / `X-Authority-Admin` / 授权码 / 设备凭证 |
+| `/health`、`/admin/*`、`/v1/*` | 授权服务（`server/authority`，独立入口 `authority/`） | 无 / `X-Authority-Admin` / 授权码 / 设备凭证 |
 | `/sharing/v1/*` | 共享平台（外部身份模式） | `Authorization: Bearer <accessToken>`（离线许可证拒绝） |
 | 其他（含 `/auth/*`） | 400/404 | — |
 
@@ -150,12 +150,12 @@ POST /sharing/v1/uploads     Authorization: Bearer <accessToken> ...
 ## 构建
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File server-c\build.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File server\build.ps1
 ```
 
 - 自动定位 `gcc`（`PATH` 或 `%LOCALAPPDATA%\Programs\WinLibs\mingw64\bin\gcc.exe` 等常见位置），
   并选用 64 位 `sqlite3.dll`（默认 Python 安装目录，可用 `SQLITE3_DLL` 覆盖）；
-- 输出 `server-c/build/finedu_server_c.exe`，并把 `sqlite3.dll` 复制到同目录（不要提交 `build/`）。
+- 输出 `server/build/finedu_server_c.exe`，并把 `sqlite3.dll` 复制到同目录（不要提交 `build/`）。
 
 ## 测试
 

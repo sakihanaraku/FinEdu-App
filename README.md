@@ -1,6 +1,6 @@
 # FinEdu · AI 教育工作台
 
-**正式服务端主线：[server-c](server-c/README.md)**。线上授权、设备管理和共享由同一 C 进程提供。开发环境运行 `.\Start-Server.bat`。桌面端仍使用本机 Python 业务层，受管接入见[接入清单](docs/unified-pilot.md)。
+**正式服务端主线：[server](server/README.md)**。线上授权、设备管理和共享由同一 C 进程提供。开发环境运行 `.\Start-Server.bat`。桌面端仍使用本机 Python 业务层，受管接入见[接入清单](docs/unified-pilot.md)。
 
 FinEdu 是一款 Windows 桌面应用。学生可以围绕同一个问题连续追问，也可以在学习教练的七步学习闭环里做目标诊断、定周计划、主动回忆与周复盘；教师可以独立生成教案、练习和作业反馈。在线生成使用 DeepSeek API；安装可选的[本地问答组件](docs/offline-auth.md#本地问答)后，离线会话可以用 llama.cpp 进行文字问答。
 
@@ -97,7 +97,7 @@ FinEdu 是一款 Windows 桌面应用。学生可以围绕同一个问题连续�
 
 从主窗口左侧「共享平台」进入，可按文档、技能或「只看我的发布」筛选、搜索、下载、发布和撤回自己的资源。「返回工作台」回到原对话。文档支持 PDF、DOCX、PPTX、XLSX、Markdown 和纯文本，技能为单个 `.md` 文件，单文件上限 20 MiB。下载不会自动安装或运行技能。
 
-**本机默认提供共享服务，已发布资源保存在 `%LOCALAPPDATA%\FinEduApp\sharing\`，重启应用或重新登录后仍可查看、下载和撤回；未完成的上传和分页游标不跨重启保留，需重新上传或刷新列表。内置 `teacher` 与全部注册学生账户均可发布和下载：注册学生以学生角色参与共享，资源作者保留实际用户名，「只看我的发布」与撤回只匹配本人。默认不部署跨设备共享；需要跨设备或组织共享时，按[整合 C 服务端接入清单](docs/unified-pilot.md)部署 `server-c` 并启用 `sharing: "unified-v1"` 策略。** 后端开发者见 [共享平台 API v1 接口文档](docs/sharing-api.md)。
+**本机默认提供共享服务，已发布资源保存在 `%LOCALAPPDATA%\FinEduApp\sharing\`，重启应用或重新登录后仍可查看、下载和撤回；未完成的上传和分页游标不跨重启保留，需重新上传或刷新列表。内置 `teacher` 与全部注册学生账户均可发布和下载：注册学生以学生角色参与共享，资源作者保留实际用户名，「只看我的发布」与撤回只匹配本人。默认不部署跨设备共享；需要跨设备或组织共享时，按[整合 C 服务端接入清单](docs/unified-pilot.md)部署 `server` 并启用 `sharing: "unified-v1"` 策略。** 后端开发者见 [共享平台 API v1 接口文档](docs/sharing-api.md)。
 
 ### 备课讨论与学习教练
 
@@ -279,7 +279,7 @@ FinEdu 是一款 Windows 桌面应用。学生可以围绕同一个问题连续�
 ### 哪些数据会离开本机
 
 - **登录**在本机完成。WPF 启动一个 Python 子进程，服务只监听 `127.0.0.1` 的随机端口。登录口令先经 DPAPI 封装，本地接口使用进程会话令牌和登录令牌。
-- **共享平台**默认本机模式下只在本机保存和查询资源，不写入令牌、密钥或本机绝对路径。受管在线共享（`sharing: "unified-v1"`）时，发布前会明确提示“在线共享”，确认发布后通过本机后端把所选文件、文件名、标题、简介等上传到组织服务器（`server-c`），同一组织的师生可下载；网络中断不会自动切回本机共享，离线登录仍只读本机本人资源，不缓存云端文件。发布前请检查文件内容和内嵌个人信息；撤回不能删除他人已下载的副本。
+- **共享平台**默认本机模式下只在本机保存和查询资源，不写入令牌、密钥或本机绝对路径。受管在线共享（`sharing: "unified-v1"`）时，发布前会明确提示“在线共享”，确认发布后通过本机后端把所选文件、文件名、标题、简介等上传到组织服务器（`server`），同一组织的师生可下载；网络中断不会自动切回本机共享，离线登录仍只读本机本人资源，不缓存云端文件。发布前请检查文件内容和内嵌个人信息；撤回不能删除他人已下载的副本。
 - **DeepSeek 密钥**：在「设置 → 密钥设置」保存、更换、移除或测试连接时，密钥只经本机回环接口以 DPAPI 信封传输，并用当前 Windows 账户的 DPAPI 与登录口令派生熵加密后写入本机账户数据库；界面只显示前 6 位，完整密钥不写入日志、响应或导出文件。「测试连接」和加载模型会请求 DeepSeek 的 `/models`；**提交任务**时请求 `/chat/completions`，发送所选模型、生成参数、模式提示词、当前输入及适用的对话历史。
 - **在线多模态附件**：图片以内联内容块、文档先上传 DeepSeek Files API 再按 `file_id` 引用，随本轮请求发送给 DeepSeek；附件只保存在当前登录会话内存中，发送成功、退出登录、切换账户或 30 分钟未使用后清除，不写入磁盘。
 - **会话与任务列表**仅保留在本次运行的内存中。学生工作区按上文单独保存并使用学习数据，不保存完整聊天记录、原始输入字段或思考过程。作业点评和错题可能引用题干及作答。复制到系统剪贴板的内容由用户自行管理。
@@ -390,9 +390,9 @@ Python 离线测试共 282 项（service 24、framing 5、metadata 5、auth 19�
 
 ### 本地问答组件与 llama.cpp
 
-桌面端可选的离线「本地问答」由 FinEdu 自研的 Windows C worker（[server-c/local-ai/main.c](server-c/local-ai/main.c)）提供推理能力。它通过私有 stdin/stdout 管道接收本机后端的任务，调用 [llama.cpp](https://github.com/ggml-org/llama.cpp) 的 `llama` / `ggml` 库，静态链接后在本机独立进程中加载 GGUF 模型并生成文字；worker 不监听网络端口，也不链接进远端统一服务端 `finedu_server_c.exe`。登录后可在「设置 → 推理设置」按账户选择离线问答引擎（自动 / CUDA / Vulkan / CPU），并查看本次登录最近一次推理实际使用的引擎、GPU 卸载层数、线程数与上下文。
+桌面端可选的离线「本地问答」由 FinEdu 自研的 Windows C worker（[server/local-ai/main.c](server/local-ai/main.c)）提供推理能力。它通过私有 stdin/stdout 管道接收本机后端的任务，调用 [llama.cpp](https://github.com/ggml-org/llama.cpp) 的 `llama` / `ggml` 库，静态链接后在本机独立进程中加载 GGUF 模型并生成文字；worker 不监听网络端口，也不链接进远端统一服务端 `finedu_server_c.exe`。登录后可在「设置 → 推理设置」按账户选择离线问答引擎（自动 / CUDA / Vulkan / CPU），并查看本次登录最近一次推理实际使用的引擎、GPU 卸载层数、线程数与上下文。
 
-仓库固定引入上游标签 **b6500**（提交 `a7a98e0fffed794396b3fbad4dcdbbc184963645`）的构建所需源码子集，位于 [server-c/third_party/llama.cpp](server-c/third_party/llama.cpp/)，上游 `LICENSE`（MIT，Copyright (c) 2023-2024 The ggml authors）、`AUTHORS` 和 `licenses/` 随源码原样保留。`server-c/build-local.ps1` 直接使用随仓源码构建 `finedu-local.exe`，不再联网克隆 llama.cpp；这些文件属于上游项目的再分发，FinEdu 自有的 worker 代码与上游分别署名，详见[第三方声明](THIRD_PARTY_NOTICES.md#llamacpp)。模型权重、编译产物与 CUDA 缓存不进入仓库；模型及可选的 Vulkan/CUDA 运行资产须分别遵守其许可，构建与分发边界见[本地问答说明](docs/offline-auth.md#本地问答)及[服务端架构说明](docs/local-server-architecture.md)。
+仓库固定引入上游标签 **b6500**（提交 `a7a98e0fffed794396b3fbad4dcdbbc184963645`）的构建所需源码子集，位于 [server/third_party/llama.cpp](server/third_party/llama.cpp/)，上游 `LICENSE`（MIT，Copyright (c) 2023-2024 The ggml authors）、`AUTHORS` 和 `licenses/` 随源码原样保留。`server/build-local.ps1` 直接使用随仓源码构建 `finedu-local.exe`，不再联网克隆 llama.cpp；这些文件属于上游项目的再分发，FinEdu 自有的 worker 代码与上游分别署名，详见[第三方声明](THIRD_PARTY_NOTICES.md#llamacpp)。模型权重、编译产物与 CUDA 缓存不进入仓库；模型及可选的 Vulkan/CUDA 运行资产须分别遵守其许可，构建与分发边界见[本地问答说明](docs/offline-auth.md#本地问答)及[服务端架构说明](docs/local-server-architecture.md)。
 
 ### 源码导航
 
@@ -406,9 +406,9 @@ Python 离线测试共 282 项（service 24、framing 5、metadata 5、auth 19�
 | [Markdown](desktop/MarkdownRenderer.cs) · [LaTeX](desktop/LatexRenderer.cs) · [思考面板](desktop/ThinkingPanel.xaml) | 回答排版与折叠显示 |
 | [文件交付](desktop/Delivery.cs) · [Word 独立排版](desktop/WorksheetDocx.cs) · [OMML 公式](desktop/LatexOmml.cs) · [PNG 分页](desktop/PngDocumentRenderer.cs) · [文档预览](desktop/DocumentWindow.xaml) | 练习生成交付包、独立 Word 排版与原生公式、A4 分页与内建 Markdown 预览窗口 |
 | [后端入口](backend/__main__.py) · [本机接口](backend/api.py) · [模型与调度](backend/agent.py) · [学习记忆服务](backend/memory.py) | 服务生命周期、请求校验、DeepSeek 调用和任务队列；进程内 MCP 记忆服务（`remember`/`recall`/`forget`/`overview`）、注入选条、模型自动记忆（隐藏指令解析/剥离/自动记录）；coach 任务与档案快照注入 |
-| [本地推理 worker](server-c/local-ai/main.c) · [随仓 llama.cpp 源码](server-c/third_party/llama.cpp/) · [本地构建脚本](server-c/build-local.ps1) | FinEdu 自研的离线问答 C worker 与进程协议；固定上游 b6500 的随仓源码子集；以随仓源码构建 `finedu-local.exe`（模型权重、编译输出与 CUDA 缓存不入库） |
+| [本地推理 worker](server/local-ai/main.c) · [随仓 llama.cpp 源码](server/third_party/llama.cpp/) · [本地构建脚本](server/build-local.ps1) | FinEdu 自研的离线问答 C worker 与进程协议；固定上游 b6500 的随仓源码子集；以随仓源码构建 `finedu-local.exe`（模型权重、编译输出与 CUDA 缓存不入库） |
 | [共享平台文档](docs/sharing-api.md) · [共享平台后端](backend/sharing.py) · [共享平台客户端](desktop/SharingApi.cs) · [共享平台界面](desktop/SharingView.xaml) | 本机 `/sharing/v1` 六个路由与 `%LOCALAPPDATA%\FinEduApp\sharing\` 持久化存储（启动校验清理、原子发布、下载复核与自愈、503 边界）；WPF 共享平台视图、分片上传、下载校验与撤回客户端；测试见 `tests/test_sharing*.py` |
-| [统一服务端](server-c/README.md) · [受管授权适配器](backend/remote_authority.py) · [离线授权](backend/offline.py) · [受管接入清单](docs/unified-pilot.md) | 授权、设备管理与共享同一 C 进程；受管策略校验、离线授权计时与 `sharing: "unified-v1"` 在线共享接入 |
+| [统一服务端](server/README.md) · [受管授权适配器](backend/remote_authority.py) · [离线授权](backend/offline.py) · [受管接入清单](docs/unified-pilot.md) | 授权、设备管理与共享同一 C 进程；受管策略校验、离线授权计时与 `sharing: "unified-v1"` 在线共享接入 |
 | [多模态后端](backend/multimodal.py) · [多模态客户端](desktop/Multimodal.cs) | 模型能力解析、附件校验/配额/TTL、图片与文件内容块、Files API 上传与离线拒绝；输入框「＋」菜单与附件条 |
 | [学习工作区存储](backend/workspace.py) · [学生工作区界面](desktop/StudentWorkspace.xaml) | 成绩、评价与学习记忆的 DPAPI 存储、旧 500 字笔记迁移；记忆列表与删除界面（无手动添加） |
 | [学习教练与学习档案后端](backend/study.py) · [学习方法论 Skill](backend/skills/study-coach/SKILL.md) · [学习档案视图](desktop/StudyArchiveView.xaml) · [学习档案视图逻辑](desktop/StudyArchiveView.xaml.cs) | 七步学习闭环 Skill 的加载与提示词构建、`FINEDU_STUDY:` 隐藏指令剥离/六种档案 op 校验与写入、`/study/archive` 读取；主窗口内学习档案视图只读查看、内嵌周报预览与导出 Word、打开档案文件夹 |

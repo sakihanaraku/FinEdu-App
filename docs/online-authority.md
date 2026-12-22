@@ -21,13 +21,13 @@
    │  后台轮询 RemoteAuthority.check（撤销通知）
    ▼  HTTPS（回环调试允许 http://127.0.0.1）
 authority_py/service.py  在线授权服务（Python / FastAPI 参考实现）
-authority/               在线授权服务（C / MSVC 独立构建入口，核心源码在 server-c/authority/；推荐生产构建）
+authority/               在线授权服务（C / MSVC 独立构建入口，核心源码在 server/authority/；推荐生产构建）
    │  SQLite 云数据库（用户 / 设备 / 一次性授权码 / 撤销记录 / 审计）
    ▼
 受管部署：TLS 终端（反向代理 / 云负载均衡）+ 管理令牌保护的 /admin/*
 ```
 
-另有**统一服务端** `server-c/` 把本授权服务与共享平台服务端整合到同一个进程和端口：授权路由不变，六条 `/sharing/v1/*` 路由使用 `Authorization: Bearer <accessToken>` 鉴权，拒绝以离线许可证访问；批处理 `Start-Server.bat --port 8989` 可直接启动，详见 [server-c/README.md](../server-c/README.md)。
+另有**统一服务端** `server/` 把本授权服务与共享平台服务端整合到同一个进程和端口：授权路由不变，六条 `/sharing/v1/*` 路由使用 `Authorization: Bearer <accessToken>` 鉴权，拒绝以离线许可证访问；批处理 `Start-Server.bat --port 8989` 可直接启动，详见 [server/README.md](../server/README.md)。
 
 两份实现共用同一 HTTP 契约（§4）、同一令牌格式与同一 SQLite 表结构，可以互换部署、读写同一个数据库
 文件；`authority_py/` 是 Python 参考实现，`authority/` 是用 MSVC 构建的 C 实现入口（仅依赖 Windows 自带
@@ -36,7 +36,7 @@ Winsock/CNG 与运行时的 64 位 `sqlite3.dll`，见 [authority/README.md](../
 - **信任锚**：签发密钥是 32 字节 Ed25519 seed（`authority_py/ed25519.py` 纯标准库实现，RFC 8032 向量测试）。桌面端只信任受管部署策略里绑定的公钥；`FINEDU_MANAGED_TRUST_KEY` 必须在受管发行版中固定，策略文件单独被篡改或替换为他人密钥会被拒绝。
 - **不传播本机凭据**：设备凭证是每设备随机 256 位密钥，注册时经 HTTPS 发送一次并以 SHA-256 哈希入库；桌面本地以 DPAPI（额外绑定本地账户用户名 + 盐指纹）封装。在线服务永远收不到本机口令、`X-FinEdu-Auth`、DPAPI 信封或模型密钥。
 
-## 3. 云数据库（SQLite；`authority_py/service.py` 与 `server-c/authority/store.c` 共用同一结构）
+## 3. 云数据库（SQLite；`authority_py/service.py` 与 `server/authority/store.c` 共用同一结构）
 
 | 表 | 内容 | 安全约束 |
 | --- | --- | --- |
@@ -47,7 +47,7 @@ Winsock/CNG 与运行时的 64 位 `sqlite3.dll`，见 [authority/README.md](../
 | `audit` | 时间、事件、主体、短说明 | 不记录密钥、授权码原文或请求头 |
 | `meta` | `revocation_epoch` | 许可证携带该 epoch |
 
-C 实现（`server-c/authority/store.c`）创建与访问的是同样的表、约束与 WAL 模式，测试验证了两者双向读写同一数据库
+C 实现（`server/authority/store.c`）创建与访问的是同样的表、约束与 WAL 模式，测试验证了两者双向读写同一数据库
 文件（C 写 → Python `AuthorityStore` 读；Python 预配 → C 服务签发；同一授权码不能被两边重复消费）。
 
 组织与共享空间：`org` 缺省为 `default`（映射到既有的 `local` 共享空间），其它组织映射为

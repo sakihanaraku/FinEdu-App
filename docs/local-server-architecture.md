@@ -21,10 +21,10 @@ WPF
 
 ## 构建与开关
 
-`server-c/build.ps1` 只构建远端 `finedu_server_c.exe`，不会编译或打包本地问答组件。
-负责离线推理的自研 worker 源码（`server-c/local-ai/`）与固定版本的 llama.cpp 上游源码
-子集（`server-c/third_party/llama.cpp/`，MIT）随仓库保存，供桌面端单独运行
-`server-c/build-local.ps1` 构建为 `finedu-local.exe`，不进入远端发布包。本地 C auth
+`server/build.ps1` 只构建远端 `finedu_server_c.exe`，不会编译或打包本地问答组件。
+负责离线推理的自研 worker 源码（`server/local-ai/`）与固定版本的 llama.cpp 上游源码
+子集（`server/third_party/llama.cpp/`，MIT）随仓库保存，供桌面端单独运行
+`server/build-local.ps1` 构建为 `finedu-local.exe`，不进入远端发布包。本地 C auth
 校验器、已编译的 worker、模型权重及可选的 Vulkan/CUDA 运行库仍是评委机/桌面端的外部
 运行资产，也不进入远端服务端发布包；模型和运行库的许可边界见
 [第三方声明](../THIRD_PARTY_NOTICES.md#llamacpp)。

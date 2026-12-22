@@ -156,7 +156,7 @@ try {
     $env:_CL_ = ''
     $env:WATCOM = ''
 
-    $Core = Join-Path $Here '..\server-c\authority'
+    $Core = Join-Path $Here '..\server\authority'
     $Sources = @((Join-Path $Here 'main.c')) + @(Get-ChildItem -LiteralPath $Core -Filter '*.c' | Sort-Object Name | ForEach-Object { $_.FullName })
     if (@($Sources).Count -eq 0) { throw "no C sources found in $Here" }
 

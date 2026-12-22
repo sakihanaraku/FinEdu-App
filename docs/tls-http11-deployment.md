@@ -32,7 +32,7 @@ http://127.0.0.1:8787
 
 ## C 服务端启动约束
 
-`server-c` 默认只允许绑定回环地址。现在如果使用 `--host` 绑定非回环 IPv4，服务端会拒绝启动，因为该端口是明文 HTTP：
+`server` 默认只允许绑定回环地址。现在如果使用 `--host` 绑定非回环 IPv4，服务端会拒绝启动，因为该端口是明文 HTTP：
 
 ```text
 error: refusing plaintext HTTP on a non-loopback address; terminate TLS in a reverse proxy or pass --allow-insecure-http only for isolated testing
@@ -43,7 +43,7 @@ error: refusing plaintext HTTP on a non-loopback address; terminate TLS in a rev
 推荐启动：
 
 ```powershell
-.\server-c\start-server.bat --host 127.0.0.1 --port 8787
+.\server\start-server.bat --host 127.0.0.1 --port 8787
 ```
 
 ## 反向代理要求

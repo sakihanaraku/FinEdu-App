@@ -12,7 +12,7 @@ rem
 rem Optional options (passed through to the server unless noted):
 rem   --port N        listen port (default 8787)
 rem   --host ADDR     bind address (default 127.0.0.1)
-rem   --data DIR      launcher option: data directory (default: server-c\sqlite)
+rem   --data DIR      launcher option: data directory (default: server\sqlite)
 rem   --admin TOKEN   launcher option: override admin token
 rem   --db PATH --key PATH --root PATH --issuer NAME
 
@@ -154,7 +154,7 @@ echo   The FINEDU_AUTHORITY_ADMIN_TOKEN environment variable only initializes an
 echo   empty database and is ignored once a hash exists.
 echo.
 echo Launcher options (consumed by this script):
-echo   --data DIR     data directory ^(default: server-c\sqlite^)
+echo   --data DIR     data directory ^(default: server\sqlite^)
 echo   --db PATH      authority database ^(default: ^<data^>\authority.sqlite3^)
 echo   --key PATH     signing key file ^(default: ^<data^>\signing-key.json^)
 echo   --root PATH    sharing storage root ^(default: ^<data^>\sharing-root^)

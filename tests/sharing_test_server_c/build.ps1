@@ -22,7 +22,7 @@ if (-not $Gcc) {
 New-Item -ItemType Directory -Force -Path $BuildDir | Out-Null
 
 $Sources = @('util.c', 'crypto.c', 'json.c', 'accounts.c', 'sharing.c', 'server.c') |
-    ForEach-Object { Join-Path $Here "..\..\server-c\sharing\$_" }
+    ForEach-Object { Join-Path $Here "..\..\server\sharing\$_" }
 
 $GccArgs = @(
     '-O2', '-std=c11', '-Wall', '-Wextra', '-Wno-unused-parameter',

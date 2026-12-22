@@ -28,7 +28,7 @@ X-FinEdu-Auth: <当前账户登录令牌>
 
 **本机身份与所有权映射**：内置 `teacher` 映射为 `teacher` 角色，其余通过注册创建的合法学生账户映射为 `student` 角色；实际登录用户名写入资源的 `owner`/`author`，不替换为角色名。`mine` 筛选与撤回按实际用户名判断，不同注册学生各自只管理自己的资源；`role` 必须等于该用户名对应的角色，不能自报或伪造作者。这仍只是本机单空间参考实现：注册学生可共享同一本机资源列表，但不是生产环境的可信远端身份。
 
-**统一服务端参考实现**：`server-c/` 把线上授权服务与共享平台服务端整合为一个 C 进程/端口，共享路由在该模式下以 `Authorization: Bearer <accessToken>` 鉴权（短期在线访问令牌由同一服务 `/v1/device/authorize` 签发，Ed25519 签名，`sub`/`role` 映射稳定用户 ID 与角色，每次请求实时查库复核撤销/禁用，`org` 决定共享空间；长期离线许可证在该接口一律 401），见 [server-c/README.md](../server-c/README.md)。
+**统一服务端参考实现**：`server/` 把线上授权服务与共享平台服务端整合为一个 C 进程/端口，共享路由在该模式下以 `Authorization: Bearer <accessToken>` 鉴权（短期在线访问令牌由同一服务 `/v1/device/authorize` 签发，Ed25519 签名，`sub`/`role` 映射稳定用户 ID 与角色，每次请求实时查库复核撤销/禁用，`org` 决定共享空间；长期离线许可证在该接口一律 401），见 [server/README.md](../server/README.md)。
 
 **已接通的远端链路**：桌面仍只访问回环地址。`backend/remote_sharing.py` 使用签名策略指定的同一服务端，登录返回 `remoteSharing=true`，不返回远端凭据。在线共享不依赖本机共享目录可用性，故障返回 503，不回退到本机。远端按当前组织空间和授权库登录名判断资源归属。
 

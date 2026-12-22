@@ -344,7 +344,7 @@ public partial class SettingsWindow : Window
             "对话与任务记录只保存在内存中，关闭应用后即清空。"
         ]));
         panel.Children.Add(AboutCard(ink, muted, line, "第三方许可", [
-            "本地离线问答基于 llama.cpp（上游标签 b6500，MIT License，Copyright (c) 2023-2024 The ggml authors）。FinEdu 的离线问答 worker（server-c/local-ai/main.c）为项目自研代码，通过私有管道调用并静态链接随仓的 llama.cpp / ggml 源码（server-c/third_party/llama.cpp）。",
+            "本地离线问答基于 llama.cpp（上游标签 b6500，MIT License，Copyright (c) 2023-2024 The ggml authors）。FinEdu 的离线问答 worker（server/local-ai/main.c）为项目自研代码，通过私有管道调用并静态链接随仓的 llama.cpp / ggml 源码（server/third_party/llama.cpp）。",
             "离线模型权重（GGUF）与推理引擎资产（CUDA、Vulkan 运行库等）由各自提供方另行许可，不适用 FinEdu 的 MIT 许可。",
             "Markdown 与 LaTeX 渲染使用 Markdig、WpfMath / XamlMath.Shared 等开源组件；.NET 8 与 WPF 运行时由 .NET Foundation 以 MIT 许可发布。",
             "思考档位滑块为项目自有 WPF 自绘设计，仅风格参考 Codex，不参考或移植其他开源项目。"

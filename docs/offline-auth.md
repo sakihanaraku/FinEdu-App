@@ -29,16 +29,16 @@
 
 ### 本地问答
 
-开发机准备 Windows x64 MinGW-w64 GCC/G++、CMake 和 Ninja，在仓库根目录运行 `powershell -NoProfile -ExecutionPolicy Bypass -File server-c\build-local.ps1`。构建脚本直接使用随仓库固定的 llama.cpp b6500 上游源码子集（`server-c/third_party/llama.cpp/`，提交 `a7a98e0fffed794396b3fbad4dcdbbc184963645`），不再联网克隆或下载源码；CPU worker 已按此方式完成干净构建验证。发布时保留既有 WPF 与 Python 环境，额外按以下相对路径带上文件，不要分发整个构建目录或服务端私钥：
+开发机准备 Windows x64 MinGW-w64 GCC/G++、CMake 和 Ninja，在仓库根目录运行 `powershell -NoProfile -ExecutionPolicy Bypass -File server\build-local.ps1`。构建脚本直接使用随仓库固定的 llama.cpp b6500 上游源码子集（`server/third_party/llama.cpp/`，提交 `a7a98e0fffed794396b3fbad4dcdbbc184963645`），不再联网克隆或下载源码；CPU worker 已按此方式完成干净构建验证。发布时保留既有 WPF 与 Python 环境，额外按以下相对路径带上文件，不要分发整个构建目录或服务端私钥：
 
 ```text
-server-c/build/local/
+server/build/local/
     finedu-local.exe
     LICENSE-llama.cpp.txt
     model.gguf
 ```
 
-模型另行选择可信、可再分发、带兼容对话模板、支持至少 4096 上下文的单文件 GGUF 指令模型，同时附上该模型要求的许可和说明。也可以在仓库根目录运行 `llm_setup.bat`：选择已有 GGUF，或从 `ggml-org/Qwen3-1.7B-GGUF` 安装固定版本并校验 SHA256 的 Qwen3-1.7B Q4_K_M，程序会写入 `server-c/build/local/model.gguf`。批处理只是启动器，实际功能由 C 程序 `llm_setup.exe` 提供（源码 `llm_setup.c`）；缺少 exe 时启动器会调用 `build_llm_setup.bat`，使用 Visual Studio 2017 或更高版本的 MSVC x64 工具链编译（需安装“使用 C++ 的桌面开发”工作负载）。常用命令：
+模型另行选择可信、可再分发、带兼容对话模板、支持至少 4096 上下文的单文件 GGUF 指令模型，同时附上该模型要求的许可和说明。也可以在仓库根目录运行 `llm_setup.bat`：选择已有 GGUF，或从 `ggml-org/Qwen3-1.7B-GGUF` 安装固定版本并校验 SHA256 的 Qwen3-1.7B Q4_K_M，程序会写入 `server/build/local/model.gguf`。批处理只是启动器，实际功能由 C 程序 `llm_setup.exe` 提供（源码 `llm_setup.c`）；缺少 exe 时启动器会调用 `build_llm_setup.bat`，使用 Visual Studio 2017 或更高版本的 MSVC x64 工具链编译（需安装“使用 C++ 的桌面开发”工作负载）。常用命令：
 
 ```text
 llm_setup.bat                             # 交互菜单
@@ -48,7 +48,7 @@ llm_setup.bat --check-mirror
 llm_setup.bat --status
 ```
 
-下载默认使用 `hf-mirror.com` 镜像，可通过环境变量 `HF_ENDPOINT` 覆盖，例如设为 `https://huggingface.co`；`--check-mirror` 可检测下载源是否可达，安装 Qwen 前也会自动检测。Qwen 下载支持断点续传，完成后校验文件和 SHA256。构建脚本不下载权重；`llm_setup.bat` 只配置模型，推理组件仍需按上文构建。目标机无需安装 llama.cpp、Ollama 或编译器；CPU 要兼容构建时启用的指令集。模型列表只检查文件存在，不能证明模型可加载。随仓 llama.cpp 的版本、MIT 许可、上游署名与分发边界见[第三方声明](../THIRD_PARTY_NOTICES.md#llamacpp)，源码及许可位于 `server-c/third_party/llama.cpp/`。
+下载默认使用 `hf-mirror.com` 镜像，可通过环境变量 `HF_ENDPOINT` 覆盖，例如设为 `https://huggingface.co`；`--check-mirror` 可检测下载源是否可达，安装 Qwen 前也会自动检测。Qwen 下载支持断点续传，完成后校验文件和 SHA256。构建脚本不下载权重；`llm_setup.bat` 只配置模型，推理组件仍需按上文构建。目标机无需安装 llama.cpp、Ollama 或编译器；CPU 要兼容构建时启用的指令集。模型列表只检查文件存在，不能证明模型可加载。随仓 llama.cpp 的版本、MIT 许可、上游署名与分发边界见[第三方声明](../THIRD_PARTY_NOTICES.md#llamacpp)，源码及许可位于 `server/third_party/llama.cpp/`。
 
 离线启动入口 `start_offline.cmd` 会在缺少本地模型时直接显示模型设置菜单，可安装 Qwen、配置已有 GGUF，或选择“不安装，直接启动”。使用 `start_offline.cmd --no-install`（或 `--skip-setup`）可跳过模型检查和安装。跳过安装后应用仍可启动，但在配置模型前“本地问答”不可用；需要单独重新配置模型时可运行 `llm_setup.bat`。
 
@@ -58,9 +58,9 @@ llm_setup.bat --status
 
 同一离线令牌下复用模型，仅复用与本轮输入完全匹配的 token 前缀；模型空闲时按系统可用内存分档驻留 5、15 或 30 分钟，低于 1.5 GiB 时回收空闲进程。取消、授权失效、换令牌或正常关闭时释放。只做临时文字问答，不使用附件、学习记忆、档案写入或自动云端回退。离线授权限制的是应用内入口，并非对分发的模型文件做访问控制。
 
-默认构建为 CPU 版，请始终保留 `finedu-local.exe`。无 SDK 时可用官方 b6500 Windows x64 Vulkan 包运行 `powershell -NoProfile -ExecutionPolicy Bypass -File server-c\build-local.ps1 -VulkanZip <压缩包路径>`。脚本核对 SHA256，随包额外分发 `finedu-vulkan.exe`、`ggml-vulkan.dll`、`ggml-base.dll`，目标机需有支持 Vulkan 的显卡驱动。具备 Vulkan SDK 的开发机也可改用 `-Vulkan` 从源码构建。
+默认构建为 CPU 版，请始终保留 `finedu-local.exe`。无 SDK 时可用官方 b6500 Windows x64 Vulkan 包运行 `powershell -NoProfile -ExecutionPolicy Bypass -File server\build-local.ps1 -VulkanZip <压缩包路径>`。脚本核对 SHA256，随包额外分发 `finedu-vulkan.exe`、`ggml-vulkan.dll`、`ggml-base.dll`，目标机需有支持 Vulkan 的显卡驱动。具备 Vulkan SDK 的开发机也可改用 `-Vulkan` 从源码构建。
 
-CUDA 版额外构建：`powershell -NoProfile -ExecutionPolicy Bypass -File server-c\build-local.ps1 -CudaZip <llama-b6500-bin-win-cuda-12.4-x64.zip路径> -CudaRuntime <可信CUDA12运行库目录>`。额外携带 `finedu-cuda.exe` 及其同级 `cuda/` 子目录（`ggml-cuda.dll`、`ggml-base.dll`、`cudart64_12.dll`、`cublas64_12.dll`、`cublasLt64_12.dll`）。校验覆盖官方插件压缩包，不覆盖另行提供的运行库。分发前核对运行库许可和目标机 NVIDIA 驱动。首次运行或 `%TEMP%\FinEdu-CUDA` 缓存被清理后可能需等待数十秒，演示前可先在目标机完成一次本地提问。
+CUDA 版额外构建：`powershell -NoProfile -ExecutionPolicy Bypass -File server\build-local.ps1 -CudaZip <llama-b6500-bin-win-cuda-12.4-x64.zip路径> -CudaRuntime <可信CUDA12运行库目录>`。额外携带 `finedu-cuda.exe` 及其同级 `cuda/` 子目录（`ggml-cuda.dll`、`ggml-base.dll`、`cudart64_12.dll`、`cublas64_12.dll`、`cublasLt64_12.dll`）。校验覆盖官方插件压缩包，不覆盖另行提供的运行库。分发前核对运行库许可和目标机 NVIDIA 驱动。首次运行或 `%TEMP%\FinEdu-CUDA` 缓存被清理后可能需等待数十秒，演示前可先在目标机完成一次本地提问。
 
 「设置 → 推理设置」按账户保存在本机，下次提问生效。`POST /local/jobs` 可选 `backend` 字段：`auto`（默认，CUDA → Vulkan → CPU）、`cuda`、`vulkan`、`cpu`。指定引擎不可用时提示失败，不自动换引擎。GPU 可用显存超过权重大小加 4 GiB 时请求全层卸载。`localProfile.backend` 和 `gpuLayers` 表示实际后端与 llama.cpp 报告的卸载层数。使用 `FINEDU_TEST_LOCAL_AI=1`、`FINEDU_REQUIRE_GPU=1` 和 `FINEDU_TEST_ENGINE=cuda` 运行 `tests.test_offline.OfflineTests.test_local_ai` 可强制验证两轮 CUDA，不接受回退。
 

@@ -7,7 +7,7 @@
 在项目根目录的 PowerShell 执行。使用测试临时账户、签名密钥和随机回环端口，无需正式账户或模型密钥。要求本机已安装项目依赖、.NET 8、MinGW-w64 和 64 位 SQLite DLL。构建前确认未在运行待替换的服务程序。
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\server-c\build.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File .\server\build.ps1
 dotnet build .\desktop\FinEduApp.csproj -c Release --no-restore
 dotnet build .\tests\SharingInterop\SharingInterop.csproj -c Release
 $env:FINEDU_TEST_DESKTOP_BRIDGE = '1'
@@ -22,7 +22,7 @@ try {
 
 ## 2. 服务器管理员准备
 
-1. 使用最新[整合服务端](../server-c/README.md)，密钥、数据库、备份和共享目录位于专用服务账户控制的数据区。不要把密钥放进桌面发行包。已有部署不要重新生成密钥。首次管理员令牌和轮换输出不得进入集中日志。
+1. 使用最新[整合服务端](../server/README.md)，密钥、数据库、备份和共享目录位于专用服务账户控制的数据区。不要把密钥放进桌面发行包。已有部署不要重新生成密钥。首次管理员令牌和轮换输出不得进入集中日志。
 2. C 服务只绑定回环，前置 HTTPS 反向代理。普通客户端只需 `/v1/enroll`、`/v1/device/authorize`、`/v1/device/status` 和 `/sharing/v1/*`。对外阻断原始端口和 `/admin/*`，另设受控管理入口。代理保留 `Authorization`、`X-Device-Id`、`X-Device-Secret` 及正确的 `Content-Length`，不要记录这些头、请求正文和搜索词。禁止改写为跳转页、压缩共享响应或缓存认证响应。暂时故障返回 5xx，不要把网关故障映射成设备撤销的 401/403。
 3. 在受控签发机执行下列命令。URL 是**基址**，不加 `/v1` 或 `/sharing/v1`，示例域名必须替换；非默认签发方需加 `--issuer` 并与服务一致。只允许 HTTPS，回环地址可用 HTTP 做开发验证。
 

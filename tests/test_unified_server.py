@@ -1,4 +1,4 @@
-"""Tests for the unified C server (server-c/): authority service + sharing platform.
+"""Tests for the unified C server (server/): authority service + sharing platform.
 
 The executable is started as a real subprocess on loopback. Authority routes
 (provisioning, enrollment, device authorization, revocation) live next to the
@@ -35,7 +35,7 @@ from authority_py import ed25519  # noqa: E402
 from authority_py.tokens import (b64url_decode, key_id, sign_token, verify_access,  # noqa: E402
                                  verify_binding, verify_license)
 
-SERVER_DIR = REPO / 'server-c'
+SERVER_DIR = REPO / 'server'
 BUILD_PS1 = SERVER_DIR / 'build.ps1'
 EXE = SERVER_DIR / 'build' / 'finedu_server_c.exe'
 ADMIN = 'admin-token-for-tests-0123456789'

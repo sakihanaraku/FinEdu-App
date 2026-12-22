@@ -12,19 +12,19 @@ Windows 自带库（Winsock、CNG/BCrypt）与运行时的 `sqlite3.dll`。它�
 
 ## 目录结构
 
-本目录提供独立入口与构建脚本；C 核心源码位于 `server-c/authority/`，由本脚本与整合服务端共用。
+本目录提供独立入口与构建脚本；C 核心源码位于 `server/authority/`，由本脚本与整合服务端共用。
 
 | 文件 | 作用 |
 | --- | --- |
 | `build.ps1` | 构建脚本：自动定位 MSVC 工具集与 Windows SDK，编译静态 CRT 无关的 Release 可执行文件，并复制 64 位 `sqlite3.dll` |
 | `main.c` | 命令行入口：`keygen` / `serve` / `selftest`，密钥文件加载与校验，启动护栏 |
-| `server-c/authority/ed25519.c/.h` | 自包含 Ed25519（RFC 8032，TweetNaCl 风格 16×16-bit limb 域运算，SHA-512 由 CNG 提供） |
-| `server-c/authority/tokens.c/.h` | 规范化签名令牌（binding / license），键排序、无空格 JSON，与 `authority_py/tokens.py` 逐字节一致 |
-| `server-c/authority/util.c`（含 `crypto`） | 基于 Windows CNG 的 SHA-256 / SHA-512 分片哈希、`BCryptGenRandom` 随机数、base64url |
-| `server-c/authority/json.c/.h` | 严格 JSON 解析（拒绝重复键、非法转义、尾随数据、孤立代理项；区分整数与浮点） |
-| `server-c/authority/store.c/.h` | 动态加载 `sqlite3.dll`，`AuthorityStore` 的 SQL 与事务（与 `authority_py/service.py` 相同的表结构） |
-| `server-c/authority/server.c/.h` | Winsock HTTP/1.1 服务：每连接一线程、路由分发、管理端/设备鉴权、响应构造与优雅关闭 |
-| `server-c/authority/util.c/.h` | 缓冲区、UTF-8 码点计数、常量时间比较、hex、base64url、宽字符转换 |
+| `server/authority/ed25519.c/.h` | 自包含 Ed25519（RFC 8032，TweetNaCl 风格 16×16-bit limb 域运算，SHA-512 由 CNG 提供） |
+| `server/authority/tokens.c/.h` | 规范化签名令牌（binding / license），键排序、无空格 JSON，与 `authority_py/tokens.py` 逐字节一致 |
+| `server/authority/util.c`（含 `crypto`） | 基于 Windows CNG 的 SHA-256 / SHA-512 分片哈希、`BCryptGenRandom` 随机数、base64url |
+| `server/authority/json.c/.h` | 严格 JSON 解析（拒绝重复键、非法转义、尾随数据、孤立代理项；区分整数与浮点） |
+| `server/authority/store.c/.h` | 动态加载 `sqlite3.dll`，`AuthorityStore` 的 SQL 与事务（与 `authority_py/service.py` 相同的表结构） |
+| `server/authority/server.c/.h` | Winsock HTTP/1.1 服务：每连接一线程、路由分发、管理端/设备鉴权、响应构造与优雅关闭 |
+| `server/authority/util.c/.h` | 缓冲区、UTF-8 码点计数、常量时间比较、hex、base64url、宽字符转换 |
 | `build/` | 构建产物（`finedu_authority_c.exe`、`sqlite3.dll`、`obj/`），不提交 |
 
 ## 构建（MSVC）

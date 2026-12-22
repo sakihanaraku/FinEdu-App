@@ -16,7 +16,7 @@ from .accounts import AccountStore, InvalidPassword, Locked, Unavailable
 class LocalAuth:
     def __init__(self, store: AccountStore, executable: Path | None = None):
         root = Path(__file__).resolve().parents[1]
-        self.executable = executable or (root / "server-c" / "build" / "finedu-local-auth.exe")
+        self.executable = executable or (root / "server" / "build" / "finedu-local-auth.exe")
         self.store = store
         self.process: subprocess.Popen | None = None
 

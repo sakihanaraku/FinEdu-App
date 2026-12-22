@@ -18,7 +18,7 @@ from .agent import Job
 class LocalAI:
     def __init__(self, sessions):
         self.sessions = sessions
-        self.root = Path(__file__).resolve().parents[1] / 'server-c' / 'build' / 'local'
+        self.root = Path(__file__).resolve().parents[1] / 'server' / 'build' / 'local'
         self.exe = self.root / 'finedu-local.exe'
         self.jobs = {}
         self.running = None
