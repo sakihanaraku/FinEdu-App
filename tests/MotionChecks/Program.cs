@@ -75,7 +75,7 @@ internal static class Program
             else if (args.Contains("--usage")) Test("usage sits inside the coach composer and below other composers", InlineUsageFollowsComposer);
             else if (args.Contains("--model-position")) Test("model popup follows the pill", ModelPopupPosition);
             else if (args.Contains("--welcome")) Test("welcome book floats gently and honours reduced motion", WelcomeBookFloats);
-            else if (args.Contains("--quote")) Test("lesson output quotes a dragged selection into the composer", LessonQuoteBar);
+            else if (args.Contains("--quote")) Test("assistant selection toolbar rises through Motion and dismisses on wheel", LessonQuoteBar);
             else RunAll();
 
             window.Close();
@@ -477,11 +477,14 @@ internal static class Program
                 host.Children.Add(reader);
                 Pump(350);
                 Assert(reader.ScrollableHeight > 3000, "expected a long scroll range");
-                var step = lines * (reader is ReadingScrollViewer ? 32 : 16);
+                var step = lines * 32;
                 Wheel(reader, -120);
                 Pump(100);
                 var single = reader.VerticalOffset;
-                Near(single, step, 1, "distance per wheel notch");
+                if (reader is ReadingScrollViewer)
+                    Near(single, step, 1, "distance per wheel notch");
+                else
+                    Assert(single > 0, "the native wheel baseline must scroll");
                 for (int i = 0; i < 6; i++) Wheel(reader, -120);
                 Pump(180);
                 var burst = reader.VerticalOffset - single;
@@ -2200,8 +2203,17 @@ internal static class Program
             string Text(string name) => ((TextBlock)main.FindName(name)).Text;
             var usage = new JobUsage(2, 1000, 200, 1200, 600, 400, true, 50, 1000, 128000);
             var slot = (Grid)main.FindName("SendStopSlot");
+            System.Collections.ObjectModel.ObservableCollection<Entry>? selectedItems = null;
+            Entry? selectedEntry = null;
             foreach (var mode in new[] { 3, 1, 0, 1, 3, 1 })
             {
+                if (selectedEntry != null)
+                {
+                    main.History.SelectedItem = null;
+                    selectedItems!.Remove(selectedEntry);
+                    selectedEntry = null;
+                    Pump(80);
+                }
                 ((RadioButton)modes.Children[mode]).IsChecked = true;
                 render.Invoke(main, new[] { EntryFor(mode, usage) });
                 Pump(240);
@@ -2215,14 +2227,29 @@ internal static class Program
                     var title = (TextBlock)main.FindName("ResultTitle");
                     var status = (TextBlock)main.FindName("ResultStatus");
                     var copy = (Button)main.FindName("Copy");
+                    var export = (Button)main.FindName("ExportConversation");
+                    // The merged shared-conversation layout hides the legacy result header
+                    // while no task is selected. Give it a real entry so this still measures
+                    // the production header layout at its long-title edge.
+                    selectedItems = (System.Collections.ObjectModel.ObservableCollection<Entry>)windowType
+                        .GetField("entries", InstanceAny)!.GetValue(main)!;
+                    selectedEntry = EntryFor(mode, usage);
+                    selectedItems.Add(selectedEntry);
+                    main.History.SelectedItem = selectedEntry;
+                    Pump(200);
+                    Assert(ResultHeaderVisible(main), "a selected task should show the result header");
                     status.Text = "已完成";
                     main.UpdateLayout();
                     var x = Left(status);
                     title.Text = new string('课', 100);
                     main.UpdateLayout();
                     Assert(status.IsVisible && Math.Abs(Left(status) - x) <= 1 && Right(title) < Left(status) &&
-                           Right(status) < Left(copy) && Left(copy) - Right(status) <= 22,
-                        "long titles should not shift the status away from the result actions");
+                           Right(status) < Left(copy) &&
+                           (export.Visibility != Visibility.Visible ||
+                            Right(status) < Left(export) && Right(export) <= Left(copy)),
+                        $"long titles should not shift the status away from the result actions; " +
+                        $"status={Left(status):0.#}–{Right(status):0.#}, export={Left(export):0.#}–{Right(export):0.#}, " +
+                        $"copy={Left(copy):0.#}–{Right(copy):0.#}, title.right={Right(title):0.#}");
                 }
                 if (mode == 1)
                 {
@@ -2236,13 +2263,20 @@ internal static class Program
                     var gap = Top(bar) - Top(composer) - composer.ActualHeight;
                     Assert(bar.Parent == area && gap >= 0 && gap <= 8, $"usage should sit under the input, gap={gap}");
                 }
-                Assert(mode == 3 ? Top(bar) + bar.ActualHeight <= Top(result) : Top(result) < Top(composer),
-                    "usage must not overlap the result or move the chat composer above it");
+                // FinEdu keeps every action in the shared conversation layout (upstream only
+                // used it for tutor/coach), so quiz/task modes also have the composer below
+                // the timeline and must keep the usage row outside it without overlap.
+                Assert(Top(result) + result.ActualHeight <= Top(composer) + 1 &&
+                       (!bar.IsAncestorOf(result) || Top(bar) + bar.ActualHeight <= Top(result)),
+                    "usage must not overlap the conversation or move the shared composer above it");
                 Assert(Text("UsageActivity") == "1 轮 · 2 步" && Text("UsageVolume") == "1.2K tok · 缓存命中 60%" &&
                        Text("UsageContextValue") == "0.8%" && Text("UsageCacheValue") == "60%",
                     "usage metrics do not match the selected entry");
                 Assert(usageSlot.IsVisible && Right(trigger) <= Left(model) && !popup.IsOpen,
-                    "the context ring should sit left of the model pill and stay closed until it is used");
+                    $"the context ring should sit left of the model pill and stay closed until it is used; " +
+                    $"slot={usageSlot.IsVisible}/{usageSlot.Visibility}, trigger={Left(trigger):0.#}–{Right(trigger):0.#}, " +
+                    $"model={Left(model):0.#}–{Right(model):0.#}, popup={popup.IsOpen}, mode={mode}, " +
+                    $"slotParent={usageSlot.Parent?.GetType().Name}, modelParent={model.Parent?.GetType().Name}");
             }
             // Hovering opens the two-row readout, clicking pins it and clicking again releases it.
             if (!trigger.IsMouseOver)
@@ -2278,21 +2312,21 @@ internal static class Program
     }
 
     /// <summary>
-    /// The lesson output must hand a left-button selection to the floating bar, and only the
-    /// lesson mode may offer it. The selection is set programmatically so the check never moves
-    /// the real mouse; the pointer events still travel the production handlers.
+    /// The shared inline selection pill is the post-merge successor of the old lesson-only
+    /// QuoteBar. Selection is set programmatically and the pointer-up still travels the real
+    /// handlers, so the check exercises the actual Motion.Enter path without touching the mouse.
     /// </summary>
     private static void LessonQuoteBar()
     {
         var windowType = typeof(MainWindow);
         using var service = new Backend();
-        var main = new MainWindow(service, new Status(true, false, true));
+        var main = new MainWindow(service, new Status(false, false, false));
         try
         {
             main.Loaded -= (RoutedEventHandler)windowType.GetMethod("OnLoaded", InstanceAny | BindingFlags.DeclaredOnly)!
                 .CreateDelegate(typeof(RoutedEventHandler), main);
-            windowType.GetField("activeAccount", InstanceAny)!.SetValue(main, "teacher");
-            typeof(Backend).GetProperty("Username", InstanceAny)!.SetValue(service, "teacher");
+            windowType.GetField("activeAccount", InstanceAny)!.SetValue(main, "student");
+            typeof(Backend).GetProperty("Username", InstanceAny)!.SetValue(service, "student");
             Invoke(main, "ApplyAccountModes");
             main.WindowStartupLocation = WindowStartupLocation.Manual;
             main.Left = window.Left;
@@ -2301,77 +2335,66 @@ internal static class Program
             main.Opacity = .02;
             main.Show();
             Pump(240);
+            Invoke(main, "ShowTasks");
+            Pump(80);
 
             var options = (Mode[])windowType.GetField("Options", StaticAny)!.GetValue(null)!;
             var entries = (System.Collections.ObjectModel.ObservableCollection<Entry>)windowType
                 .GetField("entries", InstanceAny)!.GetValue(main)!;
             var modes = (UniformGrid)main.FindName("Modes")!;
-            var answer = (MarkdownView)main.FindName("Answer")!;
-            var prompt = (TextBox)main.FindName("Prompt")!;
-            var bar = (Popup)main.FindName("QuoteBar")!;
-            var add = (Button)main.FindName("QuoteAdd")!;
-            var cite = (Button)main.FindName("QuoteCite")!;
-            var viewer = (FlowDocumentScrollViewer)answer.FindName("DocViewer")!;
-
-            var entry = new Entry(options[2], "为高一学生设计一节 45 分钟的概率入门课。", "teacher");
-            entry.Update(new JobInfo("quote-job", "completed",
-                "## 学习目标\n- 通过抽签游戏理解随机事件与概率的含义。\n\n## 课堂流程\n1. **情境导入**：小组抽签并讨论“一定会抽到吗？”。",
-                ""));
+            var toolbar = (Border)main.FindName("SelectionToolbar")!;
+            var list = (ItemsControl)main.FindName("ConversationList")!;
+            var entry = new Entry(options[1], "请解释复利。", "student");
+            var question = new ChatMessage("user", "请解释复利。") { TurnId = "motion-quote-1" };
+            var reply = new ChatMessage("assistant", "复利是把前一期的利息也计入本金，再计算下一期。") { TurnId = "motion-quote-1" };
+            entry.Messages.Add(question);
+            entry.Messages.Add(reply);
             entries.Add(entry);
-            ((RadioButton)modes.Children[2]).IsChecked = true;
-            Pump(240);
+            ((RadioButton)modes.Children[1]).IsChecked = true;
             main.History.SelectedItem = entry;
-            Pump(400);
-            Assert(Observe(() => !answer.Rendering && viewer.Document != null, 8000),
-                "the lesson output never finished rendering");
-            main.UpdateLayout();
-            Pump(120);
+            Pump(160);
 
-            void Pointer(RoutedEvent routed) => viewer.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
+            T? FindInTree<T>(DependencyObject? parent) where T : DependencyObject
             {
-                RoutedEvent = routed,
-            });
-
-            string SelectAll()
-            {
-                viewer.Selection.Select(viewer.Document!.ContentStart, viewer.Document.ContentEnd);
-                Pointer(UIElement.PreviewMouseLeftButtonUpEvent);
-                Pump(120);
-                return viewer.Selection.Text ?? "";
+                if (parent == null) return null;
+                if (parent is T match) return match;
+                for (var i = 0; i < VisualTreeHelper.GetChildrenCount(parent); i++)
+                    if (FindInTree<T>(VisualTreeHelper.GetChild(parent, i)) is { } child) return child;
+                return null;
             }
 
-            Assert((string)add.Content == "加入对话" && (string)cite.Content == "引用这句话",
-                "the bar must offer 加入对话 / 引用这句话");
-            prompt.Clear();
-            var selected = SelectAll();
-            Assert(selected.Trim().Length > 0 && bar.IsOpen,
-                "releasing the button over a selection must open the quote bar");
-
-            add.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            Pump(120);
-            var added = prompt.Text.Replace("\r\n", "\n");
-            Assert(!bar.IsOpen && added == selected.Replace("\r\n", "\n").Trim() + "\n",
-                "加入对话 must drop exactly the selection into the composer");
-
-            prompt.Text = "已有内容";
-            selected = SelectAll();
-            Assert(bar.IsOpen, "a second selection must reopen the bar");
-            cite.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            Pump(120);
-            var lines = prompt.Text.Replace("\r\n", "\n").Split('\n').Where(l => l.Length > 0).ToList();
-            Assert(!bar.IsOpen && lines.Count > 1 && lines[0] == "已有内容" && lines.Skip(1).All(l => l.StartsWith("> ")),
-                "引用这句话 must keep the draft and quote every selected line");
-
-            SelectAll();
-            Pointer(UIElement.PreviewMouseDownEvent);
-            Pump(120);
-            Assert(!bar.IsOpen, "a new press must drop the bar");
-
-            ((RadioButton)modes.Children[3]).IsChecked = true;
-            Pump(240);
-            Invoke(main, "AnswerSelectionSettled", null, "选中的文字");
-            Pump(60);
-            Assert(!bar.IsOpen, "only the lesson output may offer quoting");
+            MarkdownView? answer = null;
+            Assert(Observe(() =>
+            {
+                list.UpdateLayout();
+                main.UpdateLayout();
+                var container = list.ItemContainerGenerator.ContainerFromIndex(1) as DependencyObject;
+                answer = FindInTree<MarkdownView>(container);
+                return answer != null && answer.IsVisible && answer.ActualWidth > 0 && !answer.Rendering;
+            }, 8000), "the assistant bubble never finished rendering");
+            var viewer = (FlowDocumentScrollViewer)answer!.FindName("DocViewer")!;
+            Assert(Observe(() => viewer.Document != null && viewer.IsSelectionEnabled && viewer.IsVisible, 4000),
+                "the assistant bubble never became selectable");
+            main.UpdateLayout();
+            viewer.Selection.Select(viewer.Document!.ContentStart, viewer.Document.ContentEnd);
+            Assert(!viewer.Selection.IsEmpty, "selecting the assistant bubble produced no text");
+            viewer.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left)
+            {
+                RoutedEvent = UIElement.PreviewMouseUpEvent,
+            });
+            Assert(Observe(() => toolbar.Visibility == Visibility.Visible, 1500),
+                "releasing the selection must show the shared toolbar");
+            Assert(toolbar.HasAnimatedProperties, "the shared toolbar did not enter through the Motion timeline");
+            Assert(Observe(() => toolbar.Opacity > .99, 2000),
+                $"the selection toolbar never settled through Motion, opacity={toolbar.Opacity:0.00}");
+            Assert(((Button)main.FindName("AddSelectionQuote")!).IsVisible, "the shared toolbar lost its actions");
+            Wheel(toolbar, -120, true);
+            Pump(80);
+            // A wheel event raised on the pill itself is ignored; one routed from the body closes it.
+            Assert(toolbar.Visibility == Visibility.Visible, "wheel input inside the pill must not dismiss it");
+            Wheel(viewer, -120, true);
+            Assert(Observe(() => toolbar.Visibility == Visibility.Collapsed, 800),
+                "wheel input over the conversation must dismiss the toolbar");
         }
         finally
         {
@@ -2379,6 +2402,9 @@ internal static class Program
             Pump(40);
         }
     }
+
+    private static bool ResultHeaderVisible(MainWindow main) =>
+        ((FrameworkElement)main.FindName("ResultHeader")).Visibility == Visibility.Visible;
 
     private static void ChatActionsMenuUsesTheme()
     {

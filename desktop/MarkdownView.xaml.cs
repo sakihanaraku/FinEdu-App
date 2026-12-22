@@ -1,4 +1,4 @@
-using System.Windows;
+﻿using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Documents;
@@ -28,6 +28,12 @@ public partial class MarkdownView : UserControl
 
     public static readonly DependencyProperty PlainModeProperty = DependencyProperty.Register(
         nameof(PlainMode), typeof(bool), typeof(MarkdownView),
+        new PropertyMetadata(false, OnRenderPropertyChanged));
+
+    // Studio answers must stay text-selectable even for a single short paragraph. The legacy
+    // compact TextBlock path is intentionally kept for the main window's streaming animation.
+    public static readonly DependencyProperty SelectableProperty = DependencyProperty.Register(
+        nameof(Selectable), typeof(bool), typeof(MarkdownView),
         new PropertyMetadata(false, OnRenderPropertyChanged));
 
     public string Text
@@ -60,10 +66,44 @@ public partial class MarkdownView : UserControl
         set => SetValue(PlainModeProperty, value);
     }
 
+    public bool Selectable
+    {
+        get => (bool)GetValue(SelectableProperty);
+        set => SetValue(SelectableProperty, value);
+    }
+
     private string? lastSignature;
+    private string selectedText = "";
+    private MarkdownSelectionMap? selectionMap;
+    private TextSelectionSnapshot? selectedSnapshot;
+    private bool selectionByPointer;
+    private SelectionBlockInfo? pointerBlock;
+    private Point pointerBlockOrigin;
+    /// <summary>Raised after the user changes the text selection inside this rendered answer.</summary>
+    internal event Action<string>? SelectedTextChanged;
+    /// <summary>Raised with the reusable selection snapshot, or null when the selection is cleared/invalidated.</summary>
+    internal event Action<TextSelectionSnapshot?>? SelectionSnapshotChanged;
+    internal TextSelectionSnapshot? CurrentSelectionSnapshot => selectedSnapshot;
+    internal bool SelectionByPointer => selectionByPointer;
+    /// <summary>Last non-empty visible text selected by the user (read by the quote/excerpt actions).</summary>
+    internal string SelectedText
+    {
+        get
+        {
+            // Also read the live WPF selection so accessibility-driven selection (UIA TextPattern)
+            // and rapid click-before-dispatcher capture behave exactly like a mouse selection.
+            try
+            {
+                var live = (DocViewer.Selection?.Text ?? "").Replace("\r", "").Trim();
+                if (live.Length > 0) return live;
+            }
+            catch { }
+            return selectedText;
+        }
+    }
     public bool Progressive { get; set; }
     internal bool RememberRecent { get; set; }
-    private readonly List<(string Signature, FlowDocument Document)> recent = new();
+    private readonly List<(string Signature, FlowDocument Document, MarkdownSelectionMap Map)> recent = new();
 
     internal void ClearRecent()
     {
@@ -86,10 +126,14 @@ public partial class MarkdownView : UserControl
     {
         InitializeComponent();
         Loaded += (_, _) => RenderContent();
-        DocViewer.PreviewMouseDown += DocumentPointerDown;
-        DocViewer.PreviewMouseLeftButtonUp += DocumentPointerUp;
+        DocViewer.PreviewMouseDown += (_, _) => { selectionByPointer = true; RestoreSelection(); RaiseSelection(""); };
+        DocViewer.PreviewMouseLeftButtonDown += DocViewerBlockMouseDown;
+        DocViewer.PreviewMouseLeftButtonUp += DocViewerBlockMouseUp;
         DocViewer.PreviewGotKeyboardFocus += (_, _) => RestoreSelection();
-        DocViewer.PreviewKeyDown += (_, _) => RestoreSelection();
+        DocViewer.PreviewKeyDown += (_, _) => { selectionByPointer = false; RestoreSelection(); };
+        DocViewer.PreviewMouseUp += (_, _) => Dispatcher.BeginInvoke(new Action(CaptureSelection), System.Windows.Threading.DispatcherPriority.Background);
+        DocViewer.PreviewKeyUp += (_, _) => Dispatcher.BeginInvoke(new Action(CaptureSelection), System.Windows.Threading.DispatcherPriority.Background);
+        DocViewer.LostKeyboardFocus += (_, _) => Dispatcher.BeginInvoke(new Action(CaptureSelection), System.Windows.Threading.DispatcherPriority.Background);
         Unloaded += (_, _) =>
         {
             if (!Rendering) return;
@@ -104,29 +148,158 @@ public partial class MarkdownView : UserControl
     private bool selectionDeferred;
 
     /// <summary>
-    /// Raised with the text a left-button drag over the rendered document ended on, and with an
-    /// empty string when a new press starts or the document is replaced, so a host can show or
-    /// hide its own actions for the current selection.
+    /// Raised with the text a selection ended on, and with an empty string when the selection
+    /// collapses or the document is replaced, so a host can show or hide actions for it.
     /// </summary>
     public event EventHandler<string>? SelectionSettled;
 
     private void RaiseSelection(string text) => SelectionSettled?.Invoke(this, text);
-
-    private void DocumentPointerDown(object sender, MouseButtonEventArgs e)
+    private void CaptureSelection()
     {
-        RestoreSelection();
-        // A new press starts a new selection: drop the previous text so a stale action bar
-        // never quotes text the reader can no longer see highlighted.
+        string live;
+        try { live = (DocViewer.Selection?.Text ?? "").Replace("\r", "").Trim(); }
+        catch { live = ""; }
+        TextSelectionSnapshot? captured = null;
+        try
+        {
+            if (DocViewer.Selection != null && !DocViewer.Selection.IsEmpty)
+                captured = MarkdownSelectionCapture.Capture(DocViewer.Document, selectionMap, DocViewer.Selection, live);
+        }
+        catch { captured = null; }
+        var next = captured != null && captured.Text.Length > 0 ? captured.Text : live;
+        // Re-selecting the same visible text at a new place (or dragging a different range
+        // that happens to have the same text) must refresh the anchor/provenance snapshot.
+        if (next.Length == 0)
+        {
+            if (selectedText.Length == 0 && selectedSnapshot == null) { RaiseSelection(""); return; }
+            selectedText = "";
+            selectedSnapshot = null;
+            SelectedTextChanged?.Invoke("");
+            SelectionSnapshotChanged?.Invoke(null);
+            RaiseSelection("");
+            return;
+        }
+        var changed = next != selectedText;
+        selectedText = next;
+        selectedSnapshot = captured ?? new TextSelectionSnapshot { Text = live, RawMarkdown = selectionMap?.RawMarkdown ?? "" };
+        if (changed) SelectedTextChanged?.Invoke(next);
+        SelectionSnapshotChanged?.Invoke(selectedSnapshot);
+        RaiseSelection(next);
+    }
+
+    private static SelectionBlockInfo? FindBlockInfo(object original)
+    {
+        DependencyObject? node = original as DependencyObject;
+        while (node != null)
+        {
+            if (node is FrameworkElement element && element.Tag is SelectionBlockInfo fromElement) return fromElement;
+            if (node is FrameworkContentElement content && content.Tag is SelectionBlockInfo fromContent) return fromContent;
+            node = node is Visual ? VisualTreeHelper.GetParent(node) : LogicalTreeHelper.GetParent(node);
+        }
+        return null;
+    }
+
+    private void DocViewerBlockMouseDown(object sender, MouseButtonEventArgs e)
+    {
+        pointerBlock = FindBlockInfo(e.OriginalSource);
+        pointerBlockOrigin = e.GetPosition(DocViewer);
+    }
+
+    private void DocViewerBlockMouseUp(object sender, MouseButtonEventArgs e)
+    {
+        var block = pointerBlock;
+        pointerBlock = null;
+        if (block == null || e.ChangedButton != MouseButton.Left) return;
+        if (!ReferenceEquals(block, FindBlockInfo(e.OriginalSource))) return;
+        var delta = e.GetPosition(DocViewer) - pointerBlockOrigin;
+        if (Math.Abs(delta.X) > 4 || Math.Abs(delta.Y) > 4) return;
+        try
+        {
+            // A plain click on a rendered formula/table card is an explicit request for that
+            // indivisible block only. It never reaches surrounding paragraphs.
+            selectionByPointer = true;
+            DocViewer.Selection.Select(block.Block.ContentStart, block.Block.ContentEnd);
+        }
+        catch { }
+    }
+
+    /// <summary>Clear remembered selection after the rendered content is replaced.</summary>
+    internal void ResetSelection()
+    {
+        var hadText = selectedText.Length > 0;
+        var hadSnapshot = selectedSnapshot != null;
+        selectedText = "";
+        selectedSnapshot = null;
+        if (hadText) SelectedTextChanged?.Invoke("");
+        if (hadText || hadSnapshot) SelectionSnapshotChanged?.Invoke(null);
         RaiseSelection("");
     }
 
-    private void DocumentPointerUp(object sender, MouseButtonEventArgs e)
+    /// <summary>
+    /// Collapse the live WPF selection and notify listeners. The quote flow uses this when the
+    /// transient quote pill is dismissed, so a later re-selection of the same text still fires.
+    /// </summary>
+    internal void ClearSelection()
     {
-        var text = DocViewer.Visibility == Visibility.Visible && DocViewer.Document != null &&
-                   DocViewer.Selection is { } selection
-            ? selection.Text
-            : "";
-        RaiseSelection(text ?? "");
+        var hadSelection = selectedText.Length > 0 || selectedSnapshot != null;
+        var hadLiveSelection = false;
+        try
+        {
+            var selection = DocViewer.Selection;
+            if (selection != null && !selection.IsEmpty)
+            {
+                hadLiveSelection = true;
+                var caret = selection.Start;
+                selection.Select(caret, caret);
+            }
+        }
+        catch { }
+        selectedText = "";
+        selectedSnapshot = null;
+        RaiseSelection("");
+        if (!hadSelection && !hadLiveSelection) return;
+        SelectedTextChanged?.Invoke("");
+        SelectionSnapshotChanged?.Invoke(null);
+    }
+
+    /// <summary>
+    /// Best-effort caret anchor for keyboard-driven selections. Pointer selections are positioned
+    /// from the recorded release point instead, because this coordinate space is viewer-specific.
+    /// </summary>
+    internal bool TryGetSelectionAnchor(UIElement relativeTo, out Point anchor)
+    {
+        anchor = default;
+        try
+        {
+            var selection = DocViewer.Selection;
+            if (selection == null || selection.IsEmpty) return false;
+            var pointer = selection.End.GetInsertionPosition(LogicalDirection.Backward);
+            var rect = pointer?.GetCharacterRect(LogicalDirection.Backward) ?? default;
+            if (rect.IsEmpty || double.IsNaN(rect.Left) || double.IsInfinity(rect.Left)) return false;
+            var screen = DocViewer.PointToScreen(new Point(rect.Left, rect.Bottom));
+            anchor = relativeTo.PointFromScreen(screen);
+            return !double.IsNaN(anchor.X) && !double.IsNaN(anchor.Y);
+        }
+        catch { return false; }
+    }
+
+    /// <summary>Visible bounds of the current selection, so floating actions stay off the selected text.</summary>
+    internal bool TryGetSelectionBounds(UIElement relativeTo, out Rect bounds)
+    {
+        bounds = default;
+        try
+        {
+            var selection = DocViewer.Selection;
+            if (selection == null || selection.IsEmpty) return false;
+            var first = selection.Start.GetInsertionPosition(LogicalDirection.Forward)?.GetCharacterRect(LogicalDirection.Forward) ?? default;
+            var last = selection.End.GetInsertionPosition(LogicalDirection.Backward)?.GetCharacterRect(LogicalDirection.Backward) ?? default;
+            if (first.IsEmpty || last.IsEmpty) return false;
+            var a = relativeTo.PointFromScreen(DocViewer.PointToScreen(new Point(first.Left, first.Top)));
+            var b = relativeTo.PointFromScreen(DocViewer.PointToScreen(new Point(last.Right, last.Bottom)));
+            bounds = new Rect(new Point(Math.Min(a.X, b.X), Math.Min(a.Y, b.Y)), new Point(Math.Max(a.X, b.X), Math.Max(a.Y, b.Y)));
+            return !bounds.IsEmpty && !double.IsNaN(bounds.X) && !double.IsNaN(bounds.Y);
+        }
+        catch { return false; }
     }
 
     private void RestoreSelection()
@@ -151,7 +324,11 @@ public partial class MarkdownView : UserControl
 
     private static void OnRenderPropertyChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
     {
-        if (d is MarkdownView view) view.RenderContent();
+        if (d is MarkdownView view)
+        {
+            view.ResetSelection();
+            view.RenderContent();
+        }
     }
 
     private void RenderContent()
@@ -160,7 +337,7 @@ public partial class MarkdownView : UserControl
         AutomationProperties.SetName(this, raw);
 
         var fgKey = Foreground is SolidColorBrush scb ? scb.Color.ToString() : "";
-        var styleKey = $"{Compact}|{InvertSurface}|{IsError}|{PlainMode}|{FontSize:F1}|{fgKey}";
+        var styleKey = $"{Compact}|{Selectable}|{InvertSurface}|{IsError}|{PlainMode}|{FontSize:F1}|{fgKey}";
         var signature = $"{styleKey}|{raw}";
         if (signature == lastSignature) return;
         RaiseSelection("");
@@ -182,6 +359,7 @@ public partial class MarkdownView : UserControl
         if (raw.Length == 0)
         {
             ResetPlainStreaming();
+            selectionMap = null;
             InlineText.Inlines.Clear();
             InlineText.Visibility = Visibility.Collapsed;
             DocViewer.Document = null;
@@ -191,6 +369,7 @@ public partial class MarkdownView : UserControl
 
         if (PlainMode)
         {
+            selectionMap = null;
             ShowPlain(raw, theme, size, styleKey);
             return;
         }
@@ -209,6 +388,7 @@ public partial class MarkdownView : UserControl
                 InlineText.Visibility = Visibility.Collapsed;
                 DocViewer.Document = hit.Document;
                 DocViewer.Visibility = Visibility.Visible;
+                selectionMap = hit.Map;
                 ScrollToHome();
                 return;
             }
@@ -218,16 +398,23 @@ public partial class MarkdownView : UserControl
         try
         {
             var parsed = MarkdownRenderer.Parse(raw);
-            if (ShowInline(parsed, theme, size)) return;
+            if (!Selectable && ShowInline(parsed, theme, size))
+            {
+                selectionMap = null;
+                return;
+            }
 
             InlineText.Inlines.Clear();
             InlineText.Visibility = Visibility.Collapsed;
             DocViewer.VerticalScrollBarVisibility = Compact ? ScrollBarVisibility.Disabled : ScrollBarVisibility.Auto;
-            DocViewer.Document = MarkdownRenderer.BuildDocument(parsed, theme, size, Compact);
+            var selection = new SelectionBuildContext(LatexPreprocessor.NormalizeMarkdown(raw));
+            DocViewer.Document = MarkdownRenderer.BuildDocument(parsed, theme, size, Compact, selection);
+            selectionMap = selection.Map;
             DocViewer.Visibility = Visibility.Visible;
         }
         catch
         {
+            selectionMap = null;
             ShowPlain(raw, theme, size, styleKey);
         }
     }
@@ -264,11 +451,14 @@ public partial class MarkdownView : UserControl
         }
         DocViewer.Document = null;
         DocViewer.Visibility = Visibility.Collapsed;
+        selectionMap = null;
         try
         {
             var parsed = await Task.Run(() => MarkdownRenderer.Parse(raw), token);
             if (version != documentVersion) return;
-            var flow = MarkdownRenderer.BuildDocument(Array.Empty<Markdig.Syntax.Block>(), theme, size, Compact);
+            var selection = new SelectionBuildContext(LatexPreprocessor.NormalizeMarkdown(raw));
+            selectionMap = selection.Map;
+            var flow = MarkdownRenderer.BuildDocument(Array.Empty<Markdig.Syntax.Block>(), theme, size, Compact, selection);
             foreach (var chunk in parsed.Chunk(4))
             {
                 var batch = math ? await MarkdownRenderer.PrepareAsync(chunk, theme, size, token)
@@ -278,10 +468,14 @@ public partial class MarkdownView : UserControl
                 var inline = false;
                 batch.Apply(() =>
                 {
-                    inline = Compact && parsed.Count == 1 && ShowInline(parsed, theme, size);
-                    if (!inline) MarkdownRenderer.AppendBlocks(flow.Blocks, chunk, theme, size, Compact, 0);
+                    inline = !Selectable && Compact && parsed.Count == 1 && ShowInline(parsed, theme, size);
+                    if (!inline) MarkdownRenderer.AppendBlocks(flow.Blocks, chunk, theme, size, Compact, 0, selection);
                 });
-                if (inline) return;
+                if (inline)
+                {
+                    selectionMap = null;
+                    return;
+                }
                 if (DocViewer.Document == null)
                 {
                     if (flow.Blocks.FirstBlock is { } first)
@@ -306,11 +500,11 @@ public partial class MarkdownView : UserControl
             if (RememberRecent && raw.Length <= 50000 && lastSignature != null)
             {
                 if (recent.Count == 2) recent.RemoveAt(0);
-                recent.Add((lastSignature, flow));
+                recent.Add((lastSignature, flow, selection.Map));
             }
         }
         catch (Exception) when (version != documentVersion) { }
-        catch { ShowPlain(raw, theme, size, styleKey); }
+        catch { selectionMap = null; ShowPlain(raw, theme, size, styleKey); }
         finally
         {
             if (pending == source) pending = null;

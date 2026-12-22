@@ -16,6 +16,8 @@
                                   Margin="0"
                                   Background="Transparent"
                                   BorderThickness="0"
+                                  SelectionBrush="#66C7B9"
+                                  SelectionOpacity="0.6"
                                   IsToolBarVisible="False"
                                   HorizontalScrollBarVisibility="Disabled"
                                   VerticalScrollBarVisibility="Auto"

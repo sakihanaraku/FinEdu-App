@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <RootNamespace>StudioChecks</RootNamespace>
+    <AssemblyName>StudioChecks</AssemblyName>
+    <InvariantGlobalization>false</InvariantGlobalization>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- 被测导出模块：零新增依赖（仅 BCL），直接链接桌面端源文件。 -->
+    <Compile Include="..\..\desktop\StudioExport.cs" Link="desktop\StudioExport.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- 仅测试端使用的独立 OOXML 校验器；不进入桌面主项目。离线包已缓存。 -->
+    <PackageReference Include="DocumentFormat.OpenXml" Version="3.1.0" />
+  </ItemGroup>
+
+</Project>
