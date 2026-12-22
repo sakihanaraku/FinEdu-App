@@ -1,6 +1,7 @@
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
@@ -66,6 +67,7 @@ public partial class ModelMenu : UserControl
     {
         InitializeComponent();
         Menu.PlacementTarget = Pill;
+        Menu.CustomPopupPlacementCallback = PlaceMenu;
         EffortControl.EffortChosen += key => EffortPicked?.Invoke(key);
         Loaded += (_, _) =>
         {
@@ -233,9 +235,6 @@ public partial class ModelMenu : UserControl
         closing = false;
         menuMotionVersion++;
         ShowView(MainView);
-        PositionMenu();
-        // The surface itself runs the open/close tween so both directions share one 150–170 ms rhythm.
-        Menu.PopupAnimation = System.Windows.Controls.Primitives.PopupAnimation.None;
         Menu.IsOpen = true;
     }
 
@@ -355,16 +354,23 @@ public partial class ModelMenu : UserControl
         else BackToMain(sender, e);
     }
 
-    private void PositionMenu()
+    private CustomPopupPlacement[] PlaceMenu(Size popup, Size target, Point offset)
     {
-        var window = Window.GetWindow(this);
-        if (window == null) return;
-        var pos = Pill.TranslatePoint(new Point(0, 0), window);
-        // The popup has a 12px transparent margin for its shadow and the surface width; align the
-        // surface's right edge with the pill, then keep it inside the window.
-        var left = Math.Clamp(pos.X + Pill.ActualWidth - (Surface.Width + 12), 8,
-            Math.Max(8, window.ActualWidth - (Surface.Width + 8)));
-        Menu.HorizontalOffset = left - pos.X;
+        // Custom placement uses device pixels and the child's RenderSize (excluding its
+        // shadow margin). Position the popup origin one margin above/left of the surface.
+        var dpi = VisualTreeHelper.GetDpi(Pill);
+        var margin = Surface.Margin;
+        var x = target.Width - popup.Width - margin.Left * dpi.DpiScaleX;
+        if (Window.GetWindow(Pill) is { } window)
+        {
+            var left = Pill.TranslatePoint(new Point(), window).X;
+            x = Math.Max(x, (8 - left - margin.Left) * dpi.DpiScaleX);
+        }
+        const double gap = 14;
+        return [
+            new(new Point(x, -popup.Height - (margin.Top + gap) * dpi.DpiScaleY), PopupPrimaryAxis.Horizontal),
+            new(new Point(x, target.Height + (gap - margin.Top) * dpi.DpiScaleY), PopupPrimaryAxis.Horizontal)
+        ];
     }
 
     private void ShowView(FrameworkElement view)
@@ -376,7 +382,6 @@ public partial class ModelMenu : UserControl
         // The effort view is a compact panel (smaller slider), so the popup narrows while it is shown
         // and keeps its right edge aligned with the pill.
         Surface.Width = ReferenceEquals(view, EffortView) ? EffortSurfaceWidth : MenuSurfaceWidth;
-        PositionMenu();
     }
 
     private void FocusFirst(Panel panel, Button fallback)

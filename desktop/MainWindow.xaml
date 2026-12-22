@@ -686,22 +686,29 @@
             </Border>
             <!-- UpdateComposer hosts this same bar inside ComposerContent only for the learning coach. -->
             <Border x:Name="UsageBar" Grid.ColumnSpan="2" Visibility="Collapsed"
+                    Width="{Binding ActualWidth, ElementName=Prompt}" HorizontalAlignment="Center"
                     TextElement.Foreground="{StaticResource Muted}" TextElement.FontSize="11.5"
                     AutomationProperties.AutomationId="UsageBar">
-                <WrapPanel HorizontalAlignment="Center">
-                    <StackPanel Orientation="Horizontal" Margin="10,0">
+                <!-- Equal side columns keep the token count centered as the other values change. -->
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Left">
                         <Path Width="13" Height="13" Margin="0,0,6,0" VerticalAlignment="Center" Stretch="Uniform"
                               Stroke="{StaticResource Muted}" StrokeThickness="1.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
                               Data="M3,10 A5,5 0 1 1 11,10 M7,8 L9,5"/>
                         <TextBlock x:Name="UsageActivity" VerticalAlignment="Center" AutomationProperties.AutomationId="UsageActivity"/>
                     </StackPanel>
-                    <StackPanel Orientation="Horizontal" Margin="10,0">
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" Margin="12,0">
                         <Path Width="13" Height="13" Margin="0,0,6,0" VerticalAlignment="Center" Stretch="Uniform"
                               Stroke="{StaticResource Muted}" StrokeThickness="1.2"
                               Data="M2,3 A5,2 0 1 0 12,3 A5,2 0 1 0 2,3 M2,3 V11 A5,2 0 0 0 12,11 V3 M2,7 A5,2 0 0 0 12,7"/>
                         <TextBlock x:Name="UsageVolume" VerticalAlignment="Center" AutomationProperties.AutomationId="UsageVolume"/>
                     </StackPanel>
-                    <StackPanel Orientation="Horizontal" Margin="10,0">
+                    <StackPanel Grid.Column="2" Orientation="Horizontal" HorizontalAlignment="Right">
                         <Grid Width="13" Height="13" Margin="0,0,6,0" VerticalAlignment="Center">
                             <Ellipse Margin="1" Stroke="{StaticResource Muted}" StrokeThickness="1.4" Opacity="0.35"/>
                             <Path x:Name="UsageContextArc" Stroke="{StaticResource Teal}" StrokeThickness="1.4"
@@ -709,7 +716,7 @@
                         </Grid>
                         <TextBlock x:Name="UsageContext" VerticalAlignment="Center" AutomationProperties.AutomationId="UsageContext"/>
                     </StackPanel>
-                </WrapPanel>
+                </Grid>
             </Border>
             <Border x:Name="ResultArea" Grid.Row="4">
                 <Border.Style>
@@ -737,11 +744,10 @@
                             <ColumnDefinition Width="*"/>
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
-                        <DockPanel LastChildFill="True" HorizontalAlignment="Left" VerticalAlignment="Center">
-                            <TextBlock x:Name="ResultStatus" DockPanel.Dock="Right" Margin="12,0,0,0" Foreground="{StaticResource Teal}" FontSize="13" VerticalAlignment="Center"/>
-                            <TextBlock x:Name="ResultTitle" Text="生成结果" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
-                        </DockPanel>
+                        <TextBlock x:Name="ResultTitle" Text="生成结果" FontSize="16" FontWeight="SemiBold"
+                                   VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="0,0,12,0"/>
                         <StackPanel Grid.Column="1" Orientation="Horizontal">
+                            <TextBlock x:Name="ResultStatus" Margin="0,0,12,0" Foreground="{StaticResource Teal}" FontSize="13" VerticalAlignment="Center"/>
                             <Button x:Name="Stop" Visibility="Collapsed" Click="StopJob" Content="取消任务" FontSize="13" Padding="12,5"/>
                             <Button x:Name="Copy" IsEnabled="False" Click="CopyAnswer" Content="复制结果" FontSize="13" Padding="12,5" Margin="8,0,0,0"/>
                         </StackPanel>

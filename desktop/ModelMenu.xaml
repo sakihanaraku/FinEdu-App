@@ -86,8 +86,8 @@
                 <TextBlock Style="{StaticResource Chevron}" Text="&#xE70D;" Margin="7,1,0,0"/>
             </StackPanel>
         </Button>
-        <Popup x:Name="Menu" Placement="Top" StaysOpen="True" AllowsTransparency="True" PopupAnimation="Fade"
-               HorizontalOffset="0" VerticalOffset="-14" Opened="MenuOpened">
+        <Popup x:Name="Menu" Placement="Custom" StaysOpen="True" AllowsTransparency="True" PopupAnimation="None"
+               Opened="MenuOpened">
             <Border x:Name="Surface" Width="360" Margin="12" Background="White" CornerRadius="12"
                     BorderBrush="{StaticResource Line}" BorderThickness="1" Padding="6"
                     PreviewKeyDown="MenuPreviewKeyDown">

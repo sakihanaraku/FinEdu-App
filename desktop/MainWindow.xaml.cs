@@ -1647,7 +1647,7 @@ public partial class MainWindow : Window
             usageHost.Children.Add(UsageBar);
         }
         Grid.SetRow(UsageBar, insideCoach ? 4 : conversation ? 7 : 3);
-        UsageBar.Margin = new Thickness(0, 5, 0, conversation ? 0 : 11);
+        UsageBar.Margin = new Thickness(0, 7, 0, conversation ? 0 : 9);
 
         TaskQuestion.Visibility = ClearButton.Visibility = TaskEmptyIcon.Visibility =
             conversation ? Visibility.Collapsed : Visibility.Visible;

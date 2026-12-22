@@ -73,6 +73,7 @@ internal static class Program
 
             if (args.Contains("--profile")) Test("workspace, articles, sidebar, rapid changes and delivery", ProfileWorkspace);
             else if (args.Contains("--usage")) Test("usage sits inside the coach composer and below other composers", InlineUsageFollowsComposer);
+            else if (args.Contains("--model-position")) Test("model popup follows the pill", ModelPopupPosition);
             else if (args.Contains("--welcome")) Test("welcome book floats gently and honours reduced motion", WelcomeBookFloats);
             else if (args.Contains("--quote")) Test("lesson output quotes a dragged selection into the composer", LessonQuoteBar);
             else RunAll();
@@ -1247,6 +1248,7 @@ internal static class Program
         });
 
         // Model menu popup open/close/reverse.
+        Test("model popup follows the pill", ModelPopupPosition);
         Test("model menu opens in 160ms and closes before popping out", () =>
         {
             var menu = AddModelMenu();
@@ -2183,6 +2185,12 @@ internal static class Program
                 return entry;
             }
             double Top(FrameworkElement element) => element.TranslatePoint(new Point(), area).Y;
+            double Left(FrameworkElement element) => element.TranslatePoint(new Point(), area).X;
+            double Right(FrameworkElement element) => Left(element) + element.ActualWidth;
+            var prompt = (TextBox)main.FindName("Prompt");
+            var activity = (StackPanel)((TextBlock)main.FindName("UsageActivity")).Parent;
+            var volume = (StackPanel)((TextBlock)main.FindName("UsageVolume")).Parent;
+            var context = (StackPanel)((TextBlock)main.FindName("UsageContext")).Parent;
             string Text(string name) => ((TextBlock)main.FindName(name)).Text;
             var usage = new JobUsage(2, 1000, 200, 1200, 600, 400, true, 50, 1000, 128000);
             var slot = (Grid)main.FindName("SendStopSlot");
@@ -2192,6 +2200,25 @@ internal static class Program
                 render.Invoke(main, new[] { EntryFor(mode, usage) });
                 Pump(240);
                 Assert(bar.IsVisible && bar.ActualHeight > 0, "usage is missing after a mode change");
+                Assert(Math.Abs(Left(activity) - Left(prompt)) <= 1 && Math.Abs(Right(context) - Right(prompt)) <= 1,
+                    $"mode {mode}: usage edges {Left(activity)}–{Right(context)} should match prompt {Left(prompt)}–{Right(prompt)}");
+                Assert(Math.Abs(Left(volume) + volume.ActualWidth / 2 - Left(prompt) - prompt.ActualWidth / 2) <= 1 &&
+                       Right(activity) < Left(volume) && Right(volume) < Left(context),
+                    $"mode {mode}: token usage should be centered without overlapping either side");
+                if (mode == 3)
+                {
+                    var title = (TextBlock)main.FindName("ResultTitle");
+                    var status = (TextBlock)main.FindName("ResultStatus");
+                    var copy = (Button)main.FindName("Copy");
+                    status.Text = "已完成";
+                    main.UpdateLayout();
+                    var x = Left(status);
+                    title.Text = new string('课', 100);
+                    main.UpdateLayout();
+                    Assert(status.IsVisible && Math.Abs(Left(status) - x) <= 1 && Right(title) < Left(status) &&
+                           Right(status) < Left(copy) && Left(copy) - Right(status) <= 22,
+                        "long titles should not shift the status away from the result actions");
+                }
                 if (mode == 1)
                 {
                     Assert(composer.IsAncestorOf(bar) && Top(bar) >= Top(slot) + slot.ActualHeight &&
@@ -2960,6 +2987,48 @@ internal static class Program
         };
         host.Children.Add(view);
         return view;
+    }
+
+    private static void ModelPopupPosition()
+    {
+        var oldLeft = window.Left;
+        var oldTop = window.Top;
+        var menu = AddModelMenu();
+        var popup = Field<Popup>(menu, "Menu");
+        var pill = Field<Button>(menu, "Pill");
+        var surface = Field<Border>(menu, "Surface");
+        try
+        {
+            // Keep both popup and anchor inside the work area so screen clamping cannot mask drift.
+            window.Left = SystemParameters.WorkArea.Right - 760;
+            window.Top = SystemParameters.WorkArea.Bottom - 440;
+            menu.Margin = new Thickness(500, 350, 0, 0);
+            menu.Width = double.NaN;
+            popup.Opacity = 0;
+            Pump(120);
+            PillClick(menu);
+            void CheckPosition()
+            {
+                Pump(250);
+                Assert(popup.IsOpen && surface.ActualWidth > pill.ActualWidth, "expected a narrow model pill");
+                var anchor = pill.PointToScreen(new Point(pill.ActualWidth, 0));
+                var edge = surface.PointToScreen(new Point(surface.ActualWidth, surface.ActualHeight));
+                Near(edge.X, anchor.X, 2, $"model popup right edge (surface {surface.ActualWidth}, gap {anchor.Y - edge.Y}, dpi {VisualTreeHelper.GetDpi(pill).DpiScaleX})");
+                Near(anchor.Y - edge.Y, 14 * VisualTreeHelper.GetDpi(pill).DpiScaleY, 2, "model popup gap");
+            }
+            CheckPosition();
+            foreach (var view in new[] { "ModelsView", "EffortView", "MainView" })
+            {
+                Invoke(menu, "ShowView", Field<FrameworkElement>(menu, view));
+                CheckPosition();
+            }
+        }
+        finally
+        {
+            popup.IsOpen = false;
+            window.Left = oldLeft;
+            window.Top = oldTop;
+        }
     }
 
     private static ModelMenu AddModelMenu()
