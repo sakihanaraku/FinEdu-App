@@ -38,7 +38,19 @@ server-c/build/local/
     model.gguf
 ```
 
-模型另行选择可信、可再分发、带兼容对话模板、支持至少 4096 上下文的单文件 GGUF 指令模型，同时附上该模型要求的许可和说明。构建不下载权重。目标机无需安装 llama.cpp、Ollama 或编译器；CPU 要兼容构建时启用的指令集。模型列表只检查文件存在，不能证明模型可加载。随仓 llama.cpp 的版本、MIT 许可、上游署名与分发边界见[第三方声明](../THIRD_PARTY_NOTICES.md#llamacpp)，源码及许可位于 `server-c/third_party/llama.cpp/`。
+模型另行选择可信、可再分发、带兼容对话模板、支持至少 4096 上下文的单文件 GGUF 指令模型，同时附上该模型要求的许可和说明。也可以在仓库根目录运行 `llm_setup.bat`：选择已有 GGUF，或从 `ggml-org/Qwen3-1.7B-GGUF` 安装固定版本并校验 SHA256 的 Qwen3-1.7B Q4_K_M，程序会写入 `server-c/build/local/model.gguf`。批处理只是启动器，实际功能由 C 程序 `llm_setup.exe` 提供（源码 `llm_setup.c`）；缺少 exe 时启动器会调用 `build_llm_setup.bat`，使用 Visual Studio 2017 或更高版本的 MSVC x64 工具链编译（需安装“使用 C++ 的桌面开发”工作负载）。常用命令：
+
+```text
+llm_setup.bat                             # 交互菜单
+llm_setup.bat --model "D:\models\model.gguf"
+llm_setup.bat --qwen                      # 下载并校验 Qwen3-1.7B Q4_K_M
+llm_setup.bat --check-mirror
+llm_setup.bat --status
+```
+
+下载默认使用 `hf-mirror.com` 镜像，可通过环境变量 `HF_ENDPOINT` 覆盖，例如设为 `https://huggingface.co`；`--check-mirror` 可检测下载源是否可达，安装 Qwen 前也会自动检测。Qwen 下载支持断点续传，完成后校验文件和 SHA256。构建脚本不下载权重；`llm_setup.bat` 只配置模型，推理组件仍需按上文构建。目标机无需安装 llama.cpp、Ollama 或编译器；CPU 要兼容构建时启用的指令集。模型列表只检查文件存在，不能证明模型可加载。随仓 llama.cpp 的版本、MIT 许可、上游署名与分发边界见[第三方声明](../THIRD_PARTY_NOTICES.md#llamacpp)，源码及许可位于 `server-c/third_party/llama.cpp/`。
+
+离线启动入口 `start_offline.cmd` 会在缺少本地模型时直接显示模型设置菜单，可安装 Qwen、配置已有 GGUF，或选择“不安装，直接启动”。使用 `start_offline.cmd --no-install`（或 `--skip-setup`）可跳过模型检查和安装。跳过安装后应用仍可启动，但在配置模型前“本地问答”不可用；需要单独重新配置模型时可运行 `llm_setup.bat`。
 
 离线登录后，桌面端调用本机 FastAPI 的 `GET /local/models`、`POST /local/jobs`（仅 `prompt` 和可选 `history`）、`GET /local/jobs/{id}` 与 `DELETE /local/jobs/{id}`。沿用进程会话和离线账户令牌，任务按令牌隔离。现有在线 `/jobs` 不对离线会话开放。推理在独立的 C 进程中完成，静态链接 llama.cpp，经私有管道返回文本，不需要运行授权服务器或开放新端口。
 
