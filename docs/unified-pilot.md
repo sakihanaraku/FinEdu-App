@@ -27,7 +27,7 @@ try {
 3. 在受控签发机执行下列命令。URL 是**基址**，不加 `/v1` 或 `/sharing/v1`，示例域名必须替换；非默认签发方需加 `--issuer` 并与服务一致。只允许 HTTPS，回环地址可用 HTTP 做开发验证。
 
 ```powershell
-.\.venv\Scripts\python.exe -m authority policy `
+.\.venv\Scripts\python.exe -m authority-py policy `
     --key 'D:\FinEduPrivate\signing-key.json' `
     --url 'https://pilot.example.edu' `
     --out 'D:\FinEduDistribution\pilot.token'

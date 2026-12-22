@@ -13,11 +13,11 @@ import uvicorn
 from fastapi.testclient import TestClient
 
 import backend.api as api_module
-from authority import ed25519
-from authority.service import create_authority_app
-from authority.tokens import (BINDING, LICENSE, POLICY, TokenError, b64url_encode, key_id,
-                              sign_token, verify_access, verify_binding, verify_license,
-                              verify_policy_token)
+from authority_py import ed25519
+from authority_py.service import create_authority_app
+from authority_py.tokens import (BINDING, LICENSE, POLICY, TokenError, b64url_encode, key_id,
+                                 sign_token, verify_access, verify_binding, verify_license,
+                                 verify_policy_token)
 from backend.accounts import AccountStore
 from backend.api import create_app
 from backend.offline import AuthorityDenied, AuthorityUnavailable, OfflineAuthority

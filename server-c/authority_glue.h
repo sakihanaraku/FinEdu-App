@@ -4,7 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* Thin bridge between the unified server and the authority-c modules. It only
+/* Thin bridge between the unified server and the authority modules (server-c/authority/). It only
    exposes plain C types so it can be included next to the sharing headers. */
 
 typedef struct UniAuthority UniAuthority;

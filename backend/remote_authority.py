@@ -20,8 +20,8 @@ from pathlib import Path
 
 import httpx
 
-from authority.tokens import (TokenError, b64url_decode, b64url_encode, key_id, valid_authority_url,
-                              verify_access, verify_binding, verify_license, verify_policy_token)
+from authority_py.tokens import (TokenError, b64url_decode, b64url_encode, key_id, valid_authority_url,
+                                 verify_access, verify_binding, verify_license, verify_policy_token)
 from .offline import AuthorityDenied, AuthorityUnavailable
 from .vault import dpapi
 

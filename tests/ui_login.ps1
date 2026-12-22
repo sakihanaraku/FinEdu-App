@@ -657,8 +657,8 @@ try {
 import shutil, sys, time
 from pathlib import Path
 shutil.rmtree = lambda *args, **kwargs: None
-from authority import ed25519
-from authority.tokens import BINDING, POLICY, b64url_encode, key_id, sign_token
+from authority_py import ed25519
+from authority_py.tokens import BINDING, POLICY, b64url_encode, key_id, sign_token
 from backend.accounts import AccountStore
 from backend.offline import OfflineGrants
 from backend.remote_authority import RemoteAuthority

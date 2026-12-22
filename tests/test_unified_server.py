@@ -31,9 +31,9 @@ for _path in (str(REPO), str(Path(__file__).resolve().parent)):
     if _path not in sys.path:
         sys.path.insert(0, _path)
 
-from authority import ed25519  # noqa: E402
-from authority.tokens import (b64url_decode, key_id, sign_token, verify_access,  # noqa: E402
-                              verify_binding, verify_license)
+from authority_py import ed25519  # noqa: E402
+from authority_py.tokens import (b64url_decode, key_id, sign_token, verify_access,  # noqa: E402
+                                 verify_binding, verify_license)
 
 SERVER_DIR = REPO / 'server-c'
 BUILD_PS1 = SERVER_DIR / 'build.ps1'

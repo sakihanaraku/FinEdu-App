@@ -17,7 +17,7 @@ from pathlib import Path
 root = Path(os.environ["FINEDU_TEST_ROOT"])
 sys.path.insert(0, str(root / ".venv" / "Lib" / "site-packages"))
 import backend
-sys.path.insert(1, str(root))  # The real API imports authority.tokens from the repository root.
+sys.path.insert(1, str(root))  # The real API imports authority_py.tokens from the repository root.
 backend.__path__ = [str(root / "backend")]
 
 import httpx

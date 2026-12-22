@@ -4,6 +4,8 @@
 
 ## [未发布]
 
+- **授权服务目录更名**：Python 在线授权参考实现 `authority/` → `authority-py/`，新增薄导入别名包 `authority_py/`（后端与测试改为 `from authority_py...`，命令行改为 `python -m authority-py`）；C / MSVC 独立授权入口 `authority-c/` → `authority/`（构建输出 `authority/build/finedu_authority_c.exe`）。`server-c/authority/` 核心源码、可执行文件名、协议与配置键不变；构建路径、`.gitignore`、文档与注释同步更新。以下历史条目中的旧目录名反映当时的布局。
+
 - 正式在线服务端统一由 `server-c` 构建和发布；独立授权与共享测试入口复用同一套 C 源码。新增 Windows x64 运行包，不包含本机数据或签名密钥。
 
 - **受管桌面与统一 C 服务端联调**：签名部署策略 `sharing: "unified-v1"` 启用组织共享。本机后端验证并按会话使用短期 `accessToken`，不转发本机令牌；桌面明确提示组织可见，上传遇到明确的授权过期可在原会话重传一次。默认本机模式不变，离线不镜像云端文件。见[试用清单](docs/unified-pilot.md)。

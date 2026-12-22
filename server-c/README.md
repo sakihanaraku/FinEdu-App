@@ -116,9 +116,9 @@ POST /sharing/v1/uploads     Authorization: Bearer <accessToken> ...
 
 ## 整合方式
 
-- **链接层**：`authority-c/` 与 `tests/sharing_test_server_c/` 保留独立构建/测试入口，共用正式源码；
+- **链接层**：独立授权构建入口 `authority/` 与共享测试入口 `tests/sharing_test_server_c/` 保留独立构建/测试入口，共用 `server-c/authority/` 的正式源码；
   `build.ps1` 把两边源文件一起编译进统一 exe。共享代码使用 `unsigned __int128`（MinGW gcc
-  必需），因此统一构建用 MinGW-w64 gcc；`authority-c/` 仍可用 MSVC 单独构建。
+  必需），因此统一构建用 MinGW-w64 gcc；`authority/` 仍可用 MSVC 单独构建。
 - **符号隔离**：两边都有 `json_parse` / `xmalloc` / `wide_to_utf8` 等同名导出，
   `au_prefix.h` 通过 `-include` 为授权侧全部导出符号加 `au_` 前缀；共享 `server.c` 的独立
   `main` 在统一构建里被改名为 `sharing_test_server_main`。
@@ -128,11 +128,11 @@ POST /sharing/v1/uploads     Authorization: Bearer <accessToken> ...
   - `server-c/sharing/server.c` 提供外部身份模式与 `server_api.h`
     （`server_ctx_external` / `server_handle_socket`）；旧的本机账户模式与独立
     `finedu_sharing_test_server_c.exe` 行为保持不变。
-  - `server-c/authority_glue.c` 负责加载密钥、启动授权库、按 `authority/tokens.py` 的规则
+  - `server-c/authority_glue.c` 负责加载密钥、启动授权库、按 `authority-py/tokens.py` 的规则
     校验许可证令牌并映射身份；`server-c/unified.c` 负责参数、监听、路径分发
     （连接上 `MSG_PEEK` 判断 `/sharing/v1` 前缀）和 60 秒共享临时文件清理线程。
 - **并发与容量**：每连接一个线程，活动连接数受 `max_connections` 上限保护，超限连接不创建
-  线程并立即返回 503；授权数据库访问由 `authority-c` 的临界区串行化，共享存储由
+  线程并立即返回 503；授权数据库访问由 `server-c/authority` 的临界区串行化，共享存储由
   `SharingService.lock` 保护，两套锁互不嵌套。共享服务在创建上传、完成发布时检查待上传
   总量、单空间已发布容量与磁盘余量。
 
@@ -140,7 +140,7 @@ POST /sharing/v1/uploads     Authorization: Bearer <accessToken> ...
 
 | 路径前缀 | 处理方 | 鉴权 |
 | --- | --- | --- |
-| `/health`、`/admin/*`、`/v1/*` | 授权服务（`authority-c`） | 无 / `X-Authority-Admin` / 授权码 / 设备凭证 |
+| `/health`、`/admin/*`、`/v1/*` | 授权服务（`server-c/authority`，独立入口 `authority/`） | 无 / `X-Authority-Admin` / 授权码 / 设备凭证 |
 | `/sharing/v1/*` | 共享平台（外部身份模式） | `Authorization: Bearer <accessToken>`（离线许可证拒绝） |
 | 其他（含 `/auth/*`） | 400/404 | — |
 

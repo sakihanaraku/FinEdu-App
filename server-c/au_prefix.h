@@ -1,4 +1,4 @@
-/* Symbol prefix layer for linking authority-c modules into the unified server.
+/* Symbol prefix layer for linking the authority modules (server-c/authority/) into the unified server.
    The sharing server exports a few functions with the same names (json_parse,
    xmalloc, wide_to_utf8, ...), so authority translation units are compiled
    with these macros force-included (-include au_prefix.h). */

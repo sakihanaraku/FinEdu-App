@@ -5,7 +5,7 @@
 
 ## 0. 30 秒速览
 
-- 正式服务端源码入口为 `server-c/`（授权 `authority/`、共享 `sharing/`），旧 `authority-c/` 和 `tests/sharing_test_server_c/` 只作兼容入口。发布使用 `server-c/publish.ps1`，不要打包整个构建目录或任何运行数据。
+- 正式服务端源码入口为 `server-c/`（授权 `server-c/authority/`、共享 `server-c/sharing/`），独立授权构建入口 `authority/`（C / MSVC，复用同一套源码）和 `tests/sharing_test_server_c/` 只作兼容/测试入口；Python 参考实现在 `authority-py/`（通过 `authority_py` 导入别名包加载）。发布使用 `server-c/publish.ps1`，不要打包整个构建目录或任何运行数据。
 
 - 产品：**FinEdu**（仓库文件夹仍叫 `FinEdu-App-main`，可执行文件/命名空间/数据目录仍是 `FinEduApp`，这是有意的兼容决定，不要改）。
 - 形态：Windows 桌面应用 = WPF（.NET 8，`desktop/`）+ 本机 FastAPI 子进程（Python 3.11+，`backend/`）。Python 子进程只监听 `127.0.0.1` 随机端口，由 WPF 启动并管理生命周期。

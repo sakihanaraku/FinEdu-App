@@ -10,7 +10,7 @@ account.sqlite3*
 account.json
 *.user
 
-authority-c/build/
+authority/build/
 server-c/build/
 server-c/data/
 server-c/sqlite/

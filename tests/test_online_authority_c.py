@@ -1,8 +1,8 @@
-"""Tests for the C (MSVC) online authority service in authority-c/.
+"""Tests for the C (MSVC) online authority service in authority/.
 
 The service is started as a real subprocess (loopback only) and exercised with
 httpx. Tokens signed by the C build are verified with the independent Python
-implementation in authority/tokens.py, and the desktop-side RemoteAuthority
+implementation in authority-py/tokens.py, and the desktop-side RemoteAuthority
 adapter runs against the real process as well.
 """
 from __future__ import annotations
@@ -26,10 +26,10 @@ for _path in (str(REPO), str(Path(__file__).resolve().parent)):
         sys.path.insert(0, _path)
 
 import backend.api as api_module  # noqa: E402
-from authority import ed25519  # noqa: E402
-from authority.service import AuthorityStore  # noqa: E402
-from authority.tokens import (TokenError, b64url_decode, key_id, verify_access,  # noqa: E402
-                              verify_binding, verify_license)
+from authority_py import ed25519  # noqa: E402
+from authority_py.service import AuthorityStore  # noqa: E402
+from authority_py.tokens import (TokenError, b64url_decode, key_id, verify_access,  # noqa: E402
+                                 verify_binding, verify_license)
 from backend.accounts import AccountStore  # noqa: E402
 from backend.api import create_app  # noqa: E402
 from backend.offline import AuthorityDenied  # noqa: E402
@@ -37,7 +37,7 @@ from backend.remote_authority import (EnrollmentRejected, RemoteAuthority,  # no
                                       expected_role)
 from backend.vault import Vault, dpapi  # noqa: E402
 
-C_DIR = REPO / 'authority-c'
+C_DIR = REPO / 'authority'
 BUILD_PS1 = C_DIR / 'build.ps1'
 EXE = C_DIR / 'build' / 'finedu_authority_c.exe'
 ADMIN = 'admin-token-for-tests-0123456789'

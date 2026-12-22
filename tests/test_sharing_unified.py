@@ -18,7 +18,7 @@ sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / 'tests'))
 
 from test_unified_server import UnifiedServer, ISSUER
-from authority.tokens import b64url_encode, valid_authority_url
+from authority_py.tokens import b64url_encode, valid_authority_url
 from backend.accounts import AccountStore
 from backend.remote_authority import RemoteAuthority
 from backend.remote_sharing import SharingSession
@@ -72,7 +72,7 @@ class UnifiedBridgeTests(unittest.TestCase):
         self.env.update(LOCALAPPDATA=str(self.root), FINEDU_MANAGED_POLICY=str(self.policy),
                         FINEDU_MANAGED_TRUST_KEY=b64url_encode(self.server.key['public']),
                         FINEDU_REQUIRE_MANAGED='1')
-        subprocess.run([sys.executable, '-B', '-m', 'authority', 'policy', '--key',
+        subprocess.run([sys.executable, '-B', '-m', 'authority-py', 'policy', '--key',
                         str(self.server.key['path']), '--url', self.server.url, '--out', str(self.policy)],
                        env=self.env, cwd=REPO, check=True, stdout=subprocess.DEVNULL, timeout=10)
         self.authority = RemoteAuthority(issuer=ISSUER, url=self.server.url,

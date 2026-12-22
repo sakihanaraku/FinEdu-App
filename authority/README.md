@@ -1,8 +1,8 @@
 # FinEdu 线上授权服务（C / MSVC 版）
 
-`authority-c/` 是在线授权服务的 C 语言实现，使用 **MSVC（`cl.exe` x64）** 构建，仅依赖
+`authority/` 是在线授权服务的 C 语言独立构建入口，使用 **MSVC（`cl.exe` x64）** 构建，仅依赖
 Windows 自带库（Winsock、CNG/BCrypt）与运行时的 `sqlite3.dll`。它与 Python 参考实现
-`authority/service.py` **协议一致、数据库结构一致**：两者生成同样的 HTTP 响应与 Ed25519 签名令牌，
+`authority-py/service.py` **协议一致、数据库结构一致**：两者生成同样的 HTTP 响应与 Ed25519 签名令牌，
 可以读取同一个 SQLite 文件（可互换部署，测试中双向验证）。
 
 - 默认只监听 `127.0.0.1`；面向远程部署时在前面放 TLS 反向代理（Nginx / 云负载均衡）。
@@ -12,17 +12,19 @@ Windows 自带库（Winsock、CNG/BCrypt）与运行时的 `sqlite3.dll`。它�
 
 ## 目录结构
 
+本目录提供独立入口与构建脚本；C 核心源码位于 `server-c/authority/`，由本脚本与整合服务端共用。
+
 | 文件 | 作用 |
 | --- | --- |
 | `build.ps1` | 构建脚本：自动定位 MSVC 工具集与 Windows SDK，编译静态 CRT 无关的 Release 可执行文件，并复制 64 位 `sqlite3.dll` |
 | `main.c` | 命令行入口：`keygen` / `serve` / `selftest`，密钥文件加载与校验，启动护栏 |
-| `ed25519.c/.h` | 自包含 Ed25519（RFC 8032，TweetNaCl 风格 16×16-bit limb 域运算，SHA-512 由 CNG 提供） |
-| `tokens.c/.h` | 规范化签名令牌（binding / license），键排序、无空格 JSON，与 `authority/tokens.py` 逐字节一致 |
-| `crypto`（在 `util.c` 内） | 基于 Windows CNG 的 SHA-256 / SHA-512 分片哈希、`BCryptGenRandom` 随机数、base64url |
-| `json.c/.h` | 严格 JSON 解析（拒绝重复键、非法转义、尾随数据、孤立代理项；区分整数与浮点） |
-| `store.c/.h` | 动态加载 `sqlite3.dll`，`AuthorityStore` 的 SQL 与事务（与 `authority/service.py` 相同的表结构） |
-| `server.c/.h` | Winsock HTTP/1.1 服务：每连接一线程、路由分发、管理端/设备鉴权、响应构造与优雅关闭 |
-| `util.c/.h` | 缓冲区、UTF-8 码点计数、常量时间比较、hex、base64url、宽字符转换 |
+| `server-c/authority/ed25519.c/.h` | 自包含 Ed25519（RFC 8032，TweetNaCl 风格 16×16-bit limb 域运算，SHA-512 由 CNG 提供） |
+| `server-c/authority/tokens.c/.h` | 规范化签名令牌（binding / license），键排序、无空格 JSON，与 `authority-py/tokens.py` 逐字节一致 |
+| `server-c/authority/util.c`（含 `crypto`） | 基于 Windows CNG 的 SHA-256 / SHA-512 分片哈希、`BCryptGenRandom` 随机数、base64url |
+| `server-c/authority/json.c/.h` | 严格 JSON 解析（拒绝重复键、非法转义、尾随数据、孤立代理项；区分整数与浮点） |
+| `server-c/authority/store.c/.h` | 动态加载 `sqlite3.dll`，`AuthorityStore` 的 SQL 与事务（与 `authority-py/service.py` 相同的表结构） |
+| `server-c/authority/server.c/.h` | Winsock HTTP/1.1 服务：每连接一线程、路由分发、管理端/设备鉴权、响应构造与优雅关闭 |
+| `server-c/authority/util.c/.h` | 缓冲区、UTF-8 码点计数、常量时间比较、hex、base64url、宽字符转换 |
 | `build/` | 构建产物（`finedu_authority_c.exe`、`sqlite3.dll`、`obj/`），不提交 |
 
 ## 构建（MSVC）
@@ -36,7 +38,7 @@ Windows 自带库（Winsock、CNG/BCrypt）与运行时的 `sqlite3.dll`。它�
 在仓库根目录执行：
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File authority-c\build.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File authority\build.ps1
 ```
 
 脚本行为：
@@ -48,7 +50,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File authority-c\build.ps1
   避免头文件/库混用；
 - 编译参数：`/nologo /c /O2 /W3 /std:c11 /utf-8 /D_CRT_SECURE_NO_WARNINGS /GS /guard:cf`；
   链接参数：`/SUBSYSTEM:CONSOLE /GUARD:CF /DYNAMICBASE /NXCOMPAT bcrypt.lib ws2_32.lib shell32.lib`；
-- 输出 `authority-c/build/finedu_authority_c.exe`，并把选中的 64 位 `sqlite3.dll` 复制到同目录。
+- 输出 `authority/build/finedu_authority_c.exe`，并把选中的 64 位 `sqlite3.dll` 复制到同目录。
 
 > 源码不含中文（纯 ASCII），控制台输出为英文；HTTP 响应体仍按契约返回英文 `detail`。
 
@@ -56,11 +58,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File authority-c\build.ps1
 
 ```powershell
 # 1) 生成签发密钥（拒绝覆盖已有文件；stdout 只输出 publicKey / keyId）
-.\authority-c\build\finedu_authority_c.exe keygen --out .\signing-key.json
+.\authority\build\finedu_authority_c.exe keygen --out .\signing-key.json
 
 # 2) 启动服务（管理令牌只放环境变量）
 $env:FINEDU_AUTHORITY_ADMIN_TOKEN = '<至少 16 位随机管理令牌>'
-.\authority-c\build\finedu_authority_c.exe serve `
+.\authority\build\finedu_authority_c.exe serve `
   --db .\authority.sqlite3 --key .\signing-key.json --port 8787
 ```
 
@@ -94,7 +96,7 @@ FinEdu authority service (C build, MSVC)
 
 ## HTTP 契约
 
-与 `docs/online-authority.md` §4 及 `authority/service.py` 完全一致（全部响应带
+与 `docs/online-authority.md` §4 及 `authority-py/service.py` 完全一致（全部响应带
 `Cache-Control: no-store`、`Content-Type: application/json` 与 `Connection: close`）：
 
 | 方法与路径 | 鉴权 | 说明 |

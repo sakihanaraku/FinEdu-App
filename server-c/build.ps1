@@ -2,7 +2,7 @@ $ErrorActionPreference = 'Stop'
 
 # Build the FinEdu unified server (authority service + sharing platform) with
 # MinGW-w64 gcc (64-bit). The sharing platform sources use unsigned __int128,
-# so gcc is required; the authority-c sources are compiled unchanged with a
+# so gcc is required; the authority sources (server-c/authority/) are compiled unchanged with a
 # symbol prefix header (au_prefix.h) to avoid clashing exports.
 $Here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $BuildDir = Join-Path $Here 'build'
