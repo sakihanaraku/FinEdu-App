@@ -2190,7 +2190,13 @@ internal static class Program
             var prompt = (TextBox)main.FindName("Prompt");
             var activity = (StackPanel)((TextBlock)main.FindName("UsageActivity")).Parent;
             var volume = (StackPanel)((TextBlock)main.FindName("UsageVolume")).Parent;
-            var context = (StackPanel)((TextBlock)main.FindName("UsageContext")).Parent;
+            var notice = (TextBlock)main.FindName("UsageNotice");
+            var activityPanel = (StackPanel)main.FindName("UsageActivityPanel");
+            var volumePanel = (StackPanel)main.FindName("UsageVolumePanel");
+            var usageSlot = (Grid)main.FindName("UsageSlot");
+            var trigger = (Button)main.FindName("UsageTrigger");
+            var popup = (Popup)main.FindName("UsagePopup");
+            var model = (FrameworkElement)main.FindName("ModelSelector");
             string Text(string name) => ((TextBlock)main.FindName(name)).Text;
             var usage = new JobUsage(2, 1000, 200, 1200, 600, 400, true, 50, 1000, 128000);
             var slot = (Grid)main.FindName("SendStopSlot");
@@ -2200,11 +2206,10 @@ internal static class Program
                 render.Invoke(main, new[] { EntryFor(mode, usage) });
                 Pump(240);
                 Assert(bar.IsVisible && bar.ActualHeight > 0, "usage is missing after a mode change");
-                Assert(Math.Abs(Left(activity) - Left(prompt)) <= 1 && Math.Abs(Right(context) - Right(prompt)) <= 1,
-                    $"mode {mode}: usage edges {Left(activity)}–{Right(context)} should match prompt {Left(prompt)}–{Right(prompt)}");
-                Assert(Math.Abs(Left(volume) + volume.ActualWidth / 2 - Left(prompt) - prompt.ActualWidth / 2) <= 1 &&
-                       Right(activity) < Left(volume) && Right(volume) < Left(context),
-                    $"mode {mode}: token usage should be centered without overlapping either side");
+                Assert(Math.Abs(Left(activity) - Left(prompt)) <= 1 && Math.Abs(Right(notice) - Right(prompt)) <= 1,
+                    $"mode {mode}: usage edges {Left(activity)}–{Right(notice)} should match prompt {Left(prompt)}–{Right(prompt)}");
+                Assert(Right(activity) < Left(volume) && Right(volume) < Left(notice),
+                    $"mode {mode}: metrics and the AI notice must not overlap");
                 if (mode == 3)
                 {
                     var title = (TextBlock)main.FindName("ResultTitle");
@@ -2234,18 +2239,36 @@ internal static class Program
                 Assert(mode == 3 ? Top(bar) + bar.ActualHeight <= Top(result) : Top(result) < Top(composer),
                     "usage must not overlap the result or move the chat composer above it");
                 Assert(Text("UsageActivity") == "1 轮 · 2 步" && Text("UsageVolume") == "1.2K tok · 缓存命中 60%" &&
-                       Text("UsageContext") == "上下文 0.8%", "usage metrics do not match the selected entry");
-                Assert(main.FindName("UsageButton") == null && main.FindName("UsagePopup") == null,
-                    "usage should no longer require opening a popup");
+                       Text("UsageContextValue") == "0.8%" && Text("UsageCacheValue") == "60%",
+                    "usage metrics do not match the selected entry");
+                Assert(usageSlot.IsVisible && Right(trigger) <= Left(model) && !popup.IsOpen,
+                    "the context ring should sit left of the model pill and stay closed until it is used");
             }
+            // Hovering opens the two-row readout, clicking pins it and clicking again releases it.
+            if (!trigger.IsMouseOver)
+            {
+                Invoke(main, "UsageTriggerEnter", null, null);
+                Pump(40);
+                Assert(popup.IsOpen, "hovering the context ring should open the readout");
+                Invoke(main, "UsageTriggerLeave", null, null);
+                Pump(320);
+                Assert(!popup.IsOpen, "leaving the context ring should close the readout");
+            }
+            Invoke(main, "UsageTriggerClick", null, null);
+            Pump(40);
+            Assert(popup.IsOpen, "clicking the context ring should pin the readout open");
+            Invoke(main, "UsageTriggerClick", null, null);
+            Pump(40);
+            Assert(!popup.IsOpen, "clicking the context ring again should release the readout");
             render.Invoke(main, new[] { EntryFor(1, null) });
-            Assert(Text("UsageVolume") == "Token — · 缓存命中 —" && Text("UsageContext") == "上下文 —",
+            Assert(Text("UsageVolume") == "Token — · 缓存命中 —" && Text("UsageContextValue") == "—" &&
+                   Text("UsageCacheValue") == "—",
                 "missing usage must not reuse another task's counts or show a false zero");
-            var heightWithUsage = composer.ActualHeight;
             render.Invoke(main, new object?[] { null });
             Pump(240);
-            Assert(bar.Visibility == Visibility.Collapsed && composer.ActualHeight < heightWithUsage,
-                "an empty coach composer should not reserve a usage row");
+            Assert(usageSlot.Visibility == Visibility.Collapsed && !popup.IsOpen && notice.IsVisible &&
+                   activityPanel.Visibility == Visibility.Collapsed && volumePanel.Visibility == Visibility.Collapsed,
+                "an empty state should hide the metrics and the context ring but keep the AI notice");
         }
         finally
         {

@@ -186,6 +186,8 @@ public partial class MainWindow : Window
     private StudyReminders? reminders;
     private readonly DispatcherTimer reminderTimer = new() { Interval = TimeSpan.FromSeconds(20) };
     private readonly DispatcherTimer offlineTimer = new() { Interval = TimeSpan.FromSeconds(1) };
+    private readonly DispatcherTimer usageHideTimer = new() { Interval = TimeSpan.FromMilliseconds(140) };
+    private bool usagePinned;
     private int offlineGeneration, offlineTicks;
     private bool checkingLease;
     private SuggestionSettings suggestionSettings = new(true);
@@ -255,6 +257,8 @@ public partial class MainWindow : Window
         PermissionMenu.Dismissed += ClosePermissions;
         Deactivated += (_, _) => ClosePermissions();
         Deactivated += (_, _) => CloseQuoteBar();
+        usageHideTimer.Tick += (_, _) => HideUsagePopupIfIdle();
+        Deactivated += (_, _) => CloseUsagePopup();
         Answer.SelectionSettled += AnswerSelectionSettled;
         PreviewMouseDown += WindowPreviewMouseDown;
         PreviewMouseDown += (_, _) =>
@@ -1114,6 +1118,7 @@ public partial class MainWindow : Window
         var index = Modes.Children.IndexOf((RadioButton)sender);
         mode = Options[index];
         CloseQuoteBar();
+        CloseUsagePopup();
         if (previous != index)
         {
             if (!Conversational) ClearPendingAttachments();
@@ -1182,6 +1187,7 @@ public partial class MainWindow : Window
     {
         ClosePermissions();
         CloseQuoteBar();
+        CloseUsagePopup();
         newChatAccess = CoachAccess.Ask;
         ClearAllSuggestions();
         ShowTasks();
@@ -1238,25 +1244,65 @@ public partial class MainWindow : Window
         QuoteBar.IsOpen = false;
     }
 
-    // The floating bar lives in its own popup tree, so any click that reaches the window is outside it.
+    // 浮层各自在独立的弹层树里，所以任何到达窗口的点击都在它外面。
     private void WindowPreviewMouseDown(object sender, MouseButtonEventArgs e)
     {
-        if (!QuoteBar.IsOpen || IsInsideQuoteBar(e.OriginalSource)) return;
-        CloseQuoteBar();
+        if (QuoteBar.IsOpen && !IsInsidePopup(e.OriginalSource, QuoteBar)) CloseQuoteBar();
+        // The context ring toggles itself, so only clicks elsewhere dismiss a pinned readout.
+        if (UsagePopup.IsOpen && !IsInsidePopup(e.OriginalSource, UsagePopup) &&
+            !IsInsideElement(e.OriginalSource, UsageTrigger)) CloseUsagePopup();
     }
 
-    private bool IsInsideQuoteBar(object? source)
+    private static bool IsInsidePopup(object? source, System.Windows.Controls.Primitives.Popup popup) =>
+        IsInsideElement(source, popup.Child);
+
+    private static bool IsInsideElement(object? source, DependencyObject? target)
     {
+        if (target == null) return false;
         var node = source as DependencyObject;
         while (node != null)
         {
-            if (ReferenceEquals(node, QuoteBar.Child)) return true;
+            if (ReferenceEquals(node, target)) return true;
             DependencyObject? parent = null;
             if (node is Visual) parent = VisualTreeHelper.GetParent(node);
             parent ??= LogicalTreeHelper.GetParent(node);
             node = parent;
         }
         return false;
+    }
+
+    // 上下文窗口与缓存命中率放在模型选择旁：悬停圆环即见两行数值，点击可固定。
+    private void UsageTriggerEnter(object sender, MouseEventArgs e)
+    {
+        usageHideTimer.Stop();
+        UsagePopup.IsOpen = true;
+    }
+
+    private void UsageTriggerLeave(object sender, MouseEventArgs e) => usageHideTimer.Start();
+
+    private void UsageSurfaceEnter(object sender, MouseEventArgs e) => usageHideTimer.Stop();
+
+    private void UsageSurfaceLeave(object sender, MouseEventArgs e) => usageHideTimer.Start();
+
+    private void UsageTriggerClick(object sender, RoutedEventArgs e)
+    {
+        usagePinned = !usagePinned;
+        usageHideTimer.Stop();
+        UsagePopup.IsOpen = usagePinned;
+    }
+
+    private void HideUsagePopupIfIdle()
+    {
+        usageHideTimer.Stop();
+        if (usagePinned || UsageTrigger.IsMouseOver || UsageSurface.IsMouseOver) return;
+        UsagePopup.IsOpen = false;
+    }
+
+    private void CloseUsagePopup()
+    {
+        usageHideTimer.Stop();
+        usagePinned = false;
+        UsagePopup.IsOpen = false;
     }
 
     private void AddSelectionToChat(object sender, RoutedEventArgs e) => InsertQuote(quoted: false);
@@ -2117,8 +2163,15 @@ public partial class MainWindow : Window
 
     private void RenderUsage(Entry? item)
     {
-        UsageBar.Visibility = item == null ? Visibility.Collapsed : Visibility.Visible;
-        if (item == null) return;
+        // The row always stays visible so the AI notice keeps its place at the right of the status;
+        // only the metrics and the context ring beside the model pill need an entry.
+        UsageActivityPanel.Visibility = UsageVolumePanel.Visibility =
+            UsageSlot.Visibility = item != null ? Visibility.Visible : Visibility.Collapsed;
+        if (item == null)
+        {
+            CloseUsagePopup();
+            return;
+        }
 
         var usage = item.Usage;
         var total = usage.TotalTokens;
@@ -2146,13 +2199,16 @@ public partial class MainWindow : Window
 
         var contextText = occupancy is { } ratio ? FormatPercent(ratio)
             : context > 0 ? $"{FormatTokens(context)} tok" : "—";
-        UsageContext.Text = $"上下文 {contextText}";
-        UsageContext.ToolTip = window is { } known
+        var contextDetail = window is { } known
             ? context > 0 ? $"最近一次输入 {FormatTokens(context)} / 窗口 {FormatTokens(known)} tok"
                 : $"上下文窗口 {FormatTokens(known)} tok，当前占用未知"
             : context > 0 ? "仅显示最近一次输入，模型未提供上下文窗口"
             : "未提供上下文用量";
         UsageContextArc.Data = ContextRing(occupancy);
+        UsageContextValue.Text = contextText;
+        UsageCacheValue.Text = cache;
+        // The popup keeps two rows only, so the breakdown stays with assistive tech instead of a tooltip.
+        UsageTrigger.SetValue(AutomationProperties.NameProperty, $"上下文窗口 {contextText}，缓存命中率 {cache}（{contextDetail}）");
     }
 
     private static Geometry? ContextRing(double? occupancy)

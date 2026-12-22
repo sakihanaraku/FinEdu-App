@@ -664,6 +664,45 @@
                             </StackPanel>
                         </Button>
                         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                            <!-- 上下文窗口与缓存命中率：悬停圆环看两行数值，点击可固定。 -->
+                            <Grid x:Name="UsageSlot" Margin="0,0,8,0" VerticalAlignment="Center" Visibility="Collapsed">
+                                <Button x:Name="UsageTrigger" Style="{StaticResource ChatAction}" Width="30" Height="30" Padding="0"
+                                        MouseEnter="UsageTriggerEnter" MouseLeave="UsageTriggerLeave" Click="UsageTriggerClick"
+                                        AutomationProperties.AutomationId="UsageTrigger" AutomationProperties.Name="上下文窗口与缓存命中率">
+                                    <Grid Width="13" Height="13">
+                                        <Ellipse Margin="1" Stroke="{StaticResource Muted}" StrokeThickness="1.4" Opacity="0.35"/>
+                                        <Path x:Name="UsageContextArc" Stroke="{StaticResource Teal}" StrokeThickness="1.4"
+                                              StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                                    </Grid>
+                                </Button>
+                                <Popup x:Name="UsagePopup" Placement="Top" PlacementTarget="{Binding ElementName=UsageTrigger}"
+                                       VerticalOffset="-6" AllowsTransparency="True" StaysOpen="True" PopupAnimation="Fade"
+                                       Focusable="False" AutomationProperties.AutomationId="UsagePopup">
+                                    <Border x:Name="UsageSurface" Background="White" BorderBrush="{StaticResource Line}" BorderThickness="1"
+                                            CornerRadius="12" Padding="16,11" Margin="8"
+                                            MouseEnter="UsageSurfaceEnter" MouseLeave="UsageSurfaceLeave">
+                                        <Border.Effect>
+                                            <DropShadowEffect BlurRadius="16" ShadowDepth="4" Direction="270" Opacity="0.28" Color="#000000"/>
+                                        </Border.Effect>
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <Grid.RowDefinitions>
+                                                <RowDefinition Height="Auto"/>
+                                                <RowDefinition Height="Auto"/>
+                                            </Grid.RowDefinitions>
+                                            <TextBlock Text="上下文窗口" Foreground="{StaticResource Muted}" FontSize="13.5" FontWeight="SemiBold" Margin="0,0,28,6"/>
+                                            <TextBlock x:Name="UsageContextValue" Grid.Column="1" Foreground="{StaticResource Ink}" FontSize="13.5"
+                                                       FontWeight="SemiBold" HorizontalAlignment="Right" Margin="0,0,0,6"/>
+                                            <TextBlock Grid.Row="1" Text="缓存命中率" Foreground="{StaticResource Muted}" FontSize="13.5" FontWeight="SemiBold"/>
+                                            <TextBlock x:Name="UsageCacheValue" Grid.Row="1" Grid.Column="1" Foreground="{StaticResource Ink}" FontSize="13.5"
+                                                       FontWeight="SemiBold" HorizontalAlignment="Right"/>
+                                        </Grid>
+                                    </Border>
+                                </Popup>
+                            </Grid>
                             <local:ModelMenu x:Name="ModelSelector" Margin="0,0,10,0" VerticalAlignment="Center"/>
                             <Button x:Name="ClearButton" Content="清空" Click="ClearInput" BorderThickness="0" Foreground="{StaticResource Muted}" Margin="0,0,8,0"/>
                             <!-- Both actions share one circular slot so the handoff only crossfades
@@ -685,37 +724,35 @@
                 </Grid>
             </Border>
             <!-- UpdateComposer hosts this same bar inside ComposerContent only for the learning coach. -->
-            <Border x:Name="UsageBar" Grid.ColumnSpan="2" Visibility="Collapsed"
+            <Border x:Name="UsageBar" Grid.ColumnSpan="2"
                     Width="{Binding ActualWidth, ElementName=Prompt}" HorizontalAlignment="Center"
                     TextElement.Foreground="{StaticResource Muted}" TextElement.FontSize="11.5"
                     AutomationProperties.AutomationId="UsageBar">
-                <!-- Equal side columns keep the token count centered as the other values change. -->
+                <!-- The metrics group on the left and the AI notice pinned to the right edge, so the
+                     notice keeps its place even while no task is selected. -->
                 <Grid>
                     <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
                         <ColumnDefinition Width="Auto"/>
                         <ColumnDefinition Width="*"/>
                     </Grid.ColumnDefinitions>
-                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Left">
+                    <StackPanel x:Name="UsageActivityPanel" Orientation="Horizontal" HorizontalAlignment="Left" Visibility="Collapsed">
                         <Path Width="13" Height="13" Margin="0,0,6,0" VerticalAlignment="Center" Stretch="Uniform"
                               Stroke="{StaticResource Muted}" StrokeThickness="1.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
                               Data="M3,10 A5,5 0 1 1 11,10 M7,8 L9,5"/>
                         <TextBlock x:Name="UsageActivity" VerticalAlignment="Center" AutomationProperties.AutomationId="UsageActivity"/>
                     </StackPanel>
-                    <StackPanel Grid.Column="1" Orientation="Horizontal" Margin="12,0">
+                    <StackPanel x:Name="UsageVolumePanel" Grid.Column="1" Orientation="Horizontal" Margin="18,0,0,0" Visibility="Collapsed">
                         <Path Width="13" Height="13" Margin="0,0,6,0" VerticalAlignment="Center" Stretch="Uniform"
                               Stroke="{StaticResource Muted}" StrokeThickness="1.2"
                               Data="M2,3 A5,2 0 1 0 12,3 A5,2 0 1 0 2,3 M2,3 V11 A5,2 0 0 0 12,11 V3 M2,7 A5,2 0 0 0 12,7"/>
                         <TextBlock x:Name="UsageVolume" VerticalAlignment="Center" AutomationProperties.AutomationId="UsageVolume"/>
                     </StackPanel>
-                    <StackPanel Grid.Column="2" Orientation="Horizontal" HorizontalAlignment="Right">
-                        <Grid Width="13" Height="13" Margin="0,0,6,0" VerticalAlignment="Center">
-                            <Ellipse Margin="1" Stroke="{StaticResource Muted}" StrokeThickness="1.4" Opacity="0.35"/>
-                            <Path x:Name="UsageContextArc" Stroke="{StaticResource Teal}" StrokeThickness="1.4"
-                                  StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
-                        </Grid>
-                        <TextBlock x:Name="UsageContext" VerticalAlignment="Center" AutomationProperties.AutomationId="UsageContext"/>
-                    </StackPanel>
+                    <TextBlock x:Name="UsageNotice" Grid.Column="2" HorizontalAlignment="Right" VerticalAlignment="Center"
+                               FontSize="11" TextTrimming="CharacterEllipsis"
+                               Text="内容由 AI 生成，请核对关键知识点。提交前请移除学生姓名、联系方式等个人信息。"
+                               ToolTip="内容由 AI 生成，请核对关键知识点。提交前请移除学生姓名、联系方式等个人信息。"
+                               AutomationProperties.AutomationId="UsageNotice"/>
                 </Grid>
             </Border>
             <Border x:Name="ResultArea" Grid.Row="4">
@@ -969,7 +1006,6 @@
             <local:CoachPermissions x:Name="PermissionMenu" Grid.Row="4" Grid.RowSpan="3" Grid.ColumnSpan="2"
                                     Margin="50,0,0,52" VerticalAlignment="Bottom" HorizontalAlignment="Left"
                                     Visibility="Collapsed"/>
-            <TextBlock Grid.Row="8" Grid.ColumnSpan="2" Text="内容由 AI 生成，请核对关键知识点。提交前请移除学生姓名、联系方式等个人信息。" Foreground="{StaticResource Muted}" Margin="0,12,0,0" FontSize="12" TextWrapping="Wrap" TextAlignment="Center"/>
         </Grid>
         <local:StudentWorkspace x:Name="Study" Margin="30,22,30,20" Visibility="Collapsed"/>
         <local:StudyArchiveView x:Name="Archive" Margin="30,22,30,20" Visibility="Collapsed"/>
