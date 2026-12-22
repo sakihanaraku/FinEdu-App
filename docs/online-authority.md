@@ -1,6 +1,6 @@
 # FinEdu 线上授权服务与交付边界
 
-本文说明线上授权服务（Python 参考实现 `authority-py/`，C / MSVC 实现 `authority/`）、`backend/remote_authority.py` 受管适配器，以及如何把
+本文说明线上授权服务（Python 参考实现 `authority_py/`，C / MSVC 实现 `authority/`）、`backend/remote_authority.py` 受管适配器，以及如何把
 [离线授权](offline-auth.md) 的交付边界补成可部署的受管方案。默认本机安装仍是未受管的本机演示模式。
 
 ## 1. 边界与结论
@@ -20,7 +20,7 @@
    │  登录时 OfflineGrants.confirm → RemoteAuthority.subject/confirm
    │  后台轮询 RemoteAuthority.check（撤销通知）
    ▼  HTTPS（回环调试允许 http://127.0.0.1）
-authority-py/service.py  在线授权服务（Python / FastAPI 参考实现，经 authority_py 导入别名包加载）
+authority_py/service.py  在线授权服务（Python / FastAPI 参考实现）
 authority/               在线授权服务（C / MSVC 独立构建入口，核心源码在 server-c/authority/；推荐生产构建）
    │  SQLite 云数据库（用户 / 设备 / 一次性授权码 / 撤销记录 / 审计）
    ▼
@@ -30,13 +30,13 @@ authority/               在线授权服务（C / MSVC 独立构建入口，核�
 另有**统一服务端** `server-c/` 把本授权服务与共享平台服务端整合到同一个进程和端口：授权路由不变，六条 `/sharing/v1/*` 路由使用 `Authorization: Bearer <accessToken>` 鉴权，拒绝以离线许可证访问；批处理 `Start-Server.bat --port 8989` 可直接启动，详见 [server-c/README.md](../server-c/README.md)。
 
 两份实现共用同一 HTTP 契约（§4）、同一令牌格式与同一 SQLite 表结构，可以互换部署、读写同一个数据库
-文件；`authority-py/` 是 Python 参考实现，`authority/` 是用 MSVC 构建的 C 实现入口（仅依赖 Windows 自带
+文件；`authority_py/` 是 Python 参考实现，`authority/` 是用 MSVC 构建的 C 实现入口（仅依赖 Windows 自带
 Winsock/CNG 与运行时的 64 位 `sqlite3.dll`，见 [authority/README.md](../authority/README.md)）。
 
-- **信任锚**：签发密钥是 32 字节 Ed25519 seed（`authority-py/ed25519.py` 纯标准库实现，RFC 8032 向量测试）。桌面端只信任受管部署策略里绑定的公钥；`FINEDU_MANAGED_TRUST_KEY` 必须在受管发行版中固定，策略文件单独被篡改或替换为他人密钥会被拒绝。
+- **信任锚**：签发密钥是 32 字节 Ed25519 seed（`authority_py/ed25519.py` 纯标准库实现，RFC 8032 向量测试）。桌面端只信任受管部署策略里绑定的公钥；`FINEDU_MANAGED_TRUST_KEY` 必须在受管发行版中固定，策略文件单独被篡改或替换为他人密钥会被拒绝。
 - **不传播本机凭据**：设备凭证是每设备随机 256 位密钥，注册时经 HTTPS 发送一次并以 SHA-256 哈希入库；桌面本地以 DPAPI（额外绑定本地账户用户名 + 盐指纹）封装。在线服务永远收不到本机口令、`X-FinEdu-Auth`、DPAPI 信封或模型密钥。
 
-## 3. 云数据库（SQLite；`authority-py/service.py` 与 `server-c/authority/store.c` 共用同一结构）
+## 3. 云数据库（SQLite；`authority_py/service.py` 与 `server-c/authority/store.c` 共用同一结构）
 
 | 表 | 内容 | 安全约束 |
 | --- | --- | --- |
@@ -91,9 +91,9 @@ $env:FINEDU_AUTHORITY_ADMIN_TOKEN = '<至少 16 位随机管理令牌>'
 Python 参考实现（同协议、同数据库结构，便于对照或在本机没有 MSVC 时使用）：
 
 ```powershell
-python -m authority-py keygen --out signing-key.json
+python -m authority_py keygen --out signing-key.json
 $env:FINEDU_AUTHORITY_ADMIN_TOKEN = '<至少 16 位随机管理令牌>'
-python -m authority-py serve --db authority.sqlite3 --key signing-key.json --port 8787
+python -m authority_py serve --db authority.sqlite3 --key signing-key.json --port 8787
 ```
 
 管理端预配（管理令牌只放请求头，勿写入脚本或日志）：
@@ -139,7 +139,7 @@ python -m backend.remote_authority forget --username student   # 仅删除本机
 | `FINEDU_MANAGED_TRUST_KEY` | 受管模式固定信任锚（签发公钥 base64url，必需） |
 | `FINEDU_REQUIRE_MANAGED=1` | 缺少策略时拒绝启动，防止受管发行版静默降级为本机模式 |
 | `FINEDU_AUTHORITY_TIMEOUT` | 适配器 HTTP 超时秒数（默认 8，限制 1–30） |
-| `FINEDU_AUTHORITY_ADMIN_TOKEN` | 仅服务端进程（C 的 `serve` / `python -m authority-py serve`）读取，≥16 字符，不接受命令行传入 |
+| `FINEDU_AUTHORITY_ADMIN_TOKEN` | 仅服务端进程（C 的 `serve` / `python -m authority_py serve`）读取，≥16 字符，不接受命令行传入 |
 | `FINEDU_AUTHORITY_DB` | C 版 `serve` 未传 `--db` 时的数据库路径回退（`--db` 优先） |
 | `SQLITE3_DLL` | 覆盖构建脚本选用与运行时加载的 64 位 `sqlite3.dll` 路径（缺省用 exe 同目录或 Python 安装目录中的 x64 DLL） |
 | `MSVC_DIR` / `WINSDK_VERSION` | 可选：覆盖 `authority/build.ps1` 自动定位到的 MSVC 工具集目录（含 `bin\Hostx64\x64\cl.exe`）/ Windows SDK 版本 |

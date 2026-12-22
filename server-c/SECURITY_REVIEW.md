@@ -143,7 +143,7 @@
   统一服务端共享路由只接受 `accessToken`（离线许可证一律 401），且每次请求通过数据库复核
   设备/用户 active 状态（撤销、禁用立即生效）。离线期间无法即时收到撤销，到期后必须重新联网
   换取新令牌；测试覆盖访问令牌到期 401、重新授权恢复、禁用后 401/403、离线许可证 401。
-  Python 参考服务与 `authority-py/tokens.py` 同步实现并保持互验。
+  Python 参考服务与 `authority_py/tokens.py` 同步实现并保持互验。
 - **P2-02 组织与共享空间**：授权库 `users` 增加 `org`（旧库自动 `ALTER TABLE` 迁移，缺省
   `default`）；`POST /admin/users` 接受可选 `org`（`[A-Za-z0-9][A-Za-z0-9._-]{0,63}`，非法值
   400/422），`/admin/users` 返回 `org`。共享空间映射：`default`→`local`（兼容既有数据），

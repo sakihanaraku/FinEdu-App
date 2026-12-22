@@ -1,7 +1,7 @@
 """Run the FinEdu authority service.
 
-  python -m authority-py keygen --out signing-key.json
-  python -m authority-py serve --db authority.sqlite3 --key signing-key.json --port 8787
+  python -m authority_py keygen --out signing-key.json
+  python -m authority_py serve --db authority.sqlite3 --key signing-key.json --port 8787
 
 Admin routes require the X-Authority-Admin header. Supply its value through the
 FINEDU_AUTHORITY_ADMIN_TOKEN environment variable (never as a command argument).
@@ -75,7 +75,7 @@ def _policy(args) -> int:
 
 
 def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(prog='python -m authority-py')
+    parser = argparse.ArgumentParser(prog='python -m authority_py')
     commands = parser.add_subparsers(dest='command', required=True)
     keygen = commands.add_parser('keygen')
     keygen.add_argument('--out', required=True)

@@ -10,7 +10,7 @@
 #define ST_ERR_ENROLL 3    /* enrollment rejected -> 403 */
 #define ST_ERR_INTERNAL 4  /* database failure -> 500 */
 
-/* Cloud database access layer. Same schema and behaviour as authority-py/service.py. */
+/* Cloud database access layer. Same schema and behaviour as authority_py/service.py. */
 typedef struct {
     void *db;          /* sqlite3* */
     HMODULE module;    /* sqlite3.dll */

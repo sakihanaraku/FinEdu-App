@@ -72,7 +72,7 @@ class UnifiedBridgeTests(unittest.TestCase):
         self.env.update(LOCALAPPDATA=str(self.root), FINEDU_MANAGED_POLICY=str(self.policy),
                         FINEDU_MANAGED_TRUST_KEY=b64url_encode(self.server.key['public']),
                         FINEDU_REQUIRE_MANAGED='1')
-        subprocess.run([sys.executable, '-B', '-m', 'authority-py', 'policy', '--key',
+        subprocess.run([sys.executable, '-B', '-m', 'authority_py', 'policy', '--key',
                         str(self.server.key['path']), '--url', self.server.url, '--out', str(self.policy)],
                        env=self.env, cwd=REPO, check=True, stdout=subprocess.DEVNULL, timeout=10)
         self.authority = RemoteAuthority(issuer=ISSUER, url=self.server.url,

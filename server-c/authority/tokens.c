@@ -1,4 +1,4 @@
-/* Canonical signed tokens (same wire format as authority-py/tokens.py). */
+/* Canonical signed tokens (same wire format as authority_py/tokens.py). */
 #include "tokens.h"
 #include "ed25519.h"
 #include "util.h"

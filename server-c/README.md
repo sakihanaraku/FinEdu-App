@@ -128,7 +128,7 @@ POST /sharing/v1/uploads     Authorization: Bearer <accessToken> ...
   - `server-c/sharing/server.c` 提供外部身份模式与 `server_api.h`
     （`server_ctx_external` / `server_handle_socket`）；旧的本机账户模式与独立
     `finedu_sharing_test_server_c.exe` 行为保持不变。
-  - `server-c/authority_glue.c` 负责加载密钥、启动授权库、按 `authority-py/tokens.py` 的规则
+  - `server-c/authority_glue.c` 负责加载密钥、启动授权库、按 `authority_py/tokens.py` 的规则
     校验许可证令牌并映射身份；`server-c/unified.c` 负责参数、监听、路径分发
     （连接上 `MSG_PEEK` 判断 `/sharing/v1` 前缀）和 60 秒共享临时文件清理线程。
 - **并发与容量**：每连接一个线程，活动连接数受 `max_connections` 上限保护，超限连接不创建

@@ -2,7 +2,7 @@
 
 The service is started as a real subprocess (loopback only) and exercised with
 httpx. Tokens signed by the C build are verified with the independent Python
-implementation in authority-py/tokens.py, and the desktop-side RemoteAuthority
+implementation in authority_py/tokens.py, and the desktop-side RemoteAuthority
 adapter runs against the real process as well.
 """
 from __future__ import annotations

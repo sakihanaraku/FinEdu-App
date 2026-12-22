@@ -4,7 +4,7 @@
 
 ## [未发布]
 
-- **授权服务目录更名**：Python 在线授权参考实现 `authority/` → `authority-py/`，新增薄导入别名包 `authority_py/`（后端与测试改为 `from authority_py...`，命令行改为 `python -m authority-py`）；C / MSVC 独立授权入口 `authority-c/` → `authority/`（构建输出 `authority/build/finedu_authority_c.exe`）。`server-c/authority/` 核心源码、可执行文件名、协议与配置键不变；构建路径、`.gitignore`、文档与注释同步更新。以下历史条目中的旧目录名反映当时的布局。
+- **授权服务目录更名**：Python 在线授权参考实现 `authority/` → `authority_py/`（后端与测试以 `from authority_py...` 导入，命令行改为 `python -m authority_py`）；C / MSVC 独立授权入口 `authority-c/` → `authority/`（构建输出 `authority/build/finedu_authority_c.exe`）。`server-c/authority/` 核心源码、可执行文件名、协议与配置键不变；构建路径、`.gitignore`、文档与注释同步更新。以下历史条目中的旧目录名反映当时的布局。
 
 - 正式在线服务端统一由 `server-c` 构建和发布；独立授权与共享测试入口复用同一套 C 源码。新增 Windows x64 运行包，不包含本机数据或签名密钥。
 
