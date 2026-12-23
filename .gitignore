@@ -14,6 +14,12 @@ authority/build/
 server/build/
 server/data/
 server/sqlite/
+tests/sharing_test_server_c/build/
+
+# Local verification artifacts: offscreen previews, proof screenshots and the
+# temporary local-data sandboxes created by the desktop and UI test runs.
+.runtime/
+finedu-studio-store-*/
 
 # The local auth helper, compiled inference workers, GGUF weights and GPU
 # caches stay untracked; local-ai sources and vendored llama.cpp are tracked.

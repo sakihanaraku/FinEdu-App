@@ -18,8 +18,10 @@ $running = @(Get-Process FinEduApp -ErrorAction SilentlyContinue | Where-Object 
     $_.Path -and $_.Path.StartsWith($repoBin, [System.StringComparison]::OrdinalIgnoreCase) })
 if ($running.Count -gt 0) { throw 'Close the FinEdu instance started from this checkout before testing.' }
 
-$base = Join-Path (Split-Path $repo) ('.finedu-key-tmp\ui-' + [guid]::NewGuid().ToString('N'))
+. (Join-Path $PSScriptRoot 'ui_sandbox.ps1')
+$base = (New-UiSandboxRoot 'finedu-key').FullName
 $data = New-Item -ItemType Directory -Force -Path (Join-Path $base 'data')
+$null = Initialize-UiSandboxFiles $data.FullName
 $sandbox = Join-Path $base 'sandbox'
 if (!$EvidenceDir) { $EvidenceDir = Join-Path $repo 'desktop\obj\key-ui' }
 $EvidenceDir = [IO.Path]::GetFullPath($EvidenceDir)

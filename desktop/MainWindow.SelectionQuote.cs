@@ -9,7 +9,7 @@ namespace FinEduApp;
 
 /// <summary>
 /// Exact text selection inside rendered assistant bubbles, a transient action pill, and one
-/// replaceable pending quote above the existing composer. No second window or UI stack.
+/// replaceable pending quote inline at the start of the existing composer. No second window or UI stack.
 /// The notebook excerpt flow reuses this selection API through
 /// <see cref="CurrentSelectionSnapshot"/>, <see cref="CurrentSelectionFragments"/> and
 /// <see cref="SelectionSnapshotChanged"/>.
@@ -280,7 +280,7 @@ public partial class MainWindow
     private void AddSelectionQuoteClick(object sender, RoutedEventArgs e)
     {
         if (activeSelectionSnapshot is not { } snapshot || snapshot.Text.Length == 0) return;
-        // The card and notice resize the transcript viewport; the resulting layout/scroll events
+        // The quote token and notice resize the transcript viewport; the resulting layout/scroll events
         // must not be mistaken for the reader scrolling away while this toolbar click is handled.
         quoteIgnoreScrollUntil = Environment.TickCount64 + 600;
         if (Selected is not { } entry || snapshot.SourceConversationId != entry.ConversationId)
@@ -354,12 +354,13 @@ public partial class MainWindow
     {
         var quote = pendingQuote;
         var text = quote?.Text ?? "";
+        var excerpt = text.Length == 0 ? "" : System.Text.RegularExpressions.Regex.Replace(text, @"\s+", " ").Trim();
         if (QuoteBar.Visibility == (quote == null ? Visibility.Collapsed : Visibility.Visible) &&
-            QuotePreview.Text == text) return;
+            QuotePreview.Text == excerpt && (quote == null || (QuotePreview.ToolTip as string) == text)) return;
         RunQuoteLayoutChange(() =>
         {
             QuoteBar.Visibility = quote == null ? Visibility.Collapsed : Visibility.Visible;
-            QuotePreview.Text = text;
+            QuotePreview.Text = excerpt;
             QuotePreview.ToolTip = quote == null ? null : text;
             AutomationProperties.SetName(QuotePreview, quote == null ? "" : "已引用：" + text);
         });
@@ -386,7 +387,7 @@ public partial class MainWindow
 
     /// <summary>
     /// Layout changes in the composer alter the conversation viewport. Mark them so the scroll
-    /// handler can tell a real reader scroll from the viewport resizing after a quote card opens.
+    /// handler can tell a real reader scroll from the viewport resizing after the quote chip opens.
     /// </summary>
     private void RunQuoteLayoutChange(Action change)
     {

@@ -9,6 +9,7 @@
     <RootNamespace>QuoteChecks</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="..\TestProfile.cs" Link="TestProfile.cs" />
     <Resource Include="..\..\desktop\Assets\UserAvatar.png" Link="Assets\UserAvatar.png" />
     <ProjectReference Include="..\..\desktop\FinEduApp.csproj" />
   </ItemGroup>

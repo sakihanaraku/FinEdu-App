@@ -12,7 +12,10 @@ $exe = Join-Path $repo 'desktop\bin\Release\net8.0-windows\FinEduApp.exe'
 $repoBin = (Join-Path $repo 'desktop\bin').TrimEnd('\') + '\'
 $running = @(Get-Process FinEduApp -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($repoBin, [System.StringComparison]::OrdinalIgnoreCase) })
 if ($running.Count -gt 0) { throw 'Close FinEdu before testing.' }
-$data = New-Item -ItemType Directory -Path (Join-Path $env:TEMP ("FinEdu-login-" + [guid]::NewGuid()))
+. (Join-Path $PSScriptRoot 'ui_sandbox.ps1')
+$data = New-UiSandboxRoot 'finedu-login'
+# No shared reminder file here on purpose: a registered account must use its own profile copy.
+$null = Initialize-UiSandboxFiles $data.FullName -SkipReminders
 if ($UpdatePreviews) {
     # Seed deterministic test-only demo accounts for screenshot refreshes. This avoids first-run
     # database creation side effects in restricted test environments; no real user data is copied.

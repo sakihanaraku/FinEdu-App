@@ -1,4 +1,4 @@
-﻿using System.Collections.ObjectModel;
+using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Globalization;
 using System.IO;
@@ -2799,6 +2799,9 @@ public partial class MainWindow : Window
         if (!suggestionSettings.Enabled || lifetime.IsCancellationRequested) return null;
         if (!AccountCurrent || !TaskArea.IsVisible || !Prompt.IsEnabled) return null;
         if (Prompt.Text.Length > 0) return null;
+        // A pending quote is already the beginning of the follow-up, so do not draw ghost text
+        // (or the empty-input hint) after the inline quote chip.
+        if (pendingQuote != null) return null;
         if (Selected is not { Dropped: false } entry || entry.Owner != activeAccount) return null;
         if (entry.Active || entry.Pending != null || entry.Info.State != "completed") return null;
         if (entry.SuggestionClosed || entry.Suggestion is not { Length: > 0 }) return null;
@@ -2887,7 +2890,7 @@ public partial class MainWindow : Window
     }
 
     private void UpdateHintVisibility() =>
-        Hint.Visibility = Prompt.Text.Length == 0 && SuggestionLayer.Visibility != Visibility.Visible
+        Hint.Visibility = Prompt.Text.Length == 0 && pendingQuote == null && SuggestionLayer.Visibility != Visibility.Visible
             ? Visibility.Visible : Visibility.Collapsed;
 
     private void ApplySuggestionMetrics()

@@ -48,6 +48,7 @@ internal static class Program
         Console.OutputEncoding = Encoding.UTF8;
         try
         {
+            using var profile = new FinEduTests.TestProfile();
             MotionType.GetMethod("Install", StaticAny)!.Invoke(null, null);
             var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
             app.Resources = LoadAppResources();
@@ -69,6 +70,7 @@ internal static class Program
             Pump(100);
 
             Test("student exact selection, provenance and quote card", StudentSelectionAndQuote);
+            Test("inline quote chip sits before the caret, shows a single-line excerpt and clears in place", InlineQuoteChip);
             Test("toolbar dismiss paths keep the pending quote where required", DismissPaths);
             Test("cancel and replace a single quote while keeping the draft", CancelAndReplace);
             Test("selection over the quote limit is refused without truncation", OverLimit);
@@ -304,11 +306,15 @@ internal static class Program
         // The pill uses the existing teal token and was entered through Motion.
         var teal = (SolidColorBrush)Application.Current.Resources["Teal"];
         Assert(toolbar.Background is SolidColorBrush tb && tb.Color == teal.Color, "toolbar must use the existing teal UI color");
+        // CaptureSelection is dispatched at Background priority; its delay isn't animation time.
+        var deadline = Environment.TickCount64 + 1000;
+        while (toolbar.Opacity <= 0.99 && Environment.TickCount64 < deadline) Pump(16);
+        Assert(toolbar.IsVisible, "toolbar must stay visible after its entry animation");
         Assert(toolbar.Opacity > 0.99, $"toolbar should settle visible through Motion, opacity={toolbar.Opacity:0.00}");
         var add = (Button)s.Main.FindName("AddSelectionQuote")!;
         Assert(!add.Focusable, "toolbar action must not steal selection focus");
 
-        // Add to the conversation: one card above the existing composer, draft untouched, selection retained.
+        // Add to the conversation: one inline chip inside the composer, draft untouched, selection retained.
         var prompt = (TextBox)s.Main.FindName("Prompt")!;
         prompt.Text = "我的草稿：先保留";
         prompt.CaretIndex = prompt.Text.Length;
@@ -316,8 +322,10 @@ internal static class Program
         Pump(160);
         var quoteBar = (Border)s.Main.FindName("QuoteBar")!;
         var preview = (TextBlock)s.Main.FindName("QuotePreview")!;
-        Assert(quoteBar.Visibility == Visibility.Visible, "quote card must appear above the composer");
-        Assert(preview.Text == expected, "quote card must show only the selected plain text, without Markdown syntax");
+        Assert(quoteBar.Visibility == Visibility.Visible, "quote chip must appear inside the composer");
+        Assert(preview.Text == "复利是把前一期的利息也计入本金。 例如，本金 1000 元，年利率 3%。 • 第一年利息是 30 元。 • 每年结算一次。",
+            "quote chip must show a compact single-line plain-text excerpt, without Markdown syntax");
+        Assert((preview.ToolTip as string) == expected, "quote chip tooltip must preserve the exact selected text including newlines");
         Assert(prompt.Text == "我的草稿：先保留", "adding a quote must keep the typed draft");
         Assert(CurrentQuote(s.Main) == expected, "pending quote must equal the exact selection");
         Assert(toolbar.Visibility == Visibility.Visible, "clicking the toolbar action must not drop the selection pill");
@@ -348,6 +356,63 @@ internal static class Program
         Pump(140);
         Assert(CurrentQuote(s.Main) == "复利的关键", "second selection must replace the single pending quote");
         Assert(QuoteCards(s.Main) == 1, "only one quote card may exist above the composer");
+    }
+
+    private static void InlineQuoteChip()
+    {
+        using var s = new UiSession(false);
+        const string answer = "《春之祭》是斯特拉文斯基的芭蕾舞剧。它的节奏强烈而变化多端。";
+        var conv = s.AddConversation("请介绍《春之祭》。",
+            new MsgSpec("user", "请介绍《春之祭》。", "coach", "学习教练", "turn-chip"),
+            new MsgSpec("assistant", answer, "coach", "学习教练", "turn-chip"));
+        s.Select(conv);
+        var view = s.ViewFor(conv, 1);
+        var prompt = (TextBox)s.Main.FindName("Prompt")!;
+        var content = (Grid)s.Main.FindName("ComposerContent")!;
+        s.Main.UpdateLayout();
+        var before = Bounds(prompt, content);
+        SelectAndQuote(s, view, "《春之祭》");
+        s.Main.UpdateLayout();
+        var bar = (Border)s.Main.FindName("QuoteBar")!;
+        var chip = (Button)s.Main.FindName("ClearQuote")!;
+        var preview = (TextBlock)s.Main.FindName("QuotePreview")!;
+        var hint = (TextBlock)s.Main.FindName("Hint")!;
+        var suggestion = (Grid)s.Main.FindName("SuggestionLayer")!;
+        Assert(bar.IsVisible && content.IsAncestorOf(bar), "quote must live inside the existing composer, not above it");
+        var row = VisualTreeHelper.GetParent(bar) as Grid;
+        Assert(row != null && row.IsAncestorOf(prompt) && row.IsAncestorOf((DependencyObject)s.Main.FindName("PromptSurface")!),
+            "quote chip and PromptSurface must share the input row");
+        var qr = Bounds(chip, content);
+        var pr = Bounds(prompt, content);
+        Assert(qr.Width > 0 && qr.Height > 0 && qr.Height <= 32, $"inline quote chip must be compact; got {qr.Width:0.#}x{qr.Height:0.#}");
+        Assert(qr.Top >= -1 && qr.Top <= 2, $"quote chip must sit at the start of the input line; top={qr.Top:0.#}");
+        Assert(pr.Left >= qr.Right + 6, $"typed input must begin just after the chip; chip.right={qr.Right:0.#}, prompt.left={pr.Left:0.#}");
+        Assert(prompt.Text.Length == 0 && preview.Text == "《春之祭》", "the empty draft must start with the selected quote only");
+        Assert(preview.TextWrapping == TextWrapping.NoWrap && preview.TextTrimming == TextTrimming.CharacterEllipsis,
+            "quote preview must stay on one line and ellipsize instead of growing the composer");
+        Assert(hint.Visibility != Visibility.Visible && suggestion.Visibility != Visibility.Visible,
+            "empty-input hint and suggestion ghost must not overlap the inline quote chip");
+        Assert(chip.ToolTip?.ToString() == "移除引用，保留输入草稿", "clicking the whole chip must explain that it removes the quote");
+        Assert(chip.Background is SolidColorBrush chipBrush && chipBrush.Color != ((SolidColorBrush)Application.Current.Resources["Teal"]).Color,
+            "inline quote chip must use its own neutral surface rather than the selection toolbar teal");
+
+        // Typed follow-up text stays independent of the quote; the caret follows the chip.
+        prompt.Text = "它的节奏为什么重要？";
+        prompt.CaretIndex = prompt.Text.Length;
+        prompt.Focus();
+        s.Main.UpdateLayout();
+        Assert(bar.IsVisible && CurrentQuote(s.Main) == "《春之祭》" && prompt.Text == "它的节奏为什么重要？",
+            "typing after an inline quote must keep both the exact quote and the draft");
+        Assert(Bounds(prompt, content).Left >= qr.Right + 6, "typed follow-up must remain to the right of the chip");
+
+        // The whole compact chip is the cancel action; clearing it restores the full-width input.
+        chip.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, chip));
+        Pump(100);
+        s.Main.UpdateLayout();
+        Assert(CurrentQuote(s.Main) == "" && !bar.IsVisible, "clicking the inline chip must remove the quote");
+        Assert(prompt.Text == "它的节奏为什么重要？", "removing the inline quote must keep the typed follow-up");
+        var after = Bounds(prompt, content);
+        Assert(Math.Abs(after.Left - before.Left) <= 1, $"removing the chip must let the input return to full width; before={before.Left:0.#}, after={after.Left:0.#}");
     }
 
     private static void DismissPaths()
@@ -803,6 +868,12 @@ internal static class Program
     private static string CurrentQuote(MainWindow main) => (string)GetProp(main, "CurrentQuoteText")!;
     private static int QuoteCards(MainWindow main) =>
         Descendants<Border>((DependencyObject)main.FindName("TaskArea")!).Count(b => b.Name == "QuoteBar");
+
+    private static Rect Bounds(FrameworkElement element, UIElement relativeTo)
+    {
+        var origin = element.TranslatePoint(new Point(0, 0), relativeTo);
+        return new Rect(origin, new Size(element.ActualWidth, element.ActualHeight));
+    }
 
     private static string RepoRoot()
     {

@@ -1,4 +1,4 @@
-﻿using System.Windows;
+using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Documents;
@@ -36,6 +36,12 @@ public partial class MarkdownView : UserControl
         nameof(Selectable), typeof(bool), typeof(MarkdownView),
         new PropertyMetadata(false, OnRenderPropertyChanged));
 
+    // The user bubble centers its own text inside the bubble. The chat template switches this
+    // to Center for role=user; every other surface keeps the default left alignment.
+    public static readonly DependencyProperty ContentTextAlignmentProperty = DependencyProperty.Register(
+        nameof(ContentTextAlignment), typeof(TextAlignment), typeof(MarkdownView),
+        new PropertyMetadata(TextAlignment.Left, OnContentTextAlignmentChanged));
+
     public string Text
     {
         get => (string)GetValue(TextProperty);
@@ -70,6 +76,12 @@ public partial class MarkdownView : UserControl
     {
         get => (bool)GetValue(SelectableProperty);
         set => SetValue(SelectableProperty, value);
+    }
+
+    public TextAlignment ContentTextAlignment
+    {
+        get => (TextAlignment)GetValue(ContentTextAlignmentProperty);
+        set => SetValue(ContentTextAlignmentProperty, value);
     }
 
     private string? lastSignature;
@@ -331,6 +343,18 @@ public partial class MarkdownView : UserControl
         }
     }
 
+    /// <summary>
+    /// The alignment is a pure layout hint. It is applied to the content that is already on screen
+    /// instead of rebuilding the Markdown, so a bubble that switches alignment never re-parses the
+    /// body and never re-lays out an answer the user is selecting at that moment.
+    /// </summary>
+    private static void OnContentTextAlignmentChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
+    {
+        if (d is not MarkdownView view) return;
+        view.ApplyTextAlignment(view.DocViewer.Document);
+        view.InlineText.TextAlignment = view.ContentTextAlignment;
+    }
+
     private void RenderContent()
     {
         var raw = Text ?? "";
@@ -387,6 +411,7 @@ public partial class MarkdownView : UserControl
                 InlineText.Inlines.Clear();
                 InlineText.Visibility = Visibility.Collapsed;
                 DocViewer.Document = hit.Document;
+                ApplyTextAlignment(hit.Document);
                 DocViewer.Visibility = Visibility.Visible;
                 selectionMap = hit.Map;
                 ScrollToHome();
@@ -409,6 +434,7 @@ public partial class MarkdownView : UserControl
             DocViewer.VerticalScrollBarVisibility = Compact ? ScrollBarVisibility.Disabled : ScrollBarVisibility.Auto;
             var selection = new SelectionBuildContext(LatexPreprocessor.NormalizeMarkdown(raw));
             DocViewer.Document = MarkdownRenderer.BuildDocument(parsed, theme, size, Compact, selection);
+            ApplyTextAlignment(DocViewer.Document);
             selectionMap = selection.Map;
             DocViewer.Visibility = Visibility.Visible;
         }
@@ -428,12 +454,20 @@ public partial class MarkdownView : UserControl
             InlineText.FontSize = size;
             InlineText.Foreground = theme.Text;
             InlineText.LineHeight = 24;
+            InlineText.TextAlignment = ContentTextAlignment;
             InlineText.Inlines.Clear();
             MarkdownRenderer.PopulateInlines(InlineText.Inlines, paragraph.Inline, theme, size);
             InlineText.Visibility = Visibility.Visible;
             return true;
         }
         return false;
+    }
+
+    // Paragraphs, including later batches, inherit alignment from the document.
+    private void ApplyTextAlignment(FlowDocument? document)
+    {
+        if (document != null && document.TextAlignment != ContentTextAlignment)
+            document.TextAlignment = ContentTextAlignment;
     }
 
     // Parse the complete source once so reference links, lists and math keep their context.
@@ -478,6 +512,7 @@ public partial class MarkdownView : UserControl
                 }
                 if (DocViewer.Document == null)
                 {
+                    ApplyTextAlignment(flow);
                     if (flow.Blocks.FirstBlock is { } first)
                         first.Margin = new Thickness(first.Margin.Left, 0, first.Margin.Right, first.Margin.Bottom);
                     InlineText.Visibility = Visibility.Collapsed;
@@ -529,6 +564,7 @@ public partial class MarkdownView : UserControl
         InlineText.FontSize = size;
         InlineText.Foreground = IsError ? theme.Text : (Foreground ?? theme.Text);
         InlineText.LineHeight = Compact ? 24 : 26;
+        InlineText.TextAlignment = ContentTextAlignment;
         var color = (InlineText.Foreground as SolidColorBrush)?.Color ?? theme.Text.Color;
 
         var canAppend = plainStyleKey == styleKey && InlineText.Visibility == Visibility.Visible &&

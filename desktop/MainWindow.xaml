@@ -442,6 +442,38 @@
                 </Setter.Value>
             </Setter>
         </Style>
+        <!-- The pending quote is one compact, inline token at the start of the prompt.
+             Its neutral pill and single-line excerpt match the composer reference; the whole
+             chip removes the quote without touching the draft. -->
+        <Style x:Key="QuoteChip" TargetType="Button">
+            <Setter Property="Background" Value="#F0F2F3"/>
+            <Setter Property="BorderBrush" Value="#E1E6E8"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Foreground" Value="#263238"/>
+            <Setter Property="Padding" Value="8,4,10,4"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="ChipSurface" CornerRadius="14" Padding="{TemplateBinding Padding}"
+                                Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}" SnapsToDevicePixels="True">
+                            <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="ChipSurface" Property="Background" Value="#E4E9EB"/>
+                                <Setter TargetName="ChipSurface" Property="BorderBrush" Value="#D1DADF"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="ChipSurface" Property="Background" Value="#D7E0E4"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
     </Window.Resources>
     <Grid>
         <Grid.ColumnDefinitions><ColumnDefinition x:Name="SidebarColumn" Width="258"/><ColumnDefinition/></Grid.ColumnDefinitions>
@@ -848,28 +880,6 @@
                         <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
                     </Grid.RowDefinitions>
                     <StackPanel Grid.Row="0">
-                        <!-- One replaceable quote card above the composer. It is independent from
-                             the typed draft, attachments and the directed follow-up target. -->
-                        <Border x:Name="QuoteBar" Visibility="Collapsed" Margin="2,0,2,9"
-                                Background="#EAF7F4" BorderBrush="#B7DDD6" BorderThickness="1" CornerRadius="9" Padding="9,6"
-                                AutomationProperties.AutomationId="QuoteBar"
-                                AutomationProperties.Name="已引用文本">
-                            <DockPanel>
-                                <Button x:Name="ClearQuote" DockPanel.Dock="Right" Click="ClearQuoteClick"
-                                        Style="{StaticResource ChatAction}" Padding="7,2" Margin="8,0,0,0"
-                                        Content="取消引用" ToolTip="移除引用，保留输入草稿"
-                                        AutomationProperties.AutomationId="ClearQuote"
-                                        AutomationProperties.Name="取消引用"/>
-                                <Border DockPanel.Dock="Left" Background="{StaticResource Teal}" CornerRadius="5"
-                                        Padding="6,2" Margin="0,1,8,0" VerticalAlignment="Top">
-                                    <TextBlock Text="引用" Foreground="White" FontSize="10.5" FontWeight="SemiBold"/>
-                                </Border>
-                                <TextBlock x:Name="QuotePreview" VerticalAlignment="Center" FontSize="12.5"
-                                           Foreground="#225D55" TextWrapping="Wrap" MaxHeight="40"
-                                           TextTrimming="CharacterEllipsis"
-                                           AutomationProperties.AutomationId="QuotePreview"/>
-                            </DockPanel>
-                        </Border>
                         <TextBlock x:Name="QuoteNotice" Visibility="Collapsed" Margin="2,0,2,8"
                                    FontSize="12" Foreground="#9B4A3D" TextWrapping="Wrap"
                                    AutomationProperties.AutomationId="QuoteNotice"
@@ -948,22 +958,57 @@
                                 </Style.Triggers>
                             </Style>
                         </Grid.Style>
-                        <TextBox x:Name="Prompt" MaxLength="8000" AcceptsReturn="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" BorderThickness="0" FontSize="15" Padding="0,2" TextChanged="PromptChanged" PreviewKeyDown="Shortcut"/>
-                        <TextBlock x:Name="Hint" Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="2,2,12,0" IsHitTestVisible="False"/>
-                        <Grid x:Name="SuggestionLayer" Visibility="Collapsed" ClipToBounds="True"
-                              VerticalAlignment="Top" HorizontalAlignment="Stretch">
-                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="0,2,0,0">
-                                <Button x:Name="SuggestionGhost" Click="AcceptSuggestionClick" Style="{StaticResource SuggestionGhostButton}"
-                                        ToolTip="点击或按 Tab 填入建议"
-                                        AutomationProperties.AutomationId="SuggestionGhost" AutomationProperties.Name="输入建议">
-                                    <TextBlock x:Name="SuggestionGhostText" FontSize="15" Foreground="#7F959B"
-                                               TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
-                                </Button>
-                                <Button x:Name="SuggestionKeycap" Click="AcceptSuggestionClick" Style="{StaticResource SuggestionKeycapButton}"
-                                        Content="Tab 填入" Margin="6,0,0,0" VerticalAlignment="Center"
-                                        ToolTip="按 Tab 或点击填入建议"
-                                        AutomationProperties.AutomationId="SuggestionKeycap" AutomationProperties.Name="Tab 填入"/>
-                            </StackPanel>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <!-- One replaceable quote token sits at the start of the input line, so the
+                             caret and typed follow-up begin immediately after it. It stays independent
+                             from the draft, attachments and the directed follow-up target. -->
+                        <Border x:Name="QuoteBar" Grid.Column="0" Visibility="Collapsed" Margin="0,0,8,0"
+                                HorizontalAlignment="Left" VerticalAlignment="Top" MaxWidth="280"
+                                Background="Transparent" BorderThickness="0" Padding="0"
+                                AutomationProperties.AutomationId="QuoteBar"
+                                AutomationProperties.Name="已引用文本">
+                            <Button x:Name="ClearQuote" Style="{StaticResource QuoteChip}" Click="ClearQuoteClick"
+                                    ToolTip="移除引用，保留输入草稿"
+                                    AutomationProperties.AutomationId="ClearQuote"
+                                    AutomationProperties.Name="取消引用">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <Border Width="16" Height="16" CornerRadius="4" BorderThickness="1.2"
+                                            BorderBrush="#59666D" Background="Transparent" VerticalAlignment="Center">
+                                        <TextBlock Text="T" FontSize="10" FontWeight="Bold" Foreground="#3B484F"
+                                                   HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,-1,0,0"/>
+                                    </Border>
+                                    <TextBlock x:Name="QuotePreview" Grid.Column="1" Margin="6,0,0,0" MaxWidth="232"
+                                               VerticalAlignment="Center" FontSize="13" FontWeight="SemiBold"
+                                               Foreground="#263238" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
+                                               AutomationProperties.AutomationId="QuotePreview"/>
+                                </Grid>
+                            </Button>
+                        </Border>
+                        <Grid x:Name="PromptSurface" Grid.Column="1">
+                            <TextBox x:Name="Prompt" MaxLength="8000" AcceptsReturn="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" BorderThickness="0" FontSize="15" Padding="0,2" TextChanged="PromptChanged" PreviewKeyDown="Shortcut"/>
+                            <TextBlock x:Name="Hint" Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="2,2,12,0" IsHitTestVisible="False"/>
+                            <Grid x:Name="SuggestionLayer" Visibility="Collapsed" ClipToBounds="True"
+                                  VerticalAlignment="Top" HorizontalAlignment="Stretch">
+                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="0,2,0,0">
+                                    <Button x:Name="SuggestionGhost" Click="AcceptSuggestionClick" Style="{StaticResource SuggestionGhostButton}"
+                                            ToolTip="点击或按 Tab 填入建议"
+                                            AutomationProperties.AutomationId="SuggestionGhost" AutomationProperties.Name="输入建议">
+                                        <TextBlock x:Name="SuggestionGhostText" FontSize="15" Foreground="#7F959B"
+                                                   TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                                    </Button>
+                                    <Button x:Name="SuggestionKeycap" Click="AcceptSuggestionClick" Style="{StaticResource SuggestionKeycapButton}"
+                                            Content="Tab 填入" Margin="6,0,0,0" VerticalAlignment="Center"
+                                            ToolTip="按 Tab 或点击填入建议"
+                                            AutomationProperties.AutomationId="SuggestionKeycap" AutomationProperties.Name="Tab 填入"/>
+                                </StackPanel>
+                            </Grid>
                         </Grid>
                     </Grid>
                     <DockPanel Grid.Row="3">
@@ -1146,8 +1191,8 @@
                                 <DataTemplate>
                                     <Border Loaded="BubbleLoaded" x:Name="Bubble" CornerRadius="15" Margin="0,0,0,18">
                                         <StackPanel>
-                                            <StackPanel x:Name="BubbleHeader" Orientation="Horizontal" Margin="0,0,0,6">
-                                                <Border x:Name="ActionTag" Background="#D6F1EA" CornerRadius="6" Padding="7,2" Margin="0,0,6,0">
+                                            <StackPanel x:Name="BubbleHeader" Orientation="Horizontal" Margin="0">
+                                                <Border x:Name="ActionTag" Background="#D6F1EA" CornerRadius="6" Padding="7,2" Margin="0,0,6,6">
                                                     <Border.Style>
                                                         <Style TargetType="Border">
                                                             <Setter Property="Visibility" Value="Visible"/>
@@ -1155,12 +1200,16 @@
                                                                 <DataTrigger Binding="{Binding ActionLabel}" Value="">
                                                                     <Setter Property="Visibility" Value="Collapsed"/>
                                                                 </DataTrigger>
+                                                                <!-- The user's own bubble no longer repeats the action label. -->
+                                                                <DataTrigger Binding="{Binding Role}" Value="user">
+                                                                    <Setter Property="Visibility" Value="Collapsed"/>
+                                                                </DataTrigger>
                                                             </Style.Triggers>
                                                         </Style>
                                                     </Border.Style>
                                                     <TextBlock x:Name="ActionTagText" Text="{Binding ActionLabel}" FontSize="10.5" FontWeight="SemiBold" Foreground="#0B6258"/>
                                                 </Border>
-                                                <Border x:Name="FollowTag" Background="#FFF0CC" CornerRadius="6" Padding="7,2" Margin="0,0,6,0">
+                                                <Border x:Name="FollowTag" Background="#FFF0CC" CornerRadius="6" Padding="7,2" Margin="0,0,6,6">
                                                     <Border.Style>
                                                         <Style TargetType="Border">
                                                             <Setter Property="Visibility" Value="Collapsed"/>
@@ -1173,7 +1222,7 @@
                                                     </Border.Style>
                                                     <TextBlock Text="定向追问" FontSize="10.5" FontWeight="SemiBold" Foreground="#7A5200"/>
                                                 </Border>
-                                                <Border x:Name="TargetTag" Background="#C9EBE4" CornerRadius="6" Padding="7,2" Margin="0,0,6,0">
+                                                <Border x:Name="TargetTag" Background="#C9EBE4" CornerRadius="6" Padding="7,2" Margin="0,0,6,6">
                                                     <Border.Style>
                                                         <Style TargetType="Border">
                                                             <Setter Property="Visibility" Value="Collapsed"/>
@@ -1261,12 +1310,15 @@
                                             <Setter TargetName="MessageActions" Property="Visibility" Value="Collapsed"/>
                                             <Setter TargetName="Bubble" Property="HorizontalAlignment" Value="Right"/>
                                             <Setter TargetName="Bubble" Property="MaxWidth" Value="600"/>
+                                            <Setter TargetName="Bubble" Property="MinWidth" Value="180"/>
                                             <Setter TargetName="Bubble" Property="Padding" Value="13,9"/>
                                             <Setter TargetName="Bubble" Property="Background" Value="{StaticResource Teal}"/>
                                             <Setter TargetName="Bubble" Property="BorderBrush" Value="{StaticResource Teal}"/>
                                             <Setter TargetName="Body" Property="Foreground" Value="White"/>
                                             <Setter TargetName="Body" Property="InvertSurface" Value="True"/>
+                                            <Setter TargetName="Body" Property="ContentTextAlignment" Value="Center"/>
                                             <Setter TargetName="BubbleAttachments" Property="Foreground" Value="White"/>
+                                            <Setter TargetName="BubbleAttachments" Property="TextAlignment" Value="Center"/>
                                         </DataTrigger>
                                         <MultiDataTrigger>
                                             <MultiDataTrigger.Conditions>

@@ -18,8 +18,10 @@ $running = @(Get-Process FinEduApp -ErrorAction SilentlyContinue | Where-Object 
 # SubmissionCheck uses only process-scoped UIA, no global keyboard or mouse events.
 if (!$SubmissionCheck -and $running.Count -gt 0) { throw 'Close the FinEdu instance started from this checkout before testing.' }
 
-$base = Join-Path (Split-Path $repo) ('.finedu-suggest-tmp\ui-' + [guid]::NewGuid().ToString('N'))
+. (Join-Path $PSScriptRoot 'ui_sandbox.ps1')
+$base = (New-UiSandboxRoot 'finedu-suggest').FullName
 $data = New-Item -ItemType Directory -Force -Path (Join-Path $base 'data')
+$null = Initialize-UiSandboxFiles $data.FullName
 $sandbox = Join-Path $base 'sandbox'
 if (!$EvidenceDir) { $EvidenceDir = Join-Path $repo 'desktop\obj\suggestion-ui' }
 $EvidenceDir = [IO.Path]::GetFullPath($EvidenceDir)

@@ -42,6 +42,8 @@ internal static partial class Program
         Console.OutputEncoding = Encoding.UTF8;
         try
         {
+            using var profile = new FinEduTests.TestProfile();
+            Test("desktop settings use the prepared temporary profile", () => SandboxIsolatesLocalData(profile.DataRoot));
             MotionType.GetMethod("Install", AnyStatic)!.Invoke(null, null);
             var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
             // Synthetic Click calls below run outside Dispatcher.Run; install its context so awaited local API continuations return to this UI thread.
@@ -74,6 +76,7 @@ internal static partial class Program
             Test("C: notebook source jump opens the exact original turn; invalid source never jumps elsewhere", NotebookSourceJumpAndInvalidation);
             Test("merge: measured usage and an exact selection quote coexist in the coach composer", MergedUsageAndQuoteCoexist);
             Test("phase 6 visual evidence: real WPF layout rendered in MainWindow to local PNGs", VisualEvidenceScreenshots);
+            Test("user bubble drops the action tag and centers the typed text; assistant stays left aligned", UserBubbleDropsActionTagAndCentersText);
             shell.Close();
             app.Shutdown();
         }
@@ -1140,6 +1143,58 @@ internal static partial class Program
         }
         foreach (var file in Directory.GetFiles(shots, "*.png"))
             Assert(new FileInfo(file).Length > 10000, "rendered screenshot unexpectedly empty: " + Path.GetFileName(file));
+    }
+
+    /// <summary>
+    /// 用户气泡不再重复动作标签，并把输入文字在气泡内居中；助手气泡保持原有的左对齐标签。
+    /// </summary>
+    private static void UserBubbleDropsActionTagAndCentersText()
+    {
+        using var s = new UiSession(false);
+        var conv = s.AddConversation("请解释复利",
+            new MsgSpec("user", "请解释复利", "coach", "学习教练", "turn-1"),
+            new MsgSpec("assistant", "复利是把利息计入本金。", "coach", "学习教练", "turn-1"));
+        s.Select(conv);
+        var list = (ItemsControl)s.Main.FindName("ConversationList")!;
+        list.UpdateLayout();
+        s.Main.UpdateLayout();
+        var userContainer = list.ItemContainerGenerator.ContainerFromIndex(0) as DependencyObject;
+        var assistantContainer = list.ItemContainerGenerator.ContainerFromIndex(1) as DependencyObject;
+        Assert(userContainer != null && assistantContainer != null, "conversation bubbles were not generated");
+        var userTag = Descendants<Border>(userContainer!).FirstOrDefault(b => b.Name == "ActionTag");
+        var assistantTag = Descendants<Border>(assistantContainer!).FirstOrDefault(b => b.Name == "ActionTag");
+        Assert(userTag != null && assistantTag != null, "the action tag controls are missing");
+        Assert(userTag!.Visibility == Visibility.Collapsed, "the user bubble must not repeat the action label");
+        Assert(assistantTag!.Visibility == Visibility.Visible, "the assistant bubble keeps its action label");
+
+        var userView = s.ViewFor(conv, 0, requireSelection: false);
+        Assert(userView.ContentTextAlignment == TextAlignment.Center, "the user text must be centered inside the bubble");
+        var inline = (TextBlock)userView.FindName("InlineText")!;
+        Assert(inline.TextAlignment == TextAlignment.Center, "the compact user text must be centered");
+        var assistantView = s.ViewFor(conv, 1);
+        Assert(assistantView.ContentTextAlignment == TextAlignment.Left, "the assistant text must stay left aligned");
+
+        var bubble = Descendants<Border>(userContainer!).First(b => b.Name == "Bubble");
+        Assert(bubble.ActualWidth >= 180, "the user bubble must keep room for the centered text");
+        var header = Descendants<StackPanel>(userContainer!).First(p => p.Name == "BubbleHeader");
+        Assert(header.ActualHeight <= 0.5, "an empty bubble header must not leave a gap above the text");
+
+        userView.Text = "第一段。\n\n第二段。";
+        var document = ((FlowDocumentScrollViewer)userView.FindName("DocViewer")!).Document!;
+        var paragraphs = document.Blocks.OfType<Paragraph>().ToArray();
+        Assert(paragraphs.Length == 2 && paragraphs.All(p => p.TextAlignment == TextAlignment.Center),
+            "multi-paragraph input must be centered");
+        userView.ContentTextAlignment = TextAlignment.Left;
+        Assert(paragraphs.All(p => p.TextAlignment == TextAlignment.Left), "reused content must reset alignment");
+    }
+
+    private static void SandboxIsolatesLocalData(string expectedRoot)
+    {
+        var dataRoot = BackendType.GetProperty("DataRoot", AnyStatic)!.GetValue(null) as string;
+        Assert(string.Equals(dataRoot, expectedRoot, StringComparison.OrdinalIgnoreCase),
+            "the local data root must point into the sandbox, not the real profile");
+        foreach (var file in new[] { "student-reminders.json", "suggestion-settings.json", "login-history.json", "login-settings.json" })
+            Assert(File.Exists(Path.Combine(expectedRoot, file)), $"missing temporary setting: {file}");
     }
 
     private static void PrepareVisibleShot(MainWindow main)

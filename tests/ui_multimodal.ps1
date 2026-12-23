@@ -18,10 +18,12 @@ if ($EvidenceDir) {
     $EvidenceDir = [IO.Path]::GetFullPath($EvidenceDir)
     $null = New-Item -ItemType Directory -Force -Path $EvidenceDir
 }
-$base = Join-Path (Split-Path $repo) ('.finedu-mm-tmp\ui-' + [guid]::NewGuid().ToString('N'))
+. (Join-Path $PSScriptRoot 'ui_sandbox.ps1')
+$base = (New-UiSandboxRoot 'finedu-mm').FullName
 
 function Start-TestApp([string]$suffix = '') {
     $data = New-Item -ItemType Directory -Force -Path (Join-Path $base "data$suffix")
+    $null = Initialize-UiSandboxFiles $data.FullName
     $sandbox = Join-Path $base "sandbox$suffix"
     $null = New-Item -ItemType Directory -Path "$sandbox\backend", "$sandbox\.venv\Scripts" -Force
     Copy-Item (Split-Path $exe) "$sandbox\bin" -Recurse
