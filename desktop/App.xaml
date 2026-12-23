@@ -94,13 +94,29 @@
                 </MultiDataTrigger>
             </Style.Triggers>
         </Style>
+        <!-- ============================================================================
+             One button language for every window.
+
+             Windows never re-declare padding, border, radius or hover colours on a
+             button: they pick a variant (Primary / Secondary / Quiet / Ghost / Danger)
+             and a size (default / Compact) from this list. The template is shared, so
+             Motion's hover / press feedback (surface dim + 1.012 / 0.972 scale) reaches
+             every button in every window.
+
+             Size scale  : default 13.5pt / padding 14,9      compact 12.5pt / 10,6
+             Shape scale : corner radius 8 everywhere
+             ============================================================================ -->
         <Style TargetType="Button">
             <Setter Property="Cursor" Value="Hand"/>
-            <Setter Property="BorderBrush" Value="{StaticResource Line}"/>
-            <Setter Property="BorderThickness" Value="1"/>
-            <Setter Property="Padding" Value="15,8"/>
+            <Setter Property="FontSize" Value="13.5"/>
             <Setter Property="Foreground" Value="{StaticResource Ink}"/>
             <Setter Property="Background" Value="White"/>
+            <Setter Property="BorderBrush" Value="{StaticResource Line}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="14,9"/>
+            <Setter Property="HorizontalContentAlignment" Value="Center"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="SnapsToDevicePixels" Value="True"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
@@ -112,12 +128,370 @@
                     </ControlTemplate>
                 </Setter.Value>
             </Setter>
+            <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                    <Setter Property="Background" Value="#F2F8F7"/>
+                    <Setter Property="BorderBrush" Value="#9CCFC3"/>
+                </Trigger>
+                <Trigger Property="IsPressed" Value="True">
+                    <Setter Property="Background" Value="#E6F1EF"/>
+                    <Setter Property="BorderBrush" Value="#7FBFB1"/>
+                </Trigger>
+            </Style.Triggers>
         </Style>
+
+        <!-- Rounded input style shared by every view (single-line, multiline and overlay fields). -->
+        <Style x:Key="FieldTextBox" TargetType="TextBox">
+            <Setter Property="Foreground" Value="{StaticResource Ink}"/>
+            <Setter Property="Background" Value="#F7FBFA"/>
+            <Setter Property="BorderBrush" Value="#B9D8D1"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CaretBrush" Value="{StaticResource Teal}"/>
+            <Setter Property="SelectionBrush" Value="#7CCFC3"/>
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="TextBox">
+                        <Border x:Name="Surface" CornerRadius="9" Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}"
+                                SnapsToDevicePixels="True">
+                            <ScrollViewer x:Name="PART_ContentHost" Focusable="False"
+                                          HorizontalScrollBarVisibility="Hidden"
+                                          VerticalScrollBarVisibility="{TemplateBinding VerticalScrollBarVisibility}"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Surface" Property="BorderBrush" Value="#5BAEA2"/>
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocusWithin" Value="True">
+                                <Setter TargetName="Surface" Property="BorderBrush" Value="#168C80"/>
+                                <Setter TargetName="Surface" Property="Background" Value="White"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.55"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Surface family: neutral fill + hairline border. -->
+        <Style TargetType="Button" x:Key="Secondary" BasedOn="{StaticResource {x:Type Button}}"/>
+        <Style TargetType="Button" x:Key="SecondaryCompact" BasedOn="{StaticResource Secondary}">
+            <Setter Property="FontSize" Value="12.5"/>
+            <Setter Property="Padding" Value="10,6"/>
+        </Style>
+
+        <!-- Primary family: teal fill, the single accent for the main action. -->
         <Style TargetType="Button" x:Key="Primary" BasedOn="{StaticResource {x:Type Button}}">
             <Setter Property="Background" Value="{StaticResource Teal}"/>
             <Setter Property="Foreground" Value="White"/>
             <Setter Property="BorderThickness" Value="0"/>
             <Setter Property="FontWeight" Value="SemiBold"/>
+            <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                    <Setter Property="Background" Value="#0B7C71"/>
+                </Trigger>
+                <Trigger Property="IsPressed" Value="True">
+                    <Setter Property="Background" Value="#00443D"/>
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+        <Style TargetType="Button" x:Key="PrimaryCompact" BasedOn="{StaticResource Primary}">
+            <Setter Property="FontSize" Value="12.5"/>
+            <Setter Property="Padding" Value="12,7"/>
+        </Style>
+        <Style TargetType="Button" x:Key="PrimaryLarge" BasedOn="{StaticResource Primary}">
+            <Setter Property="FontSize" Value="14"/>
+            <Setter Property="Padding" Value="22,11"/>
+        </Style>
+
+        <!-- Quiet family: tinted surface for low-emphasis actions. -->
+        <Style TargetType="Button" x:Key="Quiet" BasedOn="{StaticResource {x:Type Button}}">
+            <Setter Property="Background" Value="#F2FAF8"/>
+            <Setter Property="BorderBrush" Value="#B9D8D4"/>
+            <Setter Property="Foreground" Value="{StaticResource Teal}"/>
+            <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                    <Setter Property="Background" Value="#E4F4EF"/>
+                    <Setter Property="BorderBrush" Value="#8FC8BE"/>
+                </Trigger>
+                <Trigger Property="IsPressed" Value="True">
+                    <Setter Property="Background" Value="#D8EDE7"/>
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+        <Style TargetType="Button" x:Key="QuietCompact" BasedOn="{StaticResource Quiet}">
+            <Setter Property="FontSize" Value="12.5"/>
+            <Setter Property="Padding" Value="10,6"/>
+        </Style>
+
+        <!-- Ghost family: text-only actions. -->
+        <Style TargetType="Button" x:Key="Ghost" BasedOn="{StaticResource {x:Type Button}}">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Foreground" Value="{StaticResource Teal}"/>
+            <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                    <Setter Property="Background" Value="#EAF6F3"/>
+                </Trigger>
+                <Trigger Property="IsPressed" Value="True">
+                    <Setter Property="Background" Value="#D6EDE7"/>
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+        <Style TargetType="Button" x:Key="GhostCompact" BasedOn="{StaticResource Ghost}">
+            <Setter Property="FontSize" Value="12.5"/>
+            <Setter Property="Padding" Value="9,5"/>
+        </Style>
+
+        <!-- Danger family: destructive actions keep the same shape, only the colour changes. -->
+        <Style TargetType="Button" x:Key="Danger" BasedOn="{StaticResource {x:Type Button}}">
+            <Setter Property="Background" Value="#FFF8F5"/>
+            <Setter Property="BorderBrush" Value="#EBC7BD"/>
+            <Setter Property="Foreground" Value="#A03B24"/>
+            <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                    <Setter Property="Background" Value="#FCEAE3"/>
+                    <Setter Property="BorderBrush" Value="#DDA694"/>
+                </Trigger>
+                <Trigger Property="IsPressed" Value="True">
+                    <Setter Property="Background" Value="#F7D8CC"/>
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+        <Style TargetType="Button" x:Key="DangerCompact" BasedOn="{StaticResource Danger}">
+            <Setter Property="FontSize" Value="12.5"/>
+            <Setter Property="Padding" Value="10,6"/>
+        </Style>
+
+        <!-- Warning family: amber accent for state that needs attention. -->
+        <Style TargetType="Button" x:Key="Warning" BasedOn="{StaticResource {x:Type Button}}">
+            <Setter Property="Background" Value="#FFF6E1"/>
+            <Setter Property="BorderBrush" Value="#EAD1A7"/>
+            <Setter Property="Foreground" Value="#90520B"/>
+            <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                    <Setter Property="Background" Value="#FFEFCD"/>
+                    <Setter Property="BorderBrush" Value="#DDBE8C"/>
+                </Trigger>
+                <Trigger Property="IsPressed" Value="True">
+                    <Setter Property="Background" Value="#FBE6BA"/>
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+
+        <!-- Icon family: square, borderless, used for toolbar glyphs. -->
+        <Style TargetType="Button" x:Key="IconAction" BasedOn="{StaticResource {x:Type Button}}">
+            <Setter Property="Width" Value="32"/>
+            <Setter Property="Height" Value="32"/>
+            <Setter Property="Padding" Value="0"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Foreground" Value="{StaticResource Muted}"/>
+            <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                    <Setter Property="Background" Value="#EAF6F3"/>
+                    <Setter Property="Foreground" Value="{StaticResource Teal}"/>
+                </Trigger>
+                <Trigger Property="IsPressed" Value="True">
+                    <Setter Property="Background" Value="#D6EDE7"/>
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+
+        <!-- Light navigation rows: vertical link lists (e.g. the study archive tabs). -->
+        <Style TargetType="Button" x:Key="NavRow" BasedOn="{StaticResource {x:Type Button}}">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Foreground" Value="{StaticResource Ink}"/>
+            <Setter Property="HorizontalContentAlignment" Value="Left"/>
+            <Setter Property="FontSize" Value="13.5"/>
+            <Setter Property="Padding" Value="12,8"/>
+            <Setter Property="Margin" Value="0,0,0,3"/>
+            <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                    <Setter Property="Background" Value="#F2F8F7"/>
+                    <Setter Property="Foreground" Value="{StaticResource Teal}"/>
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+
+        <!-- Inline chat actions: the quietest button in the system. -->
+        <Style TargetType="Button" x:Key="ChatAction" BasedOn="{StaticResource GhostCompact}">
+            <Setter Property="Foreground" Value="{StaticResource Muted}"/>
+            <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                    <Setter Property="Foreground" Value="{StaticResource Teal}"/>
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+
+        <!-- Floating selection toolbar (text sits on the answer bubble). -->
+        <Style TargetType="Button" x:Key="SelectionAction" BasedOn="{StaticResource {x:Type Button}}">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Foreground" Value="White"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Padding" Value="10,5"/>
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Focusable" Value="False"/>
+            <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                    <Setter Property="Background" Value="#1FFFFFFF"/>
+                </Trigger>
+                <Trigger Property="IsPressed" Value="True">
+                    <Setter Property="Opacity" Value="0.78"/>
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+
+        <!-- Dark sidebar family (used on the teal sidebar background). -->
+        <Style TargetType="Button" x:Key="SidebarLink" BasedOn="{StaticResource {x:Type Button}}">
+            <Setter Property="Background" Value="#21474E"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Foreground" Value="#96E6CC"/>
+            <Setter Property="FontSize" Value="11"/>
+            <Setter Property="Padding" Value="8,3"/>
+            <Setter Property="Focusable" Value="False"/>
+        </Style>
+        <Style TargetType="Button" x:Key="SidebarToolButton" BasedOn="{StaticResource {x:Type Button}}">
+            <Setter Property="Background" Value="#21474E"/>
+            <Setter Property="BorderBrush" Value="#3D777B"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Foreground" Value="#C8F1E8"/>
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Padding" Value="8,5"/>
+            <Setter Property="Focusable" Value="False"/>
+            <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                    <Setter Property="Background" Value="#2A6265"/>
+                    <Setter Property="BorderBrush" Value="#6FC7B9"/>
+                    <Setter Property="Foreground" Value="White"/>
+                </Trigger>
+                <Trigger Property="IsEnabled" Value="False">
+                    <Setter Property="Opacity" Value="0.55"/>
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+        <Style TargetType="Button" x:Key="SidebarSolid" BasedOn="{StaticResource {x:Type Button}}">
+            <Setter Property="Background" Value="#21474E"/>
+            <Setter Property="BorderBrush" Value="#315860"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Foreground" Value="#C8F1E8"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Focusable" Value="False"/>
+            <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                    <Setter Property="Background" Value="#2A6265"/>
+                    <Setter Property="BorderBrush" Value="#6FC7B9"/>
+                    <Setter Property="Foreground" Value="White"/>
+                </Trigger>
+                <Trigger Property="IsPressed" Value="True">
+                    <Setter Property="Background" Value="#1B3B41"/>
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+        <Style TargetType="Button" x:Key="SidebarPrimary" BasedOn="{StaticResource {x:Type Button}}">
+            <Setter Property="Background" Value="#96E6CC"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Foreground" Value="#12312F"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Focusable" Value="False"/>
+            <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                    <Setter Property="Background" Value="#B4EDDB"/>
+                </Trigger>
+                <Trigger Property="IsPressed" Value="True">
+                    <Setter Property="Background" Value="#7FD8BC"/>
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+        <Style TargetType="Button" x:Key="SidebarNotice" BasedOn="{StaticResource {x:Type Button}}">
+            <Setter Property="Background" Value="#21474E"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Foreground" Value="#96E6CC"/>
+            <Setter Property="Focusable" Value="False"/>
+            <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                    <Setter Property="Background" Value="#2A6265"/>
+                </Trigger>
+                <Trigger Property="IsPressed" Value="True">
+                    <Setter Property="Background" Value="#1B3B41"/>
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+
+        <!-- ============================================================================
+             Selection family: the controls that sit next to buttons speak the same
+             language - same accent, same hover surface, same radius scale.
+             ============================================================================ -->
+        <!-- Segmented switch: one text segment inside a row of peers. -->
+        <Style TargetType="RadioButton" x:Key="Segment">
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Foreground" Value="{StaticResource Muted}"/>
+            <Setter Property="Padding" Value="14,8"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="RadioButton">
+                        <Border x:Name="Surface" Background="Transparent" CornerRadius="8"
+                                Padding="{TemplateBinding Padding}" SnapsToDevicePixels="True">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Surface" Property="Background" Value="#F2F8F7"/>
+                            </Trigger>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Surface" Property="Background" Value="#E7F4F1"/>
+                                <Setter Property="Foreground" Value="{StaticResource Teal}"/>
+                                <Setter Property="FontWeight" Value="SemiBold"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Checkbox: teal accent, rounded box, hover matches the button hover. -->
+        <Style TargetType="CheckBox">
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Foreground" Value="{StaticResource Ink}"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="CheckBox">
+                        <StackPanel Orientation="Horizontal" Background="Transparent">
+                            <Border x:Name="Box" Width="17" Height="17" Background="White"
+                                    BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="4"
+                                    VerticalAlignment="Center" SnapsToDevicePixels="True">
+                                <TextBlock x:Name="Glyph" Text="&#xE73E;" FontFamily="Segoe MDL2 Assets" FontSize="10"
+                                           Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                           Visibility="Collapsed"/>
+                            </Border>
+                            <ContentPresenter Margin="8,0,0,0" VerticalAlignment="Center" RecognizesAccessKey="True"/>
+                        </StackPanel>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Box" Property="BorderBrush" Value="#7FBFB1"/>
+                            </Trigger>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Box" Property="Background" Value="{StaticResource Teal}"/>
+                                <Setter TargetName="Box" Property="BorderBrush" Value="{StaticResource Teal}"/>
+                                <Setter TargetName="Glyph" Property="Visibility" Value="Visible"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+            <Style.Triggers>
+                <Trigger Property="IsEnabled" Value="False">
+                    <Setter Property="Opacity" Value="0.5"/>
+                </Trigger>
+            </Style.Triggers>
         </Style>
     </Application.Resources>
 </Application>

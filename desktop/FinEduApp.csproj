@@ -20,6 +20,8 @@
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="MotionChecks" />
+    <InternalsVisibleTo Include="TeachingChecks" />
+    <InternalsVisibleTo Include="DrawerChecks" />
   </ItemGroup>
   <ItemGroup>
     <Resource Include="Assets\UserAvatar.png" />

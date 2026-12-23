@@ -403,6 +403,10 @@ public partial class MainWindow : Window
         Archive.Back += ShowTasks;
         Sharing.Back += ShowTasks;
         Textbook.Back += ShowTasks;
+        TeachingDesk.Back += ShowTasks;
+        TeachingDesk.StageSelected += TeachingStageSelected;
+        TeachingDesk.PreviewSelectionChanged += OnTeachingPreviewSelectionChanged;
+        FileDrawer.CollapseRequested += CloseFileDrawer;
         Archive.ReminderChanged += SetReminders;
         reminderTimer.Tick += (_, _) => RefreshReminder();
         reminderTimer.Start();
@@ -637,6 +641,7 @@ public partial class MainWindow : Window
         if (Sharing.IsVisible) { ShowTasks(); return; }
         Archive.Close();
         Textbook.Close();
+        TeachingDesk.Close();
         Sharing.Open(service, lifetime.Token);
         EnterPage(Sharing);
     }
@@ -647,6 +652,7 @@ public partial class MainWindow : Window
         if (Textbook.IsVisible) { ShowTasks(); return; }
         Sharing.Close();
         Archive.Close();
+        TeachingDesk.Close();
         Study.Connect(null, lifetime.Token);
         Textbook.Open(service, lifetime.Token, selectedModel?.Id, selectedEffort);
         EnterPage(Textbook);
@@ -658,6 +664,7 @@ public partial class MainWindow : Window
         Sharing.Close();
         Archive.Close();
         Textbook.Close();
+        TeachingDesk.Close();
         Study.Refresh(reloadMemories: true);
         EnterPage(Study);
     }
@@ -667,7 +674,58 @@ public partial class MainWindow : Window
         Sharing.Close();
         Archive.Close();
         Textbook.Close();
+        TeachingDesk.Close();
+        // Teacher's chat timeline is dedicated to open lesson discussion; the three production
+        // stages live on their own workbench pages.
+        if (teacher && mode.Code is "lesson" or "quiz" or "review")
+        {
+            mode = Options[0];
+            syncingTeachingStage = true;
+            try { TutorMode.IsChecked = true; }
+            finally { syncingTeachingStage = false; }
+            UpdateComposer();
+            RefreshInput();
+        }
         EnterPage(TaskArea);
+        if (teacher && Modes.Visibility == Visibility.Visible)
+            Dispatcher.BeginInvoke(new Action(() => PositionModeAccent(false)), DispatcherPriority.Loaded);
+    }
+
+    // ---------------------------------------------------------------- teacher stage workbench
+
+    private bool syncingTeachingStage;
+
+    private void OpenTeachingStage(string stageKey)
+    {
+        if (!AccountCurrent || !teacher || service.Offline) return;
+        ClosePermissions();
+        CloseUsagePopup();
+        DismissSelection();
+        Sharing.Close();
+        Archive.Close();
+        Textbook.Close();
+        Study.Connect(null, lifetime.Token);
+        TeachingDesk.Open(service, lifetime.Token, stageKey, selectedModel?.Id, selectedEffort);
+        EnterPage(TeachingDesk);
+    }
+
+    private void TeachingStageSelected(string stageKey)
+    {
+        var index = TeachingDeskView.NormalizeStage(stageKey) switch
+        {
+            "exercise" => Array.IndexOf(Options, Options.First(o => o.Code == "quiz")),
+            "review" => Array.IndexOf(Options, Options.First(o => o.Code == "review")),
+            _ => Array.IndexOf(Options, Options.First(o => o.Code == "lesson")),
+        };
+        mode = Options[index];
+        syncingTeachingStage = true;
+        try
+        {
+            var radio = (RadioButton)Modes.Children[index];
+            if (radio.IsChecked != true) radio.IsChecked = true;
+        }
+        finally { syncingTeachingStage = false; }
+        PositionModeAccent(false);
     }
 
     /// <summary>
@@ -680,7 +738,7 @@ public partial class MainWindow : Window
         // Clicking an already active page (e.g. ShowTasks on every history selection) must not
         // replay its entrance or restart a reveal that is still in flight.
         var wasVisible = page.Visibility == Visibility.Visible;
-        foreach (var candidate in new FrameworkElement[] { TaskArea, Study, Archive, Sharing, Textbook, NotebookHost })
+        foreach (var candidate in new FrameworkElement[] { TaskArea, Study, Archive, Sharing, Textbook, TeachingDesk, NotebookHost })
         {
             if (ReferenceEquals(candidate, page) || candidate.Visibility != Visibility.Visible) continue;
             candidate.BeginAnimation(UIElement.OpacityProperty, null);
@@ -691,6 +749,7 @@ public partial class MainWindow : Window
             }
             candidate.Visibility = Visibility.Collapsed;
         }
+        if (!ReferenceEquals(page, TaskArea)) CloseHomePopups();
         if (!ReferenceEquals(page, NotebookHost)) NotebookLeave();
         if (!ReferenceEquals(page, TaskArea)) ConversationExportClose();
         if (wasVisible) return;
@@ -746,6 +805,10 @@ public partial class MainWindow : Window
         History.Items.Filter = item => item is Entry row && Owns(row) && CanShow(row.Mode);
         StudyButton.Visibility = ActiveStudent ? Visibility.Visible : Visibility.Collapsed;
         TextbookButton.Visibility = AccountCurrent && teacher && !service.Offline ? Visibility.Visible : Visibility.Collapsed;
+        TutorMode.ToolTip = teacher ? "开放式备课讨论（多轮对话打磨想法；结论可在备课设计中一键导入）" : null;
+        LessonMode.ToolTip = teacher && !service.Offline ? "打开备课设计工作台：教案参数、草稿确认与 Word 导出" : null;
+        QuizMode.ToolTip = teacher && !service.Offline ? "打开练习生成工作台：按教案配套命题与 Word / 试卷图片交付" : null;
+        ReviewMode.ToolTip = teacher && !service.Offline ? "打开作业点评工作台：原题对照、作答图片上传与错因反哺练习" : null;
         Study.Connect(ActiveStudent ? service : null, lifetime.Token);
         StudyNotice.IsEnabled = true;
         reminders = null;
@@ -760,6 +823,7 @@ public partial class MainWindow : Window
         if (signedIn)
         {
             Modes.Visibility = Visibility.Visible;
+            ModeSelectorButton.Visibility = Visibility.Visible;
             ModeAccent.Visibility = Visibility.Visible;
         }
         if (!CanShow(mode))
@@ -780,6 +844,7 @@ public partial class MainWindow : Window
         if (!signedIn)
         {
             Modes.Visibility = Visibility.Collapsed;
+            ModeSelectorButton.Visibility = Visibility.Collapsed;
             ModeAccent.Visibility = Visibility.Collapsed;
         }
         else if (revealModes)
@@ -790,7 +855,66 @@ public partial class MainWindow : Window
         menuEntry = null;
         UpdateComposer();
         Render();
+        SyncFileDrawer();
         if (AccountCurrent) _ = ChatEnsureHistoryLoadedAsync();
+    }
+
+    // ---------------------------------------------------------------- right-side file drawer
+
+    private string drawerAccount = "";
+
+    private void SyncFileDrawer()
+    {
+        if (!AccountCurrent)
+        {
+            drawerAccount = "";
+            FileDrawer.Disconnect();
+            CloseFileDrawer();
+            DrawerToggle.Visibility = Visibility.Collapsed;
+            return;
+        }
+        var root = service.AccountRoot;
+        if (drawerAccount != activeAccount || !FileDrawer.IsConnected ||
+            !string.Equals(FileDrawer.AccountRoot, root, StringComparison.OrdinalIgnoreCase))
+        {
+            drawerAccount = activeAccount ?? "";
+            FileDrawer.Disconnect();
+            FileDrawer.Connect(root);
+            CloseFileDrawer();
+        }
+        DrawerToggle.Visibility = Visibility.Visible;
+    }
+
+    private void ToggleFileDrawer(object sender, RoutedEventArgs e)
+    {
+        if (FileDrawer.IsVisible) CloseFileDrawer();
+        else OpenFileDrawer();
+    }
+
+    internal void OpenFileDrawer()
+    {
+        if (!AccountCurrent) return;
+        SyncFileDrawer();
+        if (!FileDrawer.IsConnected) FileDrawer.Connect(service.AccountRoot);
+        if (FileDrawer.Visibility == Visibility.Visible)
+        {
+            FileDrawer.RefreshView();
+            return;
+        }
+        FileDrawer.Visibility = Visibility.Visible;
+        FileDrawer.RefreshView();
+        DrawerGlyphFlip.ScaleX = -1;
+        DrawerToggle.ToolTip = "收起文件与产物";
+        AutomationProperties.SetName(DrawerToggle, "收起文件与产物");
+        Motion.Enter(FileDrawer, 10, Motion.Page);
+    }
+
+    internal void CloseFileDrawer()
+    {
+        if (FileDrawer.Visibility == Visibility.Visible) FileDrawer.Visibility = Visibility.Collapsed;
+        DrawerGlyphFlip.ScaleX = 1;
+        DrawerToggle.ToolTip = "展开文件与产物";
+        AutomationProperties.SetName(DrawerToggle, "展开文件与产物");
     }
 
     private Task ShowStatusAsync()
@@ -1267,7 +1391,25 @@ public partial class MainWindow : Window
         var index = Modes.Children.IndexOf((RadioButton)sender);
         if (index < 0 || index >= Options.Length) return;
         mode = Options[index];
+        CloseModeDropdown();
+        SyncModeSelectorLabel();
+        if (syncingTeachingStage)
+        {
+            PositionModeAccent(IsLoaded, Motion.Page);
+            return;
+        }
         CloseUsagePopup();
+        // Teacher's 备课设计 / 练习生成 / 作业点评 open dedicated workbench pages (like 教材工作台)
+        // instead of sharing the open chat composer. Student modes keep the original chat timeline.
+        if (!service.Offline && teacher && mode.Code is "lesson" or "quiz" or "review")
+        {
+            OpenTeachingStage(mode.Code);
+            return;
+        }
+        if (TeachingDesk.IsVisible && mode.Code == "tutor")
+        {
+            ShowTasks();
+        }
         if (previous != index)
         {
             // Changing the action only changes the highlight and the mode of the next send.
@@ -1319,11 +1461,21 @@ public partial class MainWindow : Window
 
     private void PositionModeAccent(bool animate, int ms = Motion.Reveal)
     {
-        if (Modes.Visibility != Visibility.Visible) return;
-        var button = (RadioButton)Modes.Children[Array.IndexOf(Options, mode)];
-        if (button.Visibility != Visibility.Visible) return;
-        var center = button.TranslatePoint(new Point(button.ActualWidth / 2, 0), Modes);
-        var target = center.X - ModeAccent.Width / 2;
+        if (ModeAccent.Visibility != Visibility.Visible || !ModeAccent.IsVisible) return;
+        var reference = (UIElement)(ModeAccent.Parent ?? ModeBar);
+        double centerX;
+        if (ModeSelectorButton.IsVisible)
+        {
+            centerX = ModeSelectorButton.TranslatePoint(new Point(ModeSelectorButton.ActualWidth / 2, 0), reference).X;
+        }
+        else
+        {
+            if (Modes.Visibility != Visibility.Visible) return;
+            var button = (RadioButton)Modes.Children[Array.IndexOf(Options, mode)];
+            if (button.Visibility != Visibility.Visible) return;
+            centerX = button.TranslatePoint(new Point(button.ActualWidth / 2, 0), reference).X;
+        }
+        var target = centerX - ModeAccent.Width / 2;
         // Start from the visible position even if the previous slide is still running.
         var from = AccentOffset.X;
         AccentOffset.X = target;
@@ -1803,7 +1955,7 @@ public partial class MainWindow : Window
             welcome ? Visibility.Visible : Visibility.Collapsed;
         ChatExamples.Visibility = welcome && tutor ? Visibility.Visible : Visibility.Collapsed;
         CoachExamples.Visibility = welcome && coach ? Visibility.Visible : Visibility.Collapsed;
-        ChatWelcomeTitle.Visibility = coach || service.Offline ? Visibility.Visible : Visibility.Collapsed;
+        ChatWelcomeTitle.Visibility = !coach || service.Offline ? Visibility.Visible : Visibility.Collapsed;
         CoachWelcomeTitle.Visibility = CoachWelcomeSub.Visibility =
             coach && !service.Offline ? Visibility.Visible : Visibility.Collapsed;
         ActionWelcomeSub.Visibility = !coach && !service.Offline && copy.Caption.Length > 0
@@ -1812,6 +1964,7 @@ public partial class MainWindow : Window
         // The archive lives in the local account directory: an offline student can still read it.
         StudyArchiveButton.Visibility = ActiveStudent && (coach || service.Offline) ? Visibility.Visible : Visibility.Collapsed;
         NotebookButton.Visibility = ActiveStudent && !service.Offline ? Visibility.Visible : Visibility.Collapsed;
+        SyncModeSelectorLabel();
         if (!ActiveStudent && NotebookHost.Visibility == Visibility.Visible)
         {
             NotebookLeave();
@@ -1856,6 +2009,7 @@ public partial class MainWindow : Window
             ? target != null ? $"以{CurrentActionLabel}发送定向追问" : $"以{CurrentActionLabel}发送消息"
             : "提交任务");
         Copy.Style = (Style)FindResource(conversation ? "ChatAction" : typeof(Button));
+        ApplyHomeChrome(welcome, tutor, coach, conversation, signedIn);
     }
 
     private void RefreshInput()
@@ -2243,7 +2397,10 @@ public partial class MainWindow : Window
         // Single-task modes (lesson/quiz/review) get a standalone suggestion too; it only shows
         // once the composer is empty, so an in-progress draft is never overwritten.
         if (wasActive && entry.Info is { State: "completed" } completed)
+        {
             ApplyJobSuggestion(entry, completed);
+            MaybeSaveHomeWorkspaceResult(entry, completed.Answer);
+        }
         if (wasActive && entry.Info is { State: "completed", Drafts.Length: > 0 } && entry.AutoWriteThisTurn &&
             ActiveStudent && pendingAction == "coach")
             SaveDecision(entry, true, automatic: true);
@@ -2267,7 +2424,7 @@ public partial class MainWindow : Window
             ShowTasks();
             if (!chatKeepCurrentActionOnSelect)
             {
-                var selectedMode = ChatActionFor(selectedEntry);
+                var selectedMode = teacher ? ConversationAnchor(selectedEntry.Owner) : ChatActionFor(selectedEntry);
                 var radio = (RadioButton)Modes.Children[Array.IndexOf(Options, selectedMode)];
                 if (radio.IsChecked != true) radio.IsChecked = true;
             }

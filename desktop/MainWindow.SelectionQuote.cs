@@ -22,6 +22,7 @@ public partial class MainWindow
 
     private PendingQuote? pendingQuote;
     private MarkdownView? activeSelectionView;
+    private string? activeWorkbenchStageLabel;
     private TextSelectionSnapshot? activeSelectionSnapshot;
     private MarkdownView? quoteReleaseView;
     private Point quoteReleasePointInView;
@@ -51,8 +52,52 @@ public partial class MainWindow
         };
         TaskArea.IsVisibleChanged += (_, _) =>
         {
-            if (!TaskArea.IsVisible && IsSelectionToolbarVisible) DismissSelection();
+            if (!TaskArea.IsVisible && IsSelectionToolbarVisible && activeWorkbenchStageLabel == null) DismissSelection();
         };
+        TeachingDesk.IsVisibleChanged += (_, _) =>
+        {
+            if (!TeachingDesk.IsVisible && IsSelectionToolbarVisible && activeWorkbenchStageLabel != null) DismissSelection();
+        };
+        TeachingDesk.SizeChanged += (_, _) =>
+        {
+            if (IsSelectionToolbarVisible && activeWorkbenchStageLabel != null) PositionSelectionToolbar();
+        };
+    }
+
+    /// <summary>
+    /// Drag-selecting text on the teacher stage workbench previews reuses the exact same
+    /// floating SelectionToolbar and "添加到对话" quote flow as 备课讨论.
+    /// </summary>
+    private void OnTeachingPreviewSelectionChanged(MarkdownView view, string stageLabel, TextSelectionSnapshot? snapshot)
+    {
+        if (snapshot == null || snapshot.Text.Length == 0)
+        {
+            if (ReferenceEquals(activeSelectionView, view))
+            {
+                DismissSelection(clearLiveSelection: false, notify: false);
+                activeWorkbenchStageLabel = null;
+            }
+            return;
+        }
+        if (!TeachingDesk.IsVisible || !teacher || service.Offline) return;
+
+        snapshot.SourceConversationId = "";
+        snapshot.SourceRole = "assistant";
+        snapshot.SourceTurnId = "";
+        snapshot.SourceActionCode = "";
+        snapshot.SourceActionLabel = stageLabel;
+        snapshot.SourceTurnOrdinal = 0;
+        snapshot.SourceMessageIndex = -1;
+        snapshot.ReplyToTurnId = "";
+        snapshot.IsFollowUp = false;
+
+        activeSelectionView = view;
+        activeWorkbenchStageLabel = stageLabel;
+        activeSelectionSnapshot = snapshot;
+        quoteIgnoreScrollUntil = 0;
+        HideQuoteNotice();
+        ShowSelectionToolbar();
+        SelectionSnapshotChanged?.Invoke(snapshot);
     }
 
     /// <summary>
@@ -101,6 +146,7 @@ public partial class MainWindow
         snapshot.IsFollowUp = message.ReplyToTurnId.Length > 0 || message.FollowMark.Length > 0;
 
         activeSelectionView = view;
+        activeWorkbenchStageLabel = null;
         activeSelectionSnapshot = snapshot;
         quoteIgnoreScrollUntil = 0;
         if (hasQuoteReleasePoint)
@@ -255,6 +301,7 @@ public partial class MainWindow
         var view = activeSelectionView;
         var hadSelection = view != null || activeSelectionSnapshot != null || IsSelectionToolbarVisible;
         activeSelectionView = null;
+        activeWorkbenchStageLabel = null;
         activeSelectionSnapshot = null;
         if (SelectionToolbar.Visibility == Visibility.Visible)
         {
@@ -283,6 +330,24 @@ public partial class MainWindow
         // The quote token and notice resize the transcript viewport; the resulting layout/scroll events
         // must not be mistaken for the reader scrolling away while this toolbar click is handled.
         quoteIgnoreScrollUntil = Environment.TickCount64 + 600;
+        if (activeWorkbenchStageLabel != null)
+        {
+            if (snapshot.Text.Length > QuoteMaxLength)
+            {
+                var warning = $"选中文本 {snapshot.Text.Length} 字，超过单条引用上限 {QuoteMaxLength} 字，未添加。请缩短选区后重试。";
+                TeachingDesk.ShowStatus(warning, true);
+                return;
+            }
+            var text = snapshot.Text;
+            DismissSelection(clearLiveSelection: true, notify: true);
+            ShowTasks();
+            pendingQuote = new PendingQuote(snapshot, text);
+            UpdateQuoteUi();
+            HideQuoteNotice();
+            RefreshInput();
+            Prompt.Focus();
+            return;
+        }
         if (Selected is not { } entry || snapshot.SourceConversationId != entry.ConversationId)
         {
             DismissSelection();

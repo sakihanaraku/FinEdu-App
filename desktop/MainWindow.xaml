@@ -14,41 +14,6 @@
         </Style>
         <!-- Shared light controls for the local notebook, metadata and export overlays.
              Keep the original teal/ink palette and rounded surfaces instead of system chrome. -->
-        <Style x:Key="FieldTextBox" TargetType="TextBox">
-            <Setter Property="Foreground" Value="{StaticResource Ink}"/>
-            <Setter Property="Background" Value="#F7FBFA"/>
-            <Setter Property="BorderBrush" Value="#B9D8D1"/>
-            <Setter Property="BorderThickness" Value="1"/>
-            <Setter Property="CaretBrush" Value="{StaticResource Teal}"/>
-            <Setter Property="SelectionBrush" Value="#7CCFC3"/>
-            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="TextBox">
-                        <Border x:Name="Surface" CornerRadius="9" Background="{TemplateBinding Background}"
-                                BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}"
-                                SnapsToDevicePixels="True">
-                            <ScrollViewer x:Name="PART_ContentHost" Focusable="False"
-                                          HorizontalScrollBarVisibility="Hidden"
-                                          VerticalScrollBarVisibility="{TemplateBinding VerticalScrollBarVisibility}"
-                                          Margin="{TemplateBinding Padding}"/>
-                        </Border>
-                        <ControlTemplate.Triggers>
-                            <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="Surface" Property="BorderBrush" Value="#5BAEA2"/>
-                            </Trigger>
-                            <Trigger Property="IsKeyboardFocusWithin" Value="True">
-                                <Setter TargetName="Surface" Property="BorderBrush" Value="#168C80"/>
-                                <Setter TargetName="Surface" Property="Background" Value="White"/>
-                            </Trigger>
-                            <Trigger Property="IsEnabled" Value="False">
-                                <Setter Property="Opacity" Value="0.55"/>
-                            </Trigger>
-                        </ControlTemplate.Triggers>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
-        </Style>
         <Style x:Key="FieldComboBox" TargetType="ComboBox">
             <Setter Property="Foreground" Value="{StaticResource Ink}"/>
             <Setter Property="Background" Value="#F7FBFA"/>
@@ -155,19 +120,6 @@
                 </Setter.Value>
             </Setter>
         </Style>
-        <Style x:Key="ChatAction" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
-            <Setter Property="Padding" Value="7,5"/>
-            <Setter Property="FontSize" Value="12"/>
-            <Setter Property="BorderThickness" Value="0"/>
-            <Setter Property="Background" Value="Transparent"/>
-            <Setter Property="Foreground" Value="{StaticResource Muted}"/>
-            <Style.Triggers>
-                <Trigger Property="IsMouseOver" Value="True">
-                    <Setter Property="Background" Value="#DDEEEB"/>
-                    <Setter Property="Foreground" Value="{StaticResource Teal}"/>
-                </Trigger>
-            </Style.Triggers>
-        </Style>
         <Style x:Key="ChatSend" TargetType="Button" BasedOn="{StaticResource Primary}">
             <Setter Property="Width" Value="34"/>
             <Setter Property="Height" Value="34"/>
@@ -192,44 +144,107 @@
                 </Setter.Value>
             </Setter>
         </Style>
-        <Style x:Key="SelectionAction" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
-            <Setter Property="Background" Value="Transparent"/>
-            <Setter Property="Foreground" Value="White"/>
-            <Setter Property="BorderThickness" Value="0"/>
-            <Setter Property="Padding" Value="10,5"/>
-            <Setter Property="FontSize" Value="12"/>
-            <Setter Property="FontWeight" Value="SemiBold"/>
-            <Setter Property="Cursor" Value="Hand"/>
-            <Setter Property="Focusable" Value="False"/>
-            <Style.Triggers>
-                <Trigger Property="IsMouseOver" Value="True">
-                    <Setter Property="Background" Value="#1FFFFFFF"/>
-                </Trigger>
-                <Trigger Property="IsPressed" Value="True">
-                    <Setter Property="Opacity" Value="0.78"/>
-                </Trigger>
-            </Style.Triggers>
-        </Style>
+        <!-- Dropdown row for the mode picker options. -->
         <Style TargetType="RadioButton" x:Key="Mode">
-            <Setter Property="Cursor" Value="Hand"/><Setter Property="Margin" Value="0,0,9,0"/>
+            <Setter Property="Cursor" Value="Hand"/><Setter Property="Margin" Value="0,1"/>
+            <Setter Property="FontSize" Value="12.5"/><Setter Property="FontWeight" Value="Normal"/>
+            <Setter Property="Foreground" Value="{StaticResource Ink}"/>
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="RadioButton">
-                        <Border x:Name="Tile" CornerRadius="11" Padding="12,11" BorderThickness="1"
-                                Background="White" BorderBrush="{StaticResource Line}">
-                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
-                                <TextBlock FontFamily="Segoe MDL2 Assets" FontSize="17" Margin="0,2,9,0" Text="{TemplateBinding Tag}"/>
-                                <ContentPresenter/>
+                        <Border x:Name="Tile" CornerRadius="8" Padding="10,0" Height="32" BorderThickness="0"
+                                Background="Transparent" VerticalAlignment="Center">
+                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Left" VerticalAlignment="Center">
+                                <TextBlock FontFamily="Segoe MDL2 Assets" FontSize="13" Margin="0,0,9,0" Text="{TemplateBinding Tag}"
+                                           VerticalAlignment="Center" TextElement.Foreground="{TemplateBinding Foreground}"/>
+                                <ContentPresenter VerticalAlignment="Center"
+                                                  TextElement.Foreground="{TemplateBinding Foreground}"
+                                                  TextElement.FontWeight="{TemplateBinding FontWeight}"/>
                             </StackPanel>
                         </Border>
                         <ControlTemplate.Triggers>
-                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Tile" Property="BorderBrush" Value="#5CAFA4"/></Trigger>
+                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Tile" Property="Background" Value="#EEF7F4"/></Trigger>
                             <Trigger Property="IsChecked" Value="True">
-                                <Setter TargetName="Tile" Property="Background" Value="#DDF3EE"/>
-                                <Setter TargetName="Tile" Property="BorderBrush" Value="{StaticResource Teal}"/>
-                                <Setter Property="Foreground" Value="{StaticResource Teal}"/><Setter Property="FontWeight" Value="Bold"/>
+                                <Setter TargetName="Tile" Property="Background" Value="#E3F2EE"/>
+                                <Setter Property="Foreground" Value="{StaticResource Teal}"/><Setter Property="FontWeight" Value="SemiBold"/>
                             </Trigger>
                         </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <!-- Top-bar 应用 / 编辑 menu buttons and dropdown styles. -->
+        <Style x:Key="TopBarMenuButton" TargetType="Button">
+            <Setter Property="FontSize" Value="12.5"/>
+            <Setter Property="Foreground" Value="{StaticResource Ink}"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+            <Setter Property="WindowChrome.IsHitTestVisibleInChrome" Value="True"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Surface" Background="Transparent" CornerRadius="8" Padding="12,0" Height="28">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Surface" Property="Background" Value="#E8F3F0"/></Trigger>
+                            <Trigger Property="IsPressed" Value="True"><Setter TargetName="Surface" Property="Background" Value="#D8EDE8"/></Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="TopBarContextMenu" TargetType="ContextMenu">
+            <Setter Property="OverridesDefaultStyle" Value="True"/>
+            <Setter Property="HasDropShadow" Value="False"/>
+            <Setter Property="MinWidth" Value="196"/>
+            <Setter Property="FontFamily" Value="Microsoft YaHei UI"/>
+            <Setter Property="FontSize" Value="12.5"/>
+            <Setter Property="Foreground" Value="{StaticResource Ink}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ContextMenu">
+                        <Border Background="White" BorderBrush="#D4E2E3" BorderThickness="1" CornerRadius="10" Padding="5" Margin="2,4,10,10">
+                            <Border.Effect><DropShadowEffect Color="#0B2B30" BlurRadius="18" ShadowDepth="4" Direction="270" Opacity="0.18"/></Border.Effect>
+                            <StackPanel IsItemsHost="True"/>
+                        </Border>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="TopBarMenuItem" TargetType="MenuItem">
+            <Setter Property="Foreground" Value="{StaticResource Ink}"/>
+            <Setter Property="FontSize" Value="12.5"/>
+            <Setter Property="Padding" Value="10,6"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="MenuItem">
+                        <Border x:Name="Row" Background="Transparent" CornerRadius="6" Padding="{TemplateBinding Padding}">
+                            <Grid>
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                <ContentPresenter ContentSource="Header" VerticalAlignment="Center"
+                                                  TextElement.Foreground="{TemplateBinding Foreground}"
+                                                  TextElement.FontSize="{TemplateBinding FontSize}"/>
+                                <TextBlock Grid.Column="1" Text="{TemplateBinding InputGestureText}" Foreground="{StaticResource Muted}"
+                                           FontSize="11.5" Margin="24,0,0,0" VerticalAlignment="Center"/>
+                            </Grid>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsHighlighted" Value="True"><Setter TargetName="Row" Property="Background" Value="#E8F5F1"/></Trigger>
+                            <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Row" Property="Opacity" Value="0.38"/></Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="TopBarSeparator" TargetType="Separator">
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Separator">
+                        <Border Height="1" Background="#E4EEEC" Margin="6,3"/>
                     </ControlTemplate>
                 </Setter.Value>
             </Setter>
@@ -244,12 +259,12 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
-                        <Border x:Name="GhostSurface" Background="Transparent" CornerRadius="4" Padding="0">
+                        <Border x:Name="GhostSurface" Background="Transparent" CornerRadius="8" Padding="0">
                             <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="Left"/>
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="GhostSurface" Property="Background" Value="#F1F7F6"/>
+                                <Setter TargetName="GhostSurface" Property="Background" Value="#F2F8F7"/>
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -268,7 +283,7 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
-                        <Border x:Name="Cap" CornerRadius="5" Background="{TemplateBinding Background}"
+                        <Border x:Name="Cap" CornerRadius="8" Background="{TemplateBinding Background}"
                                 BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}"
                                 Padding="{TemplateBinding Padding}">
                             <TextBlock x:Name="CapText" Text="{TemplateBinding Content}" FontSize="11" FontWeight="SemiBold"
@@ -276,46 +291,17 @@
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="Cap" Property="Background" Value="#DCECEA"/>
-                                <Setter TargetName="Cap" Property="BorderBrush" Value="#9BC3BD"/>
+                                <Setter TargetName="Cap" Property="Background" Value="#EAF6F3"/>
+                                <Setter TargetName="Cap" Property="BorderBrush" Value="#9CCFC3"/>
                                 <Setter TargetName="CapText" Property="Foreground" Value="{StaticResource Teal}"/>
                             </Trigger>
                             <Trigger Property="IsPressed" Value="True">
-                                <Setter TargetName="Cap" Property="Background" Value="#CFE4E1"/>
+                                <Setter TargetName="Cap" Property="Background" Value="#D6EDE7"/>
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
                 </Setter.Value>
             </Setter>
-        </Style>
-        <Style x:Key="SidebarLink" TargetType="Button">
-            <Setter Property="Background" Value="#21474E"/>
-            <Setter Property="BorderThickness" Value="0"/>
-            <Setter Property="Foreground" Value="#96E6CC"/>
-            <Setter Property="FontSize" Value="11"/>
-            <Setter Property="Padding" Value="8,3"/>
-            <Setter Property="Cursor" Value="Hand"/>
-            <Setter Property="Focusable" Value="False"/>
-        </Style>
-        <Style x:Key="SidebarToolButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
-            <Setter Property="Background" Value="#21474E"/>
-            <Setter Property="BorderBrush" Value="#3D777B"/>
-            <Setter Property="BorderThickness" Value="1"/>
-            <Setter Property="Foreground" Value="#C8F1E8"/>
-            <Setter Property="FontSize" Value="12"/>
-            <Setter Property="FontWeight" Value="SemiBold"/>
-            <Setter Property="Padding" Value="8,5"/>
-            <Setter Property="Focusable" Value="False"/>
-            <Style.Triggers>
-                <Trigger Property="IsMouseOver" Value="True">
-                    <Setter Property="Background" Value="#2A6265"/>
-                    <Setter Property="BorderBrush" Value="#6FC7B9"/>
-                    <Setter Property="Foreground" Value="White"/>
-                </Trigger>
-                <Trigger Property="IsEnabled" Value="False">
-                    <Setter Property="Opacity" Value="0.55"/>
-                </Trigger>
-            </Style.Triggers>
         </Style>
         <Style x:Key="ChatMenu" TargetType="ContextMenu">
             <Setter Property="OverridesDefaultStyle" Value="True"/>
@@ -474,6 +460,62 @@
                 </Setter.Value>
             </Setter>
         </Style>
+
+        <Style x:Key="HomeRowButton" TargetType="Button">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderBrush" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Padding" Value="8,6"/>
+            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="RowSurface" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="10" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                              VerticalAlignment="{TemplateBinding VerticalContentAlignment}"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="RowSurface" Property="Background" Value="#EEF7F5"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="HomeSuggestion" TargetType="Button">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Foreground" Value="{StaticResource Ink}"/>
+            <Setter Property="FontSize" Value="13.5"/>
+            <Setter Property="Padding" Value="10,8"/>
+            <Setter Property="Margin" Value="0,0,0,2"/>
+            <Setter Property="HorizontalContentAlignment" Value="Left"/>
+            <Setter Property="HorizontalAlignment" Value="Stretch"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="SuggestionSurface" Background="{TemplateBinding Background}" CornerRadius="10" Padding="{TemplateBinding Padding}">
+                            <Grid>
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                                <TextBlock Text="&#xE82D;" FontFamily="Segoe MDL2 Assets" FontSize="14" Foreground="{StaticResource Teal}" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                                <TextBlock Grid.Column="1" Text="{TemplateBinding Content}" FontSize="13.5" Foreground="{TemplateBinding Foreground}"
+                                           TextWrapping="Wrap" VerticalAlignment="Center"/>
+                            </Grid>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="SuggestionSurface" Property="Background" Value="#EDF7F5"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
     </Window.Resources>
     <Grid>
         <Grid.ColumnDefinitions><ColumnDefinition x:Name="SidebarColumn" Width="258"/><ColumnDefinition/></Grid.ColumnDefinitions>
@@ -494,18 +536,16 @@
                         </Border>
                     </StackPanel>
                 </StackPanel>
-                <Button x:Name="NewTaskButton" Click="NewTask" Margin="0,28,0,10" Height="44" Background="#96E6CC" BorderThickness="0" Padding="0" FontWeight="SemiBold" AutomationProperties.Name="新建任务" ToolTip="新建任务">
+                <Button x:Name="NewTaskButton" Click="NewTask" Margin="0,28,0,10" Height="44" Style="{StaticResource SidebarPrimary}" Padding="0" AutomationProperties.Name="新建任务" ToolTip="新建任务">
                     <Grid>
                         <TextBlock x:Name="NewTaskText" Text="＋   新建任务" VerticalAlignment="Center"/>
                         <TextBlock x:Name="NewTaskGlyph" Text="＋" FontSize="20" HorizontalAlignment="Center" VerticalAlignment="Center" Opacity="0"/>
                     </Grid>
                 </Button>
                 <Button x:Name="SharingButton" Click="ShowSharing" Height="40" Padding="0" Margin="0,0,0,16"
-                        AutomationProperties.Name="共享平台" ToolTip="共享平台 · 文档与技能" Foreground="White">
+                        AutomationProperties.Name="共享平台" ToolTip="共享平台 · 文档与技能">
                     <Button.Style>
-                        <Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
-                            <Setter Property="Background" Value="#21474E"/>
-                            <Setter Property="BorderBrush" Value="#315860"/>
+                        <Style TargetType="Button" BasedOn="{StaticResource SidebarSolid}">
                             <Style.Triggers>
                                 <DataTrigger Binding="{Binding IsVisible, ElementName=Sharing}" Value="True">
                                     <Setter Property="Background" Value="#285B5B"/>
@@ -520,28 +560,7 @@
                         <TextBlock x:Name="SharingLabel" Text="共享平台" Margin="9,0,0,0" FontWeight="SemiBold"/>
                     </StackPanel>
                 </Button>
-                <Button x:Name="TextbookButton" Click="ShowTextbook" Height="40" Padding="0" Margin="0,0,0,16"
-                        Visibility="Collapsed" AutomationProperties.Name="教材工作台"
-                        ToolTip="教材工作台 · 分阶段编写教材" Foreground="White">
-                    <Button.Style>
-                        <Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
-                            <Setter Property="Background" Value="#21474E"/>
-                            <Setter Property="BorderBrush" Value="#315860"/>
-                            <Style.Triggers>
-                                <DataTrigger Binding="{Binding IsVisible, ElementName=Textbook}" Value="True">
-                                    <Setter Property="Background" Value="#285B5B"/>
-                                    <Setter Property="BorderBrush" Value="#65B9AB"/>
-                                </DataTrigger>
-                            </Style.Triggers>
-                        </Style>
-                    </Button.Style>
-                    <StackPanel Orientation="Horizontal">
-                        <Path Stroke="#96E6CC" StrokeThickness="1.6" VerticalAlignment="Center"
-                              Data="M3,5 L11,3 L19,5 L19,18 L11,16 Z M11,3 V16 M19,5 L23,4 L23,17 L19,18"/>
-                        <TextBlock x:Name="TextbookLabel" Text="教材工作台" Margin="9,0,0,0" FontWeight="SemiBold"/>
-                    </StackPanel>
-                </Button>
-                <Button x:Name="StudyButton" Click="ShowStudy" Background="#21474E" BorderThickness="0" Foreground="White"
+                <Button x:Name="StudyButton" Click="ShowStudy" Style="{StaticResource SidebarSolid}"
                         Visibility="Collapsed" Padding="0" Margin="0,0,0,18" AutomationProperties.Name="最近状态" ToolTip="学生工作区 · 最近状态">
                     <Grid>
                         <StackPanel x:Name="StudyDetails" Width="188" Margin="0,10">
@@ -553,8 +572,8 @@
                               Stroke="#96E6CC" StrokeThickness="2" StrokeLineJoin="Round"/>
                     </Grid>
                 </Button>
-                <Button x:Name="StudyNotice" Click="ReadReminder" Visibility="Collapsed" Background="#21474E"
-                        Foreground="#96E6CC" BorderThickness="0" FontSize="13" Padding="0,8" Margin="0,0,0,12"/>
+                <Button x:Name="StudyNotice" Click="ReadReminder" Visibility="Collapsed" Style="{StaticResource SidebarNotice}"
+                        FontSize="13" Padding="0,8" Margin="0,0,0,12"/>
                 <DockPanel x:Name="HistoryHeader" Margin="3,0,3,12">
                     <TextBlock Text="会话记录" Foreground="#BCD1D2" FontSize="13" ToolTip="右键会话可重命名、复制或删除"/>
                     <TextBlock x:Name="Counter" Foreground="#96E6CC" HorizontalAlignment="Right" FontSize="12"/>
@@ -648,8 +667,8 @@
                             <StackPanel Visibility="{Binding SidebarDetailsVisibility}" Margin="0,4,0,0">
                                 <ItemsControl ItemsSource="{Binding ActionRows}" Focusable="False">
                                     <ItemsControl.ItemTemplate><DataTemplate>
-                                        <Button Click="TaskSidebarActionClick" Tag="{Binding}" Style="{StaticResource SidebarLink}"
-                                                Background="Transparent" Padding="3,4" HorizontalAlignment="Stretch"
+                                <Button Click="TaskSidebarActionClick" Tag="{Binding}" Style="{StaticResource SidebarLink}"
+                                                Padding="3,4" HorizontalAlignment="Stretch"
                                                 ToolTip="回到同一会话并滚动高亮这条回答" AutomationProperties.Name="定位并高亮此动作回答">
                                             <StackPanel Orientation="Horizontal">
                                                 <TextBlock Text="↳ " Foreground="#7FC6BA"/>
@@ -680,12 +699,12 @@
                         AutomationProperties.Name="正在登录…" AutomationProperties.HelpText="打开账户菜单" HorizontalContentAlignment="Left">
                     <Button.Template>
                         <ControlTemplate TargetType="Button">
-                            <Border x:Name="Surface" Background="{TemplateBinding Background}" CornerRadius="10" Padding="{TemplateBinding Padding}">
+                            <Border x:Name="Surface" Background="{TemplateBinding Background}" CornerRadius="8" Padding="{TemplateBinding Padding}">
                                 <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center"/>
                             </Border>
                             <ControlTemplate.Triggers>
-                                <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Surface" Property="Background" Value="#2A5961"/></Trigger>
-                                <Trigger Property="IsPressed" Value="True"><Setter TargetName="Surface" Property="Opacity" Value="0.85"/></Trigger>
+                                <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Surface" Property="Background" Value="#2A6265"/></Trigger>
+                                <Trigger Property="IsPressed" Value="True"><Setter TargetName="Surface" Property="Background" Value="#1B3B41"/></Trigger>
                                 <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Surface" Property="Opacity" Value="0.6"/></Trigger>
                             </ControlTemplate.Triggers>
                         </ControlTemplate>
@@ -724,8 +743,8 @@
                                FontSize="10.5" TextWrapping="Wrap" Margin="0,0,0,5"/>
                     <TextBlock x:Name="TaskSidebarMetaStatus" Foreground="#F5C87A" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,5"/>
                     <StackPanel Orientation="Horizontal">
-                        <Button x:Name="TaskSidebarMetaSaveButton" Click="TaskSidebarMetaSaveClick" Style="{StaticResource SidebarToolButton}"
-                                Background="#96E6CC" Foreground="#112F35" Content="保存分类" ToolTip="只更新此会话的本地分类"/>
+                        <Button x:Name="TaskSidebarMetaSaveButton" Click="TaskSidebarMetaSaveClick" Style="{StaticResource SidebarPrimary}"
+                                Content="保存分类" ToolTip="只更新此会话的本地分类"/>
                         <Button Click="TaskSidebarMetaCancelClick" Style="{StaticResource SidebarToolButton}" Content="取消" Margin="6,0,0,0"
                                 ToolTip="不改动会话分类"/>
                     </StackPanel>
@@ -735,52 +754,92 @@
         <!-- Span both columns so the rail's animated width never remeasures the document. -->
         <Grid x:Name="WorkspaceHost" Grid.ColumnSpan="2" Margin="258,0,0,0">
             <Grid.RenderTransform><TranslateTransform x:Name="WorkspaceOffset"/></Grid.RenderTransform>
-        <Grid x:Name="TaskArea" Margin="30,22,30,20">
+        <Grid x:Name="TaskArea" Margin="30,0,30,20">
             <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
             <Grid.RowDefinitions>
-                <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+                <RowDefinition Height="40"/><RowDefinition Height="12"/><RowDefinition Height="Auto"/>
                 <RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/>
                 <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
             </Grid.RowDefinitions>
-            <!-- Title and archive entry share one centerline: both children are centered in the
-                 same row, so the button can never sit lower or higher than the title text. -->
-            <StackPanel Grid.ColumnSpan="2" Orientation="Horizontal" Margin="0,0,0,18">
-                <TextBlock Text="AI 教育工作台" FontSize="25" FontWeight="Bold" VerticalAlignment="Center"/>
-                <!-- The header row sits inside the 60px window-chrome caption band. Without
-                     WindowChrome.IsHitTestVisibleInChrome the mouse click is swallowed by the caption
-                     drag area, and the old 7px top margin made the row taller than the title, so the
-                     mode bar jumped down whenever the coach mode appeared. -->
-                <Button x:Name="StudyArchiveButton" Click="StudyArchiveClick" Content="学习档案" Padding="12,6" FontSize="13"
-                        Margin="16,0,0,0" VerticalAlignment="Center" Foreground="{StaticResource Teal}"
-                        BorderBrush="#B9D8D4" Background="#F2FAF8" Visibility="Collapsed"
-                        WindowChrome.IsHitTestVisibleInChrome="True"
-                        ToolTip="查看学习方法论、学习者画像、周计划、进度、错题本与周报"
-                        AutomationProperties.Name="学习档案" AutomationProperties.AutomationId="StudyArchiveButton"/>
-                <Button x:Name="NotebookButton" Click="NotebookOpenClick" Content="我的整理本" Padding="12,6" FontSize="13"
-                        Margin="8,0,0,0" VerticalAlignment="Center" Foreground="{StaticResource Teal}"
-                        BorderBrush="#B9D8D4" Background="#F2FAF8" Visibility="Collapsed"
-                        WindowChrome.IsHitTestVisibleInChrome="True"
-                        ToolTip="管理从 AI 回答中精确选取的摘录"
-                        AutomationProperties.Name="我的整理本" AutomationProperties.AutomationId="NotebookButton"/>
-                <Button x:Name="ApproveArchive" Click="ReviewArchive" Padding="10,6" FontSize="13"
+            <!-- 40px top bar aligned with the three caption buttons (y=0..40): 应用 / 编辑 menus on the
+                 left, the original mode options beside them, ApproveArchive trailing. No page title. -->
+            <Grid x:Name="TopBar" Grid.Row="0" Grid.ColumnSpan="2" Height="40" Margin="0,0,118,0" Background="Transparent">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,8,0" WindowChrome.IsHitTestVisibleInChrome="True">
+                    <Button x:Name="AppMenuButton" Content="应用" Style="{StaticResource TopBarMenuButton}" Click="AppMenuClick"
+                            AutomationProperties.AutomationId="AppMenuButton" AutomationProperties.Name="应用">
+                        <Button.ContextMenu>
+                            <ContextMenu Style="{StaticResource TopBarContextMenu}">
+                                <MenuItem Header="新建任务" Style="{StaticResource TopBarMenuItem}" Click="TopBarNewTaskClick"/>
+                                <MenuItem Header="打开文件栏" Style="{StaticResource TopBarMenuItem}" Click="TopBarOpenDrawerClick"/>
+                                <Separator Style="{StaticResource TopBarSeparator}"/>
+                                <MenuItem x:Name="AppSettingsMenuItem" Header="设置…" Style="{StaticResource TopBarMenuItem}" Click="TopBarSettingsClick"/>
+                                <MenuItem x:Name="AppLogoutMenuItem" Header="退出登录" Style="{StaticResource TopBarMenuItem}" Click="TopBarLogoutClick"/>
+                                <Separator Style="{StaticResource TopBarSeparator}"/>
+                                <MenuItem Header="退出应用" Style="{StaticResource TopBarMenuItem}" Click="TopBarExitClick"/>
+                            </ContextMenu>
+                        </Button.ContextMenu>
+                    </Button>
+                    <Button x:Name="EditMenuButton" Content="编辑" Style="{StaticResource TopBarMenuButton}" Click="EditMenuClick"
+                            Margin="2,0,0,0" AutomationProperties.AutomationId="EditMenuButton" AutomationProperties.Name="编辑">
+                        <Button.ContextMenu>
+                            <ContextMenu Style="{StaticResource TopBarContextMenu}">
+                                <MenuItem Header="撤销" InputGestureText="Ctrl+Z" Command="{x:Static ApplicationCommands.Undo}" Style="{StaticResource TopBarMenuItem}"/>
+                                <MenuItem Header="重做" InputGestureText="Ctrl+Y" Command="{x:Static ApplicationCommands.Redo}" Style="{StaticResource TopBarMenuItem}"/>
+                                <Separator Style="{StaticResource TopBarSeparator}"/>
+                                <MenuItem Header="剪切" InputGestureText="Ctrl+X" Command="{x:Static ApplicationCommands.Cut}" Style="{StaticResource TopBarMenuItem}"/>
+                                <MenuItem Header="复制" InputGestureText="Ctrl+C" Command="{x:Static ApplicationCommands.Copy}" Style="{StaticResource TopBarMenuItem}"/>
+                                <MenuItem Header="粘贴" InputGestureText="Ctrl+V" Command="{x:Static ApplicationCommands.Paste}" Style="{StaticResource TopBarMenuItem}"/>
+                                <MenuItem Header="删除" Command="{x:Static ApplicationCommands.Delete}" Style="{StaticResource TopBarMenuItem}"/>
+                                <Separator Style="{StaticResource TopBarSeparator}"/>
+                                <MenuItem Header="全选" InputGestureText="Ctrl+A" Command="{x:Static ApplicationCommands.SelectAll}" Style="{StaticResource TopBarMenuItem}"/>
+                            </ContextMenu>
+                        </Button.ContextMenu>
+                    </Button>
+                </StackPanel>
+                <!-- Selection-style mode picker: top bar shows only the selected mode, dropdown lists the rest. -->
+                <Grid x:Name="ModeBar" Grid.Column="1" VerticalAlignment="Center" HorizontalAlignment="Left">
+                    <Button x:Name="ModeSelectorButton" Style="{StaticResource TopBarMenuButton}" Click="ModeSelectorButtonClick"
+                            ToolTip="切换当前模式" WindowChrome.IsHitTestVisibleInChrome="True"
+                            AutomationProperties.Name="模式选择" AutomationProperties.AutomationId="ModeSelectorButton">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock x:Name="ModeSelectorIcon" FontFamily="Segoe MDL2 Assets" FontSize="12.5" Text="&#xE82D;"
+                                       Foreground="{StaticResource Teal}" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                            <TextBlock x:Name="ModeSelectorLabel" Text="学习教练" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                            <TextBlock Text="&#xE70D;" FontFamily="Segoe MDL2 Assets" FontSize="9" Foreground="{StaticResource Muted}"
+                                       VerticalAlignment="Center" Margin="7,0,0,0"/>
+                        </StackPanel>
+                    </Button>
+                    <Border x:Name="ModeAccent" Width="36" Height="3" CornerRadius="1.5"
+                            Background="{StaticResource Teal}" IsHitTestVisible="False"
+                            HorizontalAlignment="Left" VerticalAlignment="Bottom" Margin="0,0,0,0">
+                        <Border.RenderTransform>
+                            <TranslateTransform x:Name="AccentOffset"/>
+                        </Border.RenderTransform>
+                    </Border>
+                </Grid>
+                <Button x:Name="ApproveArchive" Grid.Column="2" Click="ReviewArchive" Style="{StaticResource Warning}"
                         Margin="8,0,0,0" Visibility="Collapsed" VerticalAlignment="Center"
-                        Foreground="#90520B" Background="#FFF5DF" BorderBrush="#EAD1A7"
                         WindowChrome.IsHitTestVisibleInChrome="True"/>
-            </StackPanel>
-            <UniformGrid x:Name="Modes" Grid.Row="1" Grid.ColumnSpan="2" Rows="1" Margin="0,0,-9,16">
-                <RadioButton x:Name="TutorMode" Style="{StaticResource Mode}" Tag="&#xE8BD;" Content="备课讨论" Checked="ModeChanged" SizeChanged="ModesResized"/>
-                <RadioButton x:Name="CoachMode" Style="{StaticResource Mode}" Tag="&#xE82D;" Content="学习教练" Checked="ModeChanged" SizeChanged="ModesResized"/>
-                <RadioButton x:Name="LessonMode" Style="{StaticResource Mode}" Tag="&#xE8A5;" Content="备课设计" Checked="ModeChanged" SizeChanged="ModesResized"/>
-                <RadioButton x:Name="QuizMode" Style="{StaticResource Mode}" Tag="&#xE70F;" Content="练习生成" Checked="ModeChanged" SizeChanged="ModesResized"/>
-                <RadioButton x:Name="ReviewMode" Style="{StaticResource Mode}" Tag="&#xE9D5;" Content="作业点评" Checked="ModeChanged" SizeChanged="ModesResized"/>
-            </UniformGrid>
-            <Border x:Name="ModeAccent" Grid.Row="1" Grid.ColumnSpan="2" Width="36" Height="3" CornerRadius="1.5"
-                    Background="{StaticResource Teal}" IsHitTestVisible="False"
-                    HorizontalAlignment="Left" VerticalAlignment="Bottom" Margin="0,0,0,16">
-                <Border.RenderTransform>
-                    <TranslateTransform x:Name="AccentOffset"/>
-                </Border.RenderTransform>
-            </Border>
+            </Grid>
+            <!-- Mode options keep their original RadioButton identities and ModeChanged routing,
+                 listed vertically inside the selector dropdown. -->
+            <Popup x:Name="ModeDropdownPopup" Grid.ColumnSpan="2" Placement="Bottom" AllowsTransparency="True"
+                   PlacementTarget="{Binding ElementName=ModeSelectorButton}" StaysOpen="False" PopupAnimation="Fade">
+                <Border Background="White" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="12"
+                        Padding="6" MinWidth="212" Margin="0,3,0,6">
+                    <Border.Effect><DropShadowEffect Color="#0B2B30" BlurRadius="20" ShadowDepth="4" Direction="270" Opacity="0.18"/></Border.Effect>
+                    <UniformGrid x:Name="Modes" Columns="1">
+                        <RadioButton x:Name="TutorMode" Style="{StaticResource Mode}" Tag="&#xE8BD;" Content="备课讨论" Checked="ModeChanged" SizeChanged="ModesResized"/>
+                        <RadioButton x:Name="CoachMode" Style="{StaticResource Mode}" Tag="&#xE82D;" Content="学习教练" Checked="ModeChanged" SizeChanged="ModesResized"/>
+                        <RadioButton x:Name="LessonMode" Style="{StaticResource Mode}" Tag="&#xE8A5;" Content="备课设计" Checked="ModeChanged" SizeChanged="ModesResized"/>
+                        <RadioButton x:Name="QuizMode" Style="{StaticResource Mode}" Tag="&#xE70F;" Content="练习生成" Checked="ModeChanged" SizeChanged="ModesResized"/>
+                        <RadioButton x:Name="ReviewMode" Style="{StaticResource Mode}" Tag="&#xE9D5;" Content="作业点评" Checked="ModeChanged" SizeChanged="ModesResized"/>
+                    </UniformGrid>
+                </Border>
+            </Popup>
             <StackPanel Grid.Row="5" Grid.ColumnSpan="2">
                 <Border x:Name="PermissionCard" Visibility="Collapsed" Margin="0,12,0,0"
                         CornerRadius="16" Background="White" BorderBrush="#B7D8D2" BorderThickness="1" Padding="18,14">
@@ -810,9 +869,9 @@
                         </Border>
                         <DockPanel Margin="0,12,0,0">
                             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="12,0,0,0">
-                                <Button x:Name="StudyDecline" Click="DeclinePermission" MinWidth="88" Padding="14,7"/>
-                                <Button x:Name="StudyAccept" Click="AcceptPermission" Style="{StaticResource Primary}"
-                                        MinWidth="98" Padding="14,7" Margin="8,0,0,0"/>
+                                <Button x:Name="StudyDecline" Click="DeclinePermission" Style="{StaticResource SecondaryCompact}" MinWidth="88"/>
+                                <Button x:Name="StudyAccept" Click="AcceptPermission" Style="{StaticResource PrimaryCompact}"
+                                        MinWidth="98" Margin="8,0,0,0"/>
                             </StackPanel>
                             <TextBlock x:Name="PermissionNote" FontSize="12" Foreground="{StaticResource Muted}"
                                        VerticalAlignment="Center" TextWrapping="Wrap"/>
@@ -886,7 +945,7 @@
                                    AutomationProperties.Name="引用提示"/>
                         <DockPanel x:Name="TaskQuestion">
                             <TextBlock x:Name="Question" FontWeight="SemiBold" FontSize="16"/>
-                            <Button x:Name="Example" Content="填入示例" Click="UseExample" Padding="9,3" BorderThickness="0" Foreground="{StaticResource Teal}" HorizontalAlignment="Right" FontSize="13"/>
+                            <Button x:Name="Example" Content="填入示例" Click="UseExample" Style="{StaticResource GhostCompact}" HorizontalAlignment="Right"/>
                         </DockPanel>
                         <!-- One explicit, cancellable target for a directed follow-up. It shares the
                              row with the hidden legacy task prompt, so no existing chat layout moves. -->
@@ -935,7 +994,7 @@
                             </ItemsControl.ItemTemplate>
                         </ItemsControl>
                     </ScrollViewer>
-                    <Grid Grid.Row="2">
+                    <Grid x:Name="PromptRow" Grid.Row="2">
                         <Grid.Style>
                             <Style TargetType="Grid">
                                 <Setter Property="Height" Value="Auto"/>
@@ -1012,9 +1071,9 @@
                         </Grid>
                     </Grid>
                     <DockPanel Grid.Row="3">
-                        <Button x:Name="ChatActions" Style="{StaticResource ChatAction}" Click="OpenChatActions"
+                        <Button x:Name="ChatActions" Style="{StaticResource IconAction}" Click="OpenChatActions"
                                 ToolTip="更多操作" AutomationProperties.Name="更多操作" Width="32" Height="32" Margin="0,0,8,0">
-                            <Path Stroke="{StaticResource Ink}" StrokeThickness="1.6" Data="M0,7 H14 M7,0 V14" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                            <Path Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.6" Data="M0,7 H14 M7,0 V14" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
                             <Button.ContextMenu>
                                 <ContextMenu Placement="Top" Opened="ChatMenuOpened" Style="{StaticResource ChatMenu}">
                                     <MenuItem x:Name="AttachImageItem" Style="{StaticResource ChatMenuAction}" Tag="&#xE91B;"
@@ -1038,8 +1097,7 @@
                             </Button.ContextMenu>
                         </Button>
                         <Button x:Name="PermissionPill" DockPanel.Dock="Left" Visibility="Collapsed" Click="TogglePermissions"
-                                Padding="9,5" Margin="0,0,10,0" FontSize="12.5" VerticalAlignment="Center"
-                                Background="#F4F8F8" Foreground="{StaticResource Teal}">
+                                Style="{StaticResource QuietCompact}" Margin="0,0,10,0" VerticalAlignment="Center">
                             <StackPanel Orientation="Horizontal">
                                 <TextBlock x:Name="PermissionGlyph" FontFamily="Segoe MDL2 Assets" VerticalAlignment="Center"/>
                                 <TextBlock x:Name="PermissionLabel" Margin="6,0" FontWeight="SemiBold"/>
@@ -1049,7 +1107,7 @@
                         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
                             <!-- 上下文窗口与缓存命中率：悬停圆环看两行数值，点击可固定。 -->
                             <Grid x:Name="UsageSlot" Margin="0,0,8,0" VerticalAlignment="Center" Visibility="Collapsed">
-                                <Button x:Name="UsageTrigger" Style="{StaticResource ChatAction}" Width="30" Height="30" Padding="0"
+                                <Button x:Name="UsageTrigger" Style="{StaticResource IconAction}" Width="30" Height="30"
                                         MouseEnter="UsageTriggerEnter" MouseLeave="UsageTriggerLeave" Click="UsageTriggerClick"
                                         AutomationProperties.AutomationId="UsageTrigger" AutomationProperties.Name="上下文窗口与缓存命中率">
                                     <Grid Width="13" Height="13">
@@ -1087,12 +1145,12 @@
                                 </Popup>
                             </Grid>
                             <local:ModelMenu x:Name="ModelSelector" Margin="0,0,10,0" VerticalAlignment="Center"/>
-                            <Button x:Name="ClearButton" Content="清空" Click="ClearInput" BorderThickness="0" Foreground="{StaticResource Muted}" Margin="0,0,8,0"/>
+                            <Button x:Name="ClearButton" Content="清空" Click="ClearInput" Style="{StaticResource GhostCompact}" Margin="0,0,8,0"/>
                             <!-- Both actions share one circular slot so the handoff only crossfades
                                  opacity; the outgoing action is inert from the first frame. -->
                             <Grid x:Name="SendStopSlot" VerticalAlignment="Center">
-                                <Button x:Name="Run" Style="{StaticResource Primary}" Click="Submit" Content="提交任务   ↗"
-                                        Padding="22,10" IsEnabled="False" VerticalAlignment="Center" HorizontalAlignment="Right"/>
+                                <Button x:Name="Run" Style="{StaticResource PrimaryLarge}" Click="Submit" Content="提交任务   ↗"
+                                        IsEnabled="False" VerticalAlignment="Center" HorizontalAlignment="Right"/>
                                 <Button x:Name="ChatStop" Style="{StaticResource ChatSend}" Tag="Stop" Click="StopJob"
                                         Visibility="Collapsed" VerticalAlignment="Center" HorizontalAlignment="Right"
                                         ToolTip="停止生成" AutomationProperties.Name="停止生成"/>
@@ -1171,12 +1229,12 @@
                                    VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="0,0,12,0"/>
                         <StackPanel Grid.Column="1" Orientation="Horizontal">
                             <TextBlock x:Name="ResultStatus" Margin="0,0,12,0" Foreground="{StaticResource Teal}" FontSize="13" VerticalAlignment="Center"/>
-                            <Button x:Name="Stop" Visibility="Collapsed" Click="StopJob" Content="取消任务" FontSize="13" Padding="12,5"/>
+                            <Button x:Name="Stop" Visibility="Collapsed" Click="StopJob" Content="取消任务" Style="{StaticResource SecondaryCompact}"/>
                             <Button x:Name="ExportConversation" Visibility="Collapsed" IsEnabled="False" Click="ConversationExportOpenClick"
-                                    Content="导出对话" FontSize="13" Padding="12,5" Margin="8,0,0,0"
+                                    Content="导出对话" Style="{StaticResource SecondaryCompact}" Margin="8,0,0,0"
                                     ToolTip="将当前对话在本地导出为 Word 或 Markdown（不调用模型）"
                                     AutomationProperties.Name="导出当前对话" AutomationProperties.AutomationId="ExportConversation"/>
-                            <Button x:Name="Copy" IsEnabled="False" Click="CopyAnswer" Content="复制结果" FontSize="13" Padding="12,5" Margin="8,0,0,0"/>
+                            <Button x:Name="Copy" IsEnabled="False" Click="CopyAnswer" Content="复制结果" Style="{StaticResource SecondaryCompact}" Margin="8,0,0,0"/>
                         </StackPanel>
                     </Grid>
                     <local:ThinkingPanel Grid.Row="1" x:Name="AnswerThinking" Margin="-6,-3,0,9"/>
@@ -1356,8 +1414,9 @@
                         </ItemsControl>
                     </local:ReadingScrollViewer>
                     <Button x:Name="JumpToLatest" Grid.Row="3" VerticalAlignment="Bottom" HorizontalAlignment="Center"
-                            Margin="0,0,0,6" Padding="12,5" Click="JumpToLatestClick" Visibility="Collapsed" FontSize="12"
-                            Foreground="{StaticResource Teal}" Content="↓  回到最新"/>
+                            Style="{StaticResource GhostCompact}"
+                            Margin="0,0,0,6" Click="JumpToLatestClick" Visibility="Collapsed"
+                            Content="↓  回到最新"/>
                     <StackPanel Grid.Row="3" x:Name="Empty" VerticalAlignment="Center" HorizontalAlignment="Center">
                         <TextBlock x:Name="TaskEmptyIcon" Text="&#xE8F1;" Foreground="#468A82" FontFamily="Segoe MDL2 Assets" FontSize="32" HorizontalAlignment="Center"/>
                         <StackPanel x:Name="ChatWelcome">
@@ -1378,48 +1437,21 @@
                                 <Path Data="M54,4 Q55.5,12.5 63,13.5 Q55.5,15 54,22.5 Q52.5,15 45,13.5 Q52.5,12.5 54,4 Z" Fill="#008B79"/>
                                 <Path Data="M43.5,3 Q44.3,6.3 47.5,7 Q44.3,7.7 43.5,11 Q42.7,7.7 39.5,7 Q42.7,6.3 43.5,3 Z" Fill="#4DAE9B"/>
                             </Canvas>
-                            <TextBlock x:Name="ChatWelcomeTitle" Text="今天想讨论哪节课？" HorizontalAlignment="Center" FontSize="23" FontWeight="SemiBold" Margin="0,10,0,0"/>
-                            <TextBlock x:Name="CoachWelcomeTitle" Visibility="Collapsed" Text="今天想弄懂什么？" HorizontalAlignment="Center" FontSize="23" FontWeight="SemiBold" Margin="0,10,0,0"/>
+                            <TextBlock x:Name="ChatWelcomeTitle" Text="今天想讨论哪节课？" HorizontalAlignment="Center" FontSize="28" FontWeight="Bold" Margin="0,14,0,0"/>
+                            <TextBlock x:Name="CoachWelcomeTitle" Visibility="Collapsed" Text="今天想弄懂什么？" HorizontalAlignment="Center" FontSize="28" FontWeight="Bold" Margin="0,14,0,0"/>
                             <TextBlock x:Name="CoachWelcomeSub" Visibility="Collapsed" Text="从一个问题开始，讲清思路，再一起安排练习和复习。"
-                                       HorizontalAlignment="Center" TextWrapping="Wrap" TextAlignment="Center" Foreground="{StaticResource Muted}" FontSize="12" Margin="0,8,0,0"/>
+                                       HorizontalAlignment="Center" TextWrapping="Wrap" TextAlignment="Center" Foreground="{StaticResource Muted}" FontSize="13.5" Margin="0,10,0,0"/>
                             <TextBlock x:Name="ActionWelcomeSub" Visibility="Collapsed" Text=""
                                        HorizontalAlignment="Center" TextWrapping="Wrap" TextAlignment="Center" Foreground="{StaticResource Muted}" FontSize="12" Margin="0,8,0,0"/>
                         </StackPanel>
-                        <TextBlock x:Name="EmptyText" Text="输入问题，或从示例开始" HorizontalAlignment="Center" Foreground="{StaticResource Muted}" Margin="0,10,0,0"/>
-                        <StackPanel x:Name="ChatExamples" Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,22,0,0">
-                            <Button x:Name="TutorExample1" Content="如何导入一次函数？" Click="UseExample" Padding="13,8" FontSize="13"/>
-                            <Button x:Name="TutorExample2" Content="怎样讲清浮力的方向？" Click="UseChatExample" Padding="13,8" FontSize="13" Margin="10,0"/>
-                            <Button x:Name="TutorExample3" Content="怎样设计小组讨论？" Click="UseChatExample" Padding="13,8" FontSize="13"/>
-                        </StackPanel>
-                        <StackPanel x:Name="CoachExamples" HorizontalAlignment="Center" Margin="0,22,0,0" Visibility="Collapsed">
-                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,0,0,10">
-                                <Button x:Name="CoachQuestion" Click="UseExample" Content="单利和复利有什么区别？" Padding="13,8" FontSize="13"/>
-                                <Button Click="UseChatExample" Content="为什么天空是蓝色的？" Padding="13,8" FontSize="13" Margin="10,0,0,0"/>
-                            </StackPanel>
-                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
-                                <Button Click="UseCoachExample" Content="开始目标诊断" Padding="13,8" FontSize="13"
-                                        Tag="【目标诊断】我的目标是提高初二数学成绩；每周可学 5 小时；目前函数和几何比较薄弱，请先出 5 道诊断题。"/>
-                                <Button Click="UseCoachExample" Content="生成周计划" Padding="13,8" FontSize="13" Margin="10,0"
-                                        Tag="【周计划】根据我的画像，生成本周学习计划草案。"/>
-                                <Button Click="UseCoachExample" Content="今日学习卡" Padding="13,8" FontSize="13"
-                                        Tag="【每日学习】给我今天的 3 项学习任务。"/>
-                            </StackPanel>
-                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,10,0,0">
-                                <Button Click="UseCoachExample" Content="主动回忆" Padding="13,8" FontSize="13"
-                                        Tag="【主动回忆】从本周知识点和到期错题出 5 道题，先不给答案。"/>
-                                <Button Click="UseCoachExample" Content="帮我批改" Padding="13,8" FontSize="13" Margin="10,0"
-                                        Tag="【批改归档】我的作答："/>
-                                <Button Click="UseCoachExample" Content="周复盘" Padding="13,8" FontSize="13"
-                                        Tag="【周复盘】汇总本周进度与错题，生成学习周报。"/>
-                            </StackPanel>
-                        </StackPanel>
+                        <TextBlock x:Name="EmptyText" Text="输入问题，或从示例开始" HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" MaxWidth="620" FontSize="13.5" Foreground="{StaticResource Muted}" Margin="0,10,0,0"/>
                     </StackPanel>
                     <Border Grid.Row="4" x:Name="DeliveryPanel" Visibility="Collapsed" Margin="0,12,0,0"
                             AutomationProperties.AutomationId="DeliveryPanel">
                         <StackPanel>
                             <DockPanel Margin="0,0,0,8">
                                 <Button x:Name="DeliveryFolder" DockPanel.Dock="Right" Click="OpenDeliveryFolder" Content="打开文件夹"
-                                        FontSize="12" Padding="10,4" VerticalAlignment="Center"
+                                        Style="{StaticResource SecondaryCompact}" VerticalAlignment="Center"
                                         ToolTip="在资源管理器中显示本次交付的文件夹"
                                         AutomationProperties.Name="打开交付文件夹" AutomationProperties.AutomationId="DeliveryFolder"/>
                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
@@ -1445,15 +1477,16 @@
                                                     <Border x:Name="Card" Background="{TemplateBinding Background}"
                                                             BorderBrush="{TemplateBinding BorderBrush}"
                                                             BorderThickness="{TemplateBinding BorderThickness}"
-                                                            CornerRadius="10" Padding="10,8">
+                                                            CornerRadius="8" Padding="10,8">
                                                         <ContentPresenter/>
                                                     </Border>
                                                     <ControlTemplate.Triggers>
                                                         <Trigger Property="IsMouseOver" Value="True">
-                                                            <Setter TargetName="Card" Property="Background" Value="#EAF3F2"/>
+                                                            <Setter TargetName="Card" Property="Background" Value="#F2F8F7"/>
+                                                            <Setter TargetName="Card" Property="BorderBrush" Value="#9CCFC3"/>
                                                         </Trigger>
                                                         <Trigger Property="IsPressed" Value="True">
-                                                            <Setter TargetName="Card" Property="Background" Value="#DCEBEA"/>
+                                                            <Setter TargetName="Card" Property="Background" Value="#E6F1EF"/>
                                                         </Trigger>
                                                     </ControlTemplate.Triggers>
                                                 </ControlTemplate>
@@ -1483,50 +1516,171 @@
                     </Border>
                 </Grid>
             </Border>
+            <!-- ChatGPT-style home context bar + suggestion rows, below UsageBar so chat layout stays unchanged. -->
+            <StackPanel x:Name="HomeUnderPanel" Grid.Row="8" Grid.ColumnSpan="2"
+                        Width="{Binding ActualWidth, ElementName=Composer}" HorizontalAlignment="Center"
+                        Margin="0,4,0,0" Visibility="Collapsed"
+                        AutomationProperties.AutomationId="HomeUnderPanel">
+                <DockPanel Margin="2,0,2,0">
+                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                        <Button x:Name="StudyArchiveButton" Click="StudyArchiveClick" VerticalAlignment="Center" MinHeight="30"
+                                Style="{StaticResource GhostCompact}" FontSize="12" Padding="10,5" VerticalContentAlignment="Center"
+                                Visibility="Collapsed" Margin="0,0,6,0"
+                                ToolTip="查看学习方法论、学习者画像、周计划、进度、错题本与周报"
+                                AutomationProperties.Name="学习档案" AutomationProperties.AutomationId="StudyArchiveButton">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock FontFamily="Segoe MDL2 Assets" FontSize="12" Text="&#xE81C;" VerticalAlignment="Center" Margin="0,0,5,0"/>
+                                <TextBlock Text="学习档案" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </Button>
+                        <Button x:Name="NotebookButton" Click="NotebookOpenClick" VerticalAlignment="Center" MinHeight="30"
+                                Style="{StaticResource GhostCompact}" FontSize="12" Padding="10,5" VerticalContentAlignment="Center"
+                                Visibility="Collapsed" Margin="0,0,6,0"
+                                ToolTip="管理从 AI 回答中精确选取的摘录"
+                                AutomationProperties.Name="我的整理本" AutomationProperties.AutomationId="NotebookButton">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock FontFamily="Segoe MDL2 Assets" FontSize="12" Text="&#xE70B;" VerticalAlignment="Center" Margin="0,0,5,0"/>
+                                <TextBlock Text="我的整理本" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </Button>
+                        <Button x:Name="TextbookButton" Click="ShowTextbook" VerticalAlignment="Center" MinHeight="30"
+                                Style="{StaticResource GhostCompact}" FontSize="12" Padding="10,5" VerticalContentAlignment="Center"
+                                Visibility="Collapsed" Margin="0,0,6,0"
+                                AutomationProperties.Name="教材工作台" ToolTip="教材工作台 · 分阶段编写教材">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock FontFamily="Segoe MDL2 Assets" FontSize="12" Text="&#xE736;" VerticalAlignment="Center" Margin="0,0,5,0"/>
+                                <TextBlock x:Name="TextbookLabel" Text="教材工作台" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </Button>
+                        <Button x:Name="HomeOpenWorkspaceDrawer" Click="HomeOpenWorkspaceDrawerClick" Style="{StaticResource GhostCompact}" MinHeight="30"
+                                FontSize="12" Padding="10,5" VerticalContentAlignment="Center" ToolTip="在右侧文件与产物栏中打开所选工作区"
+                                AutomationProperties.Name="打开文件栏" AutomationProperties.AutomationId="HomeOpenWorkspaceDrawer">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="&#xE8B7;" FontFamily="Segoe MDL2 Assets" FontSize="12" VerticalAlignment="Center" Margin="0,0,5,0"/>
+                                <TextBlock Text="文件栏" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </Button>
+                    </StackPanel>
+                    <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center">
+                        <Button x:Name="HomeWorkspaceButton" Click="HomeWorkspaceClick" Style="{StaticResource GhostCompact}" MinHeight="30"
+                                FontSize="12" Padding="10,5" VerticalContentAlignment="Center" ToolTip="选择当前工作区"
+                                AutomationProperties.Name="工作区选择" AutomationProperties.AutomationId="HomeWorkspaceButton">
+                            <StackPanel Orientation="Horizontal">
+                                <Border x:Name="HomeWorkspaceIcon" Width="18" Height="18" CornerRadius="5" Background="#E7F5F1" VerticalAlignment="Center">
+                                    <TextBlock x:Name="HomeWorkspaceInitial" Text="默" FontSize="10.5" FontWeight="Bold" Foreground="{StaticResource Teal}"
+                                               HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                </Border>
+                                <TextBlock x:Name="HomeWorkspaceLabel" Text="默认工作区" FontWeight="SemiBold" VerticalAlignment="Center" Margin="7,0,5,0"/>
+                                <TextBlock Text="&#xE70D;" FontFamily="Segoe MDL2 Assets" FontSize="9" Foreground="{StaticResource Muted}" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </Button>
+                        <Button x:Name="HomePermissionButton" Click="HomePermissionClick" Style="{StaticResource GhostCompact}" MinHeight="30"
+                                FontSize="12" Padding="10,5" VerticalContentAlignment="Center" Margin="6,0,0,0" ToolTip="设置工作区与文件权限"
+                                AutomationProperties.Name="权限设置" AutomationProperties.AutomationId="HomePermissionButton">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="&#xE72E;" FontFamily="Segoe MDL2 Assets" FontSize="12" Foreground="{StaticResource Teal}" VerticalAlignment="Center"/>
+                                <TextBlock x:Name="HomePermissionLabel" Text="文件权限 · 标准模式" VerticalAlignment="Center" Margin="6,0,5,0"/>
+                                <TextBlock Text="&#xE70D;" FontFamily="Segoe MDL2 Assets" FontSize="9" Foreground="{StaticResource Muted}" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </Button>
+                    </StackPanel>
+                    <TextBlock x:Name="HomeContextStatus" FontSize="11.5" Foreground="{StaticResource Teal}" VerticalAlignment="Center"
+                               TextTrimming="CharacterEllipsis" Margin="10,0,8,0" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"
+                               AutomationProperties.AutomationId="HomeContextStatus"/>
+                </DockPanel>
+                <StackPanel Margin="0,8,0,0" HorizontalAlignment="Left" Width="560" MaxWidth="780">
+                    <TextBlock Text="可以试试" FontSize="11.5" Foreground="{StaticResource Muted}" Margin="10,0,0,4"/>
+
+        <StackPanel x:Name="ChatExamples" Orientation="Vertical" HorizontalAlignment="Stretch" Margin="0" Visibility="Collapsed">
+                            <Button x:Name="TutorExample1" Content="如何导入一次函数？" Click="UseExample" Style="{StaticResource HomeSuggestion}" AutomationProperties.AutomationId="TutorExample1"/>
+                            <Button x:Name="TutorExample2" Content="怎样讲清浮力的方向？" Click="UseChatExample" Style="{StaticResource HomeSuggestion}" AutomationProperties.AutomationId="TutorExample2"/>
+                            <Button x:Name="TutorExample3" Content="怎样设计小组讨论？" Click="UseChatExample" Style="{StaticResource HomeSuggestion}" AutomationProperties.AutomationId="TutorExample3"/>
+                        </StackPanel>
+        <StackPanel x:Name="CoachExamples" Margin="0" Visibility="Collapsed">
+            <Button x:Name="CoachQuestion" Click="UseExample" Content="单利和复利有什么区别？" Style="{StaticResource HomeSuggestion}"/>
+            <Button Click="UseCoachExample" Content="帮我做一次目标诊断" Style="{StaticResource HomeSuggestion}" Tag="【目标诊断】我的目标是提高初二数学成绩；每周可学 5 小时；目前函数和几何比较薄弱，请先出 5 道诊断题。"/>
+            <Button Click="UseCoachExample" Content="生成本周学习计划" Style="{StaticResource HomeSuggestion}" Tag="【周计划】根据我的画像，生成本周学习计划草案。"/>
+            <Button Click="UseCoachExample" Content="批改我的作答" Style="{StaticResource HomeSuggestion}" Tag="【批改归档】我的作答："/>
+            <WrapPanel Margin="8,4,0,0">
+                <Button Click="UseCoachExample" Content="今日学习卡" Style="{StaticResource SecondaryCompact}" FontSize="11.5" Margin="0,0,6,4" Tag="【每日学习】给我今天的 3 项学习任务。"/>
+                <Button Click="UseCoachExample" Content="主动回忆" Style="{StaticResource SecondaryCompact}" FontSize="11.5" Margin="0,0,6,4" Tag="【主动回忆】从本周知识点和到期错题出 5 道题，先不给答案。"/>
+                <Button Click="UseCoachExample" Content="周复盘" Style="{StaticResource SecondaryCompact}" FontSize="11.5" Margin="0,0,6,4" Tag="【周复盘】汇总本周进度与错题，生成学习周报。"/>
+            </WrapPanel>
+        </StackPanel>
+        <StackPanel x:Name="OtherExamples" Margin="0" Visibility="Collapsed">
+            <Button x:Name="OtherExample1" Click="HomeSuggestionClick" Style="{StaticResource HomeSuggestion}" Content=""/>
+            <Button x:Name="OtherExample2" Click="HomeSuggestionClick" Style="{StaticResource HomeSuggestion}" Content=""/>
+            <Button x:Name="OtherExample3" Click="HomeSuggestionClick" Style="{StaticResource HomeSuggestion}" Content=""/>
+        </StackPanel>
+                </StackPanel>
+            </StackPanel>
+
+            <!-- Workspace picker popup -->
+            <Popup x:Name="WorkspacePopup" Placement="Top" PlacementTarget="{Binding ElementName=HomeWorkspaceButton}"
+                   StaysOpen="False" AllowsTransparency="True" PopupAnimation="Fade">
+                <Border Background="White" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="14" Padding="10,10" Width="356" Margin="0,0,0,6">
+                    <Border.Effect><DropShadowEffect BlurRadius="20" ShadowDepth="4" Direction="270" Opacity="0.2" Color="#102B30"/></Border.Effect>
+                    <StackPanel>
+                        <TextBlock Text="选择工作区" FontWeight="SemiBold" FontSize="13.5" Margin="4,2,4,2"/>
+                        <TextBlock Text="工作区用于文件预览、参考附件与自动保存位置" FontSize="11" Foreground="{StaticResource Muted}" Margin="4,0,4,8"/>
+                        <ScrollViewer MaxHeight="260" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                            <StackPanel x:Name="WorkspaceItemsPanel"/>
+                        </ScrollViewer>
+                        <Border x:Name="WorkspaceNewPanel" Visibility="Collapsed" Background="#F5FAF9" CornerRadius="9" Padding="9" Margin="0,6,0,0">
+                            <StackPanel>
+                                <TextBlock Text="新建文件夹工作区" FontSize="12" FontWeight="SemiBold"/>
+                                <TextBlock Text="将在当前账户目录的 workspaces 下创建" FontSize="10.5" Foreground="{StaticResource Muted}" Margin="0,2,0,0"/>
+                                <TextBox x:Name="WorkspaceNameBox" Style="{StaticResource FieldTextBox}" Margin="0,6,0,0" Padding="8,5" FontSize="12.5" MaxLength="40"
+                                         AutomationProperties.Name="新工作区名称" AutomationProperties.AutomationId="HomeWorkspaceName" KeyDown="WorkspaceNameKeyDown"/>
+                                <TextBlock x:Name="WorkspaceNewError" Foreground="#A84725" FontSize="11" TextWrapping="Wrap"
+                                           Margin="0,4,0,0" Visibility="Collapsed"/>
+                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,8,0,0">
+                                    <Button Content="取消" Click="WorkspaceNewCancelClick" Style="{StaticResource SecondaryCompact}" FontSize="11.5" Padding="9,4"/>
+                                    <Button Content="创建并选中" Click="WorkspaceNewConfirmClick" Style="{StaticResource PrimaryCompact}" FontSize="11.5" Padding="10,4" Margin="6,0,0,0"
+                                            AutomationProperties.AutomationId="HomeWorkspaceCreateConfirm"/>
+                                </StackPanel>
+                            </StackPanel>
+                        </Border>
+                        <WrapPanel Margin="2,6,2,0">
+                            <Button Content="＋ 新建" Click="WorkspaceNewClick" Style="{StaticResource GhostCompact}" FontSize="11.5" Padding="8,4" Margin="0,0,4,4"
+                                    AutomationProperties.AutomationId="HomeWorkspaceNew"/>
+                            <Button Content="选择文件夹…" Click="WorkspaceBrowseClick" Style="{StaticResource GhostCompact}" FontSize="11.5" Padding="8,4" Margin="0,0,4,4"
+                                    AutomationProperties.AutomationId="HomeWorkspaceBrowse"/>
+                            <Button Content="添加工作区文件" Click="WorkspaceAddFilesClick" Style="{StaticResource GhostCompact}" FontSize="11.5" Padding="8,4" Margin="0,0,4,4"
+                                    ToolTip="从当前选中的工作区选择文件，作为参考附件加入输入框"
+                                    AutomationProperties.AutomationId="HomeWorkspaceAddFiles"/>
+                        </WrapPanel>
+                    </StackPanel>
+                </Border>
+            </Popup>
+
+            <!-- Workspace / file permission popup -->
+            <Popup x:Name="HomePermissionPopup" Placement="Top" PlacementTarget="{Binding ElementName=HomePermissionButton}"
+                   StaysOpen="False" AllowsTransparency="True" PopupAnimation="Fade">
+                <Border Background="White" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="14" Padding="10,10" Width="366" Margin="0,0,0,6">
+                    <Border.Effect><DropShadowEffect BlurRadius="20" ShadowDepth="4" Direction="270" Opacity="0.2" Color="#102B30"/></Border.Effect>
+                    <StackPanel>
+                        <TextBlock Text="权限设置" FontWeight="SemiBold" FontSize="13.5" Margin="4,2,4,2"/>
+                        <TextBlock Text="控制所选工作区的参考文件读取与自动保存范围" FontSize="11" Foreground="{StaticResource Muted}" Margin="4,0,4,8"/>
+                        <StackPanel x:Name="HomePermissionItemsPanel"/>
+                        <StackPanel x:Name="HomeCoachAccessSection" Visibility="Collapsed" Margin="0,8,0,0">
+                            <Border Background="#EEF4F4" Height="1" Margin="0,0,0,8"/>
+                            <TextBlock Text="学习档案权限（学习教练）" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource Muted}" Margin="4,0,4,6"/>
+                            <UniformGrid Columns="3" Rows="1">
+                                <Button Content="每次询问" Click="HomeCoachAccessClick" Tag="Ask" Style="{StaticResource SecondaryCompact}" FontSize="11.5" Margin="0,0,4,0"/>
+                                <Button Content="自动发送" Click="HomeCoachAccessClick" Tag="Send" Style="{StaticResource SecondaryCompact}" FontSize="11.5" Margin="2,0,2,0"/>
+                                <Button Content="完全允许" Click="HomeCoachAccessClick" Tag="All" Style="{StaticResource SecondaryCompact}" FontSize="11.5" Margin="4,0,0,0"/>
+                            </UniformGrid>
+                            <TextBlock x:Name="HomeCoachAccessStatus" FontSize="10.5" Foreground="{StaticResource Muted}" Margin="4,6,4,0" TextWrapping="Wrap"/>
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+            </Popup>
+
             <local:WorkflowSidebar x:Name="Workflow" Grid.Row="4" Grid.Column="1" Margin="14,0,0,0" Visibility="Collapsed"/>
             <local:CoachPermissions x:Name="PermissionMenu" Grid.Row="4" Grid.RowSpan="3" Grid.ColumnSpan="2"
                                     Margin="50,0,0,52" VerticalAlignment="Bottom" HorizontalAlignment="Left"
                                     Visibility="Collapsed"/>
-            <!-- Transient, selection-aware action pill above the thread. The layer has no
-                 background so it never blocks the conversation; the excerpt action appends to
-                 SelectionToolbarActions without replacing this toolbar. -->
-            <Canvas x:Name="SelectionToolbarLayer" Grid.RowSpan="7" Grid.ColumnSpan="2"
-                    Panel.ZIndex="50" ClipToBounds="False" Background="{x:Null}">
-                <Border x:Name="SelectionToolbar" Visibility="Collapsed" Background="{StaticResource Teal}"
-                        BorderBrush="#2B8A80" BorderThickness="1" CornerRadius="10" Padding="3,2"
-                        AutomationProperties.AutomationId="SelectionToolbar"
-                        AutomationProperties.Name="选中文本操作">
-                    <Border.Effect>
-                        <DropShadowEffect BlurRadius="14" ShadowDepth="3" Direction="270" Opacity="0.22" Color="#102B30"/>
-                    </Border.Effect>
-                    <StackPanel x:Name="SelectionToolbarActions" Orientation="Horizontal">
-                        <Button x:Name="AddSelectionQuote" Style="{StaticResource SelectionAction}"
-                                Click="AddSelectionQuoteClick" Focusable="False"
-                                ToolTip="把选中的原文作为引用添加到对话"
-                                AutomationProperties.AutomationId="AddSelectionQuote"
-                                AutomationProperties.Name="添加到对话">
-                            <StackPanel Orientation="Horizontal">
-                                <TextBlock Text="&#xE8BD;" FontFamily="Segoe MDL2 Assets" FontSize="12"
-                                           VerticalAlignment="Center" Margin="0,0,5,0"/>
-                                <TextBlock Text="添加到对话" VerticalAlignment="Center"/>
-                            </StackPanel>
-                        </Button>
-                        <!-- Student-only exact excerpt. Teacher accounts keep only the dialogue action. -->
-                        <Button x:Name="AddToNotebook" Style="{StaticResource SelectionAction}"
-                                Visibility="Collapsed" IsEnabled="False"
-                                Click="AddToNotebookClick" Focusable="False"
-                                ToolTip="仅将选中的内容预览后保存到整理本"
-                                AutomationProperties.AutomationId="AddToNotebook"
-                                AutomationProperties.Name="加入整理本">
-                            <StackPanel Orientation="Horizontal">
-                                <TextBlock Text="&#xE710;" FontFamily="Segoe MDL2 Assets" FontSize="11"
-                                           VerticalAlignment="Center" Margin="0,0,5,0"/>
-                                <TextBlock Text="加入整理本" VerticalAlignment="Center"/>
-                            </StackPanel>
-                        </Button>
-                    </StackPanel>
-                </Border>
-            </Canvas>
             <!-- Lightweight inline excerpt editor; no separate window is opened. -->
             <Border x:Name="ExcerptEditor" Grid.RowSpan="7" Grid.ColumnSpan="2" Panel.ZIndex="45"
                     Visibility="Collapsed" HorizontalAlignment="Right" VerticalAlignment="Center"
@@ -1634,10 +1788,10 @@
                         <TextBlock x:Name="ExcerptStatus" Foreground="#9B4A3D" FontSize="12" TextWrapping="Wrap" Margin="0,7,0,0"
                                    AutomationProperties.AutomationId="ExcerptStatus" AutomationProperties.LiveSetting="Polite"/>
                         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,10,0,0">
-                            <Button x:Name="ExcerptCancel" Content="取消" Style="{StaticResource ChatAction}"
+                            <Button x:Name="ExcerptCancel" Content="取消" Style="{StaticResource SecondaryCompact}"
                                     Click="ExcerptCancelClick" Margin="0,0,8,0"
                                     AutomationProperties.AutomationId="ExcerptCancel" AutomationProperties.Name="取消摘录"/>
-                            <Button x:Name="ExcerptSave" Content="确认保存" Style="{StaticResource Primary}" MinWidth="94"
+                            <Button x:Name="ExcerptSave" Content="确认保存" Style="{StaticResource PrimaryCompact}" MinWidth="94"
                                     Click="ExcerptSaveClick"
                                     AutomationProperties.AutomationId="ExcerptSave" AutomationProperties.Name="确认保存摘录"/>
                         </StackPanel>
@@ -1654,10 +1808,52 @@
         <local:StudyArchiveView x:Name="Archive" Margin="30,22,30,20" Visibility="Collapsed"/>
         <local:SharingView x:Name="Sharing" Margin="30,22,30,20" Visibility="Collapsed"/>
         <local:TextbookView x:Name="Textbook" Margin="30,22,30,20" Visibility="Collapsed"/>
+        <local:TeachingDeskView x:Name="TeachingDesk" Margin="30,22,30,20" Visibility="Collapsed"/>
+        <local:FileDrawer x:Name="FileDrawer" Panel.ZIndex="40"/>
+        <!-- Transient, selection-aware action pill shared by chat bubbles and workbench previews.
+             Lives in WorkspaceHost (outside TaskArea) so it stays visible on stage pages; transparent
+             Canvas background never blocks the page. -->
+        <Canvas x:Name="SelectionToolbarLayer"
+                Panel.ZIndex="50" ClipToBounds="False" Background="{x:Null}">
+            <Border x:Name="SelectionToolbar" Visibility="Collapsed" Background="{StaticResource Teal}"
+                    BorderBrush="#2B8A80" BorderThickness="1" CornerRadius="10" Padding="3,2"
+                    AutomationProperties.AutomationId="SelectionToolbar"
+                    AutomationProperties.Name="选中文本操作">
+                <Border.Effect>
+                    <DropShadowEffect BlurRadius="14" ShadowDepth="3" Direction="270" Opacity="0.22" Color="#102B30"/>
+                </Border.Effect>
+                <StackPanel x:Name="SelectionToolbarActions" Orientation="Horizontal">
+                    <Button x:Name="AddSelectionQuote" Style="{StaticResource SelectionAction}"
+                            Click="AddSelectionQuoteClick" Focusable="False"
+                            ToolTip="把选中的原文作为引用添加到对话"
+                            AutomationProperties.AutomationId="AddSelectionQuote"
+                            AutomationProperties.Name="添加到对话">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="&#xE8BD;" FontFamily="Segoe MDL2 Assets" FontSize="12"
+                                       VerticalAlignment="Center" Margin="0,0,5,0"/>
+                            <TextBlock Text="添加到对话" VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </Button>
+                    <!-- Student-only exact excerpt. Teacher accounts keep only the dialogue action. -->
+                    <Button x:Name="AddToNotebook" Style="{StaticResource SelectionAction}"
+                            Visibility="Collapsed" IsEnabled="False"
+                            Click="AddToNotebookClick" Focusable="False"
+                            ToolTip="仅将选中的内容预览后保存到整理本"
+                            AutomationProperties.AutomationId="AddToNotebook"
+                            AutomationProperties.Name="加入整理本">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="&#xE710;" FontFamily="Segoe MDL2 Assets" FontSize="11"
+                                       VerticalAlignment="Center" Margin="0,0,5,0"/>
+                            <TextBlock Text="加入整理本" VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </Button>
+                </StackPanel>
+            </Border>
+        </Canvas>
         <Grid x:Name="NotebookHost" Margin="30,22,30,20" Visibility="Collapsed"/>
         <Grid x:Name="ConversationExportHost" Visibility="Collapsed" Panel.ZIndex="60" Background="#990F2B28"/>
         </Grid>
-        <local:CaptionButtons Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Top"/>
+        <local:CaptionButtons x:Name="WindowCaptionButtons" Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Top"/>
         <Button x:Name="SidebarToggle" Grid.Column="1" HorizontalAlignment="Left" VerticalAlignment="Center"
                 Width="16" Height="104" Click="ToggleSidebar" Background="#D6D6D6"
                 BorderThickness="0" Padding="0" Focusable="False" ToolTip="收起侧栏" AutomationProperties.Name="收起侧栏">
@@ -1677,6 +1873,29 @@
                   RenderTransformOrigin="0.5,0.5" HorizontalAlignment="Center" VerticalAlignment="Center"
                   Data="M7,1 L1,7 L7,13">
                 <Path.RenderTransform><ScaleTransform x:Name="SidebarGlyphFlip" ScaleX="1"/></Path.RenderTransform>
+            </Path>
+        </Button>
+        <Button x:Name="DrawerToggle" Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center"
+                Width="16" Height="104" Click="ToggleFileDrawer" Background="#D6D6D6"
+                BorderThickness="0" Padding="0" Focusable="False" Visibility="Collapsed"
+                ToolTip="展开文件与产物" AutomationProperties.Name="展开文件与产物"
+                AutomationProperties.AutomationId="DrawerToggle">
+            <Button.Template>
+                <ControlTemplate TargetType="Button">
+                    <Border x:Name="DrawerHandleSurface" Background="{TemplateBinding Background}" CornerRadius="8,0,0,8">
+                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="DrawerHandleSurface" Property="Background" Value="#C8C8C8"/></Trigger>
+                        <Trigger Property="IsPressed" Value="True"><Setter TargetName="DrawerHandleSurface" Property="Background" Value="#BCBCBC"/></Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Button.Template>
+            <Path x:Name="DrawerGlyph" Width="8" Height="14" Stretch="Uniform" Stroke="#7D7D7D" StrokeThickness="2"
+                  StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                  RenderTransformOrigin="0.5,0.5" HorizontalAlignment="Center" VerticalAlignment="Center"
+                  Data="M7,1 L1,7 L7,13">
+                <Path.RenderTransform><ScaleTransform x:Name="DrawerGlyphFlip" ScaleX="1"/></Path.RenderTransform>
             </Path>
         </Button>
     </Grid>

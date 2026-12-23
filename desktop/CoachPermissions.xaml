@@ -68,8 +68,8 @@
                 <TextBlock FontSize="12" Foreground="#885016" TextWrapping="Wrap" LineHeight="19"
                            Text="发送到 DeepSeek 的问题、对话和档案摘要可能产生费用。自动写入会替换本机对应档案，周报保留最近 12 周。"/>
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,10,0,0">
-                    <Button Content="取消" Click="Cancel" Padding="12,6" Margin="0,0,8,0"/>
-                    <Button x:Name="ApplyPermission" Style="{StaticResource Primary}" Content="应用到本对话" Click="Apply" Padding="12,6"/>
+                    <Button Content="取消" Click="Cancel" Style="{StaticResource SecondaryCompact}" Margin="0,0,8,0"/>
+                    <Button x:Name="ApplyPermission" Style="{StaticResource PrimaryCompact}" Content="应用到本对话" Click="Apply"/>
                 </StackPanel>
             </StackPanel>
         </StackPanel>

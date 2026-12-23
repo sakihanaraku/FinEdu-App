@@ -7,8 +7,8 @@
         <SolidColorBrush x:Key="NoticeError" Color="#A15C16"/>
         <Style x:Key="PillButton" TargetType="Button">
             <Setter Property="Cursor" Value="Hand"/>
-            <Setter Property="Background" Value="#F4F8F8"/>
-            <Setter Property="BorderBrush" Value="{StaticResource Line}"/>
+            <Setter Property="Background" Value="#F2F8F7"/>
+            <Setter Property="BorderBrush" Value="#C9D9D6"/>
             <Setter Property="BorderThickness" Value="1"/>
             <Setter Property="Foreground" Value="{StaticResource Ink}"/>
             <Setter Property="Padding" Value="12,6"/>
@@ -16,18 +16,18 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
-                        <Border x:Name="Surface" CornerRadius="15" Background="{TemplateBinding Background}"
+                        <Border x:Name="Surface" CornerRadius="8" Background="{TemplateBinding Background}"
                                 BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}"
                                 Padding="{TemplateBinding Padding}">
                             <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="Center"/>
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="Surface" Property="Background" Value="#EDF6F4"/>
-                                <Setter TargetName="Surface" Property="BorderBrush" Value="#5CAFA4"/>
+                                <Setter TargetName="Surface" Property="Background" Value="#E7F4F1"/>
+                                <Setter TargetName="Surface" Property="BorderBrush" Value="#9CCFC3"/>
                             </Trigger>
                             <Trigger Property="IsPressed" Value="True">
-                                <Setter TargetName="Surface" Property="Background" Value="#E1F0ED"/>
+                                <Setter TargetName="Surface" Property="Background" Value="#DCEEE9"/>
                             </Trigger>
                             <Trigger Property="IsEnabled" Value="False">
                                 <Setter TargetName="Surface" Property="Opacity" Value="0.5"/>
@@ -51,8 +51,8 @@
                             <ContentPresenter HorizontalAlignment="Stretch" VerticalAlignment="Center"/>
                         </Border>
                         <ControlTemplate.Triggers>
-                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Surface" Property="Background" Value="#F1F7F6"/></Trigger>
-                            <Trigger Property="IsPressed" Value="True"><Setter TargetName="Surface" Property="Background" Value="#E2F0ED"/></Trigger>
+                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Surface" Property="Background" Value="#F2F8F7"/></Trigger>
+                            <Trigger Property="IsPressed" Value="True"><Setter TargetName="Surface" Property="Background" Value="#E7F4F1"/></Trigger>
                             <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Surface" Property="Opacity" Value="0.45"/></Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -136,7 +136,7 @@
                                         </Border>
                                         <ControlTemplate.Triggers>
                                             <Trigger Property="IsMouseOver" Value="True">
-                                                <Setter TargetName="Row" Property="Background" Value="#F1F7F6"/>
+                                                <Setter TargetName="Row" Property="Background" Value="#F2F8F7"/>
                                             </Trigger>
                                             <Trigger Property="IsChecked" Value="True">
                                                 <Setter TargetName="Track" Property="Background" Value="{StaticResource Teal}"/>
@@ -169,7 +169,7 @@
                                    TextWrapping="Wrap" Visibility="Collapsed"/>
                         <Button x:Name="RetryButton" Style="{StaticResource MenuRow}" Click="RefreshPicked"
                                 AutomationProperties.AutomationId="RetryModels" AutomationProperties.Name="重新读取模型列表"
-                                Visibility="Collapsed" FontSize="12">
+                                Visibility="Collapsed">
                             <StackPanel Orientation="Horizontal">
                                 <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE72C;" FontSize="12" VerticalAlignment="Center" Margin="0,1,5,0"/>
                                 <TextBlock Text="重新读取模型列表" VerticalAlignment="Center" Foreground="{StaticResource Teal}"/>

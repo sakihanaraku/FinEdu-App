@@ -365,7 +365,7 @@ public partial class StudentWorkspace : UserControl
             row.Children.Add(body);
             var remove = new Button
             {
-                Content = "删除", FontSize = 12, Padding = new Thickness(10, 4, 10, 4), Margin = new Thickness(12, 0, 0, 0),
+                Content = "删除", Style = (Style)FindResource("DangerCompact"), Margin = new Thickness(12, 0, 0, 0),
                 VerticalAlignment = VerticalAlignment.Top, Tag = memory, ToolTip = "删除这条学习记忆",
             };
             AutomationProperties.SetAutomationId(remove, $"MemoryDelete_{memory.Id}");

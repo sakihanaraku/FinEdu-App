@@ -4,30 +4,7 @@
              FontFamily="Microsoft YaHei UI" FontSize="14" Foreground="{StaticResource Ink}"
              AutomationProperties.Name="共享平台">
     <UserControl.Resources>
-        <Style x:Key="Tab" TargetType="RadioButton">
-            <Setter Property="Cursor" Value="Hand"/>
-            <Setter Property="Foreground" Value="{StaticResource Muted}"/>
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="RadioButton">
-                        <Border x:Name="Box" Background="Transparent" CornerRadius="8" Padding="14,8">
-                            <ContentPresenter/>
-                        </Border>
-                        <ControlTemplate.Triggers>
-                            <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="Box" Property="Background" Value="#E8F0EF"/>
-                            </Trigger>
-                            <Trigger Property="IsChecked" Value="True">
-                                <Setter TargetName="Box" Property="Background" Value="#D9F1EB"/>
-                                <Setter Property="Foreground" Value="{StaticResource Teal}"/>
-                                <Setter Property="FontWeight" Value="SemiBold"/>
-                            </Trigger>
-                        </ControlTemplate.Triggers>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
-        </Style>
-        <Style TargetType="TextBox">
+        <Style TargetType="TextBox" BasedOn="{StaticResource FieldTextBox}">
             <Setter Property="Padding" Value="10,8"/>
             <Setter Property="BorderBrush" Value="#C8DBD9"/>
             <Setter Property="Foreground" Value="{StaticResource Ink}"/>
@@ -39,7 +16,7 @@
             <TextBlock x:Name="LibraryHint" Text="查找师生分享的学习资料、教学文档和技能。" Foreground="{StaticResource Muted}" Margin="1,5,0,0"/>
         </StackPanel>
         <DockPanel DockPanel.Dock="Bottom" Margin="0,12,0,0">
-            <Button x:Name="SharingBack" DockPanel.Dock="Right" Content="返回工作台" Click="Return" Padding="14,7"/>
+            <Button x:Name="SharingBack" DockPanel.Dock="Right" Content="返回工作台" Click="Return" Style="{StaticResource GhostCompact}"/>
             <TextBlock x:Name="SharingStatus" VerticalAlignment="Center" Foreground="{StaticResource Muted}" FontSize="13"
                        TextWrapping="Wrap" Margin="2,0,12,0" AutomationProperties.LiveSetting="Polite"/>
         </DockPanel>
@@ -47,8 +24,8 @@
             <DockPanel x:Name="Library">
                 <DockPanel DockPanel.Dock="Top" Margin="0,0,0,14">
                     <Button x:Name="ShareNew" Content="＋  发布资源" DockPanel.Dock="Right" Click="NewShare" Style="{StaticResource Primary}" Margin="12,0,0,0"/>
-                    <Button x:Name="ShareRefresh" Content="刷新" DockPanel.Dock="Right" Click="Reload" Margin="8,0,0,0"/>
-                    <Button x:Name="ShareSearch" Content="搜索" DockPanel.Dock="Right" Click="Reload" Margin="8,0,0,0"/>
+                    <Button x:Name="ShareRefresh" Content="刷新" DockPanel.Dock="Right" Click="Reload" Style="{StaticResource SecondaryCompact}" Margin="8,0,0,0"/>
+                    <Button x:Name="ShareSearch" Content="搜索" DockPanel.Dock="Right" Click="Reload" Style="{StaticResource SecondaryCompact}" Margin="8,0,0,0"/>
                     <Border Background="White" BorderBrush="#C8DBD9" BorderThickness="1" CornerRadius="10">
                         <Grid>
                             <TextBox x:Name="ShareQuery" Background="Transparent" BorderThickness="0" MaxLength="80"
@@ -70,15 +47,15 @@
                 <DockPanel DockPanel.Dock="Top" Margin="0,0,0,12">
                     <CheckBox x:Name="ShareMine" DockPanel.Dock="Right" Content="只看我的发布" Checked="Reload" Unchecked="Reload" VerticalAlignment="Center" Margin="0,0,5,0"/>
                     <StackPanel Orientation="Horizontal">
-                        <RadioButton x:Name="ShareAll" Content="全部" Style="{StaticResource Tab}" IsChecked="True" Checked="Reload"/>
-                        <RadioButton x:Name="ShareDocuments" Content="文档" Style="{StaticResource Tab}" Checked="Reload"/>
-                        <RadioButton x:Name="ShareSkills" Content="技能" Style="{StaticResource Tab}" Checked="Reload"/>
+                        <RadioButton x:Name="ShareAll" Content="全部" Style="{StaticResource Segment}" IsChecked="True" Checked="Reload"/>
+                        <RadioButton x:Name="ShareDocuments" Content="文档" Style="{StaticResource Segment}" Checked="Reload"/>
+                        <RadioButton x:Name="ShareSkills" Content="技能" Style="{StaticResource Segment}" Checked="Reload"/>
                     </StackPanel>
                 </DockPanel>
                 <Border x:Name="WithdrawBox" DockPanel.Dock="Top" Background="#FFF4E5" CornerRadius="10" Padding="12" Margin="0,0,0,10" Visibility="Collapsed">
                     <DockPanel>
-                        <Button x:Name="ConfirmWithdraw" DockPanel.Dock="Right" Content="确认撤回" Click="Withdraw" Foreground="#A03B24"/>
-                        <Button DockPanel.Dock="Right" Content="取消" Click="CancelWithdraw" Margin="8,0"/>
+                        <Button x:Name="ConfirmWithdraw" DockPanel.Dock="Right" Content="确认撤回" Click="Withdraw" Style="{StaticResource DangerCompact}"/>
+                        <Button DockPanel.Dock="Right" Content="取消" Click="CancelWithdraw" Style="{StaticResource SecondaryCompact}" Margin="8,0"/>
                         <TextBlock x:Name="WithdrawText" VerticalAlignment="Center" TextWrapping="Wrap"/>
                     </DockPanel>
                 </Border>
@@ -97,9 +74,9 @@
                                                     </StackPanel>
                                                 </Border>
                                                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="12,0,0,0" VerticalAlignment="Center">
-                                                    <Button Content="撤回" Click="AskWithdraw" BorderThickness="0" Visibility="{Binding OwnerActions}"
-                                                            AutomationProperties.AutomationId="{Binding Id, StringFormat=Withdraw_{0}}" Foreground="{StaticResource Muted}"/>
-                                                    <Button Content="下载" Click="Download" ToolTip="{Binding FileName}" Foreground="{StaticResource Teal}"
+                                                    <Button Content="撤回" Click="AskWithdraw" Style="{StaticResource ChatAction}" Visibility="{Binding OwnerActions}"
+                                                            AutomationProperties.AutomationId="{Binding Id, StringFormat=Withdraw_{0}}"/>
+                                                    <Button Content="下载" Click="Download" ToolTip="{Binding FileName}" Style="{StaticResource ChatAction}"
                                                             AutomationProperties.AutomationId="{Binding Id, StringFormat=Download_{0}}"/>
                                                 </StackPanel>
                                                 <StackPanel>
@@ -112,7 +89,7 @@
                                     </DataTemplate>
                                 </ItemsControl.ItemTemplate>
                             </ItemsControl>
-                            <Button x:Name="ShareMore" Click="More" Content="加载更多" HorizontalAlignment="Center" Visibility="Collapsed"/>
+                            <Button x:Name="ShareMore" Click="More" Content="加载更多" Style="{StaticResource SecondaryCompact}" HorizontalAlignment="Center" Visibility="Collapsed"/>
                         </StackPanel>
                     </ScrollViewer>
                     <Border x:Name="Blank" Background="White" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="16">
@@ -132,12 +109,12 @@
                     <StackPanel Margin="0,0,8,0">
                         <TextBlock Text="发布资源" FontSize="19" FontWeight="SemiBold"/>
                         <StackPanel Orientation="Horizontal" Margin="0,16,0,10">
-                            <RadioButton x:Name="PostDocument" GroupName="PostKind" Content="文档" IsChecked="True" Style="{StaticResource Tab}" Checked="FileKindChanged"/>
-                            <RadioButton x:Name="PostSkill" GroupName="PostKind" Content="技能" Style="{StaticResource Tab}" Checked="FileKindChanged"/>
+                            <RadioButton x:Name="PostDocument" GroupName="PostKind" Content="文档" IsChecked="True" Style="{StaticResource Segment}" Checked="FileKindChanged"/>
+                            <RadioButton x:Name="PostSkill" GroupName="PostKind" Content="技能" Style="{StaticResource Segment}" Checked="FileKindChanged"/>
                         </StackPanel>
                         <TextBlock x:Name="FormatHint" TextWrapping="Wrap" Foreground="{StaticResource Muted}" FontSize="13"/>
                         <DockPanel Margin="0,12,0,16">
-                            <Button x:Name="SharePick" DockPanel.Dock="Left" Content="选择文件" Click="Pick"/>
+                            <Button x:Name="SharePick" DockPanel.Dock="Left" Content="选择文件" Click="Pick" Style="{StaticResource SecondaryCompact}"/>
                             <TextBlock x:Name="ChosenFile" Margin="12,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
                         </DockPanel>
                         <TextBlock Text="标题" Margin="0,0,0,6"/>
@@ -147,7 +124,7 @@
                         <TextBlock Text="发布后，平台内的教师和学生都可查看、下载。请确认你有权分享，并移除个人信息、密钥和隐私内容。"
                                    Foreground="#885016" TextWrapping="Wrap" FontSize="13" LineHeight="21" Margin="0,14,0,16"/>
                         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                            <Button x:Name="ShareCancel" Content="取消" Click="CancelPost" Margin="0,0,10,0"/>
+                            <Button x:Name="ShareCancel" Content="取消" Click="CancelPost" Style="{StaticResource SecondaryCompact}" Margin="0,0,10,0"/>
                             <Button x:Name="SharePublish" Content="确认发布" Click="Publish" Style="{StaticResource Primary}"/>
                         </StackPanel>
                     </StackPanel>

@@ -3,7 +3,6 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              Height="40" Focusable="False" Loaded="Attach" Unloaded="Detach">
     <UserControl.Resources>
-        <SolidColorBrush x:Key="CaptionPressed" Color="#C9DCDA"/>
         <Style TargetType="Button">
             <Setter Property="Width" Value="46"/>
             <Setter Property="Focusable" Value="False"/>
@@ -25,8 +24,8 @@
                 <DataTrigger Binding="{Binding IsActive, RelativeSource={RelativeSource AncestorType=Window}}" Value="False">
                     <Setter Property="Foreground" Value="{StaticResource Muted}"/>
                 </DataTrigger>
-                <Trigger Property="IsMouseOver" Value="True"><Setter Property="Background" Value="#DCE9E8"/></Trigger>
-                <Trigger Property="IsPressed" Value="True"><Setter Property="Background" Value="{StaticResource CaptionPressed}"/></Trigger>
+                <Trigger Property="IsMouseOver" Value="True"><Setter Property="Background" Value="#EAF6F3"/></Trigger>
+                <Trigger Property="IsPressed" Value="True"><Setter Property="Background" Value="#D6EDE7"/></Trigger>
             </Style.Triggers>
         </Style>
     </UserControl.Resources>

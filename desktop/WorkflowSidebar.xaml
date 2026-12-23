@@ -5,13 +5,13 @@
     <Border Background="White" CornerRadius="16" BorderBrush="{StaticResource Line}" BorderThickness="1" Padding="16,12,10,12">
         <DockPanel>
             <DockPanel DockPanel.Dock="Top" Margin="0,0,4,10">
-                <Button x:Name="WorkflowClose" DockPanel.Dock="Right" Click="CloseClick" Padding="7,3"
-                        BorderThickness="0" Content="收起" Foreground="{StaticResource Teal}"/>
+                <Button x:Name="WorkflowClose" DockPanel.Dock="Right" Click="CloseClick" Style="{StaticResource GhostCompact}"
+                        Content="收起"/>
                 <TextBlock Text="子代理工作流" VerticalAlignment="Center" FontSize="16" FontWeight="SemiBold"/>
             </DockPanel>
             <DockPanel x:Name="RunHeader" DockPanel.Dock="Top" Visibility="Collapsed" Margin="0,2,6,8">
-                <Button x:Name="WorkflowStop" DockPanel.Dock="Right" Content="停止整轮" Padding="7,3"
-                        Foreground="#AA402B" Click="StopClick" FontSize="12"/>
+                <Button x:Name="WorkflowStop" DockPanel.Dock="Right" Content="停止整轮" Style="{StaticResource DangerCompact}"
+                        Click="StopClick"/>
                 <TextBlock x:Name="WorkflowProgress" FontWeight="SemiBold" VerticalAlignment="Center"/>
             </DockPanel>
             <ScrollViewer x:Name="Scroll" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">

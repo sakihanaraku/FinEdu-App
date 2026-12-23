@@ -7,30 +7,27 @@
              AutomationProperties.Name="教材工作台">
     <DockPanel>
         <Grid DockPanel.Dock="Top" Margin="2,0,0,10">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*"/>
-                <ColumnDefinition Width="Auto"/>
-            </Grid.ColumnDefinitions>
             <StackPanel Orientation="Horizontal">
                 <TextBlock Text="教材工作台" FontSize="25" FontWeight="Bold" Foreground="{StaticResource Ink}"/>
                 <TextBlock Text="分阶段确认 · 自动保存 · 重启后继续" FontSize="12.5" Foreground="{StaticResource Muted}"
                            VerticalAlignment="Bottom" Margin="12,0,0,6"/>
             </StackPanel>
-            <local:ModelMenu x:Name="ModelSelector" Grid.Column="1" VerticalAlignment="Center" Margin="20,6,104,0"/>
         </Grid>
 
         <Border DockPanel.Dock="Bottom" Background="White" BorderBrush="{StaticResource Line}" BorderThickness="1"
                 CornerRadius="12" Padding="16,9" Margin="0,10,0,0">
             <DockPanel LastChildFill="True">
-                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="14,0,0,0">
-                    <Button Content="打开项目文件夹" Click="OpenFolderClick" FontSize="12" Padding="12,6" Margin="0,0,8,0"
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="14,0,0,0" VerticalAlignment="Center">
+                    <local:ModelMenu x:Name="ModelSelector" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                    <Button Content="打开项目文件夹" Click="OpenFolderClick" Style="{StaticResource SecondaryCompact}" Margin="0,0,8,0"
                             AutomationProperties.Name="打开项目文件夹" AutomationProperties.AutomationId="TextbookOpenFolder"/>
-                    <Button x:Name="CloseButton" Style="{StaticResource Primary}" Content="返回工作台" Click="CloseClick"
-                            FontSize="12" Padding="14,6" AutomationProperties.Name="返回工作台"
+                    <Button x:Name="CloseButton" Style="{StaticResource PrimaryCompact}" Content="返回工作台" Click="CloseClick"
+                            AutomationProperties.Name="返回工作台"
                             AutomationProperties.AutomationId="TextbookClose"/>
                 </StackPanel>
                 <TextBlock x:Name="TextbookStatus" VerticalAlignment="Center" FontSize="12"
-                           Foreground="{StaticResource Muted}" TextWrapping="Wrap"
+                           Foreground="{StaticResource Muted}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
+                           ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"
                            AutomationProperties.AutomationId="TextbookStatus"/>
             </DockPanel>
         </Border>
@@ -73,8 +70,8 @@
                             </StackPanel>
                         </Border>
                     </UniformGrid>
-                    <Button Style="{StaticResource Primary}" Content="＋  新建教材" Click="NewProjectClick"
-                            FontSize="14" Padding="22,10" HorizontalAlignment="Center"
+                    <Button Style="{StaticResource PrimaryLarge}" Content="＋  新建教材" Click="NewProjectClick"
+                            HorizontalAlignment="Center"
                             AutomationProperties.Name="新建教材" AutomationProperties.AutomationId="TextbookNew"/>
                     <TextBlock Text="仅教师账户可新建和管理教材项目；离线模式下不显示。" FontSize="11.5"
                                Foreground="{StaticResource Muted}" HorizontalAlignment="Center" Margin="0,12,0,0"/>
@@ -90,7 +87,7 @@
                         <TextBlock Text="先确定书名和定位，之后还可以导入材料再让 AI 梳理结构。所有内容只保存在当前教师账户。" FontSize="12.5"
                                    Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,7,0,18"/>
                         <TextBlock Text="教材名称 *" FontSize="12.5" FontWeight="SemiBold" Margin="0,0,0,5"/>
-                        <TextBox x:Name="NewTitleBox" FontSize="13.5" Padding="10,8" MaxLength="80"
+                        <TextBox x:Name="NewTitleBox" Style="{StaticResource FieldTextBox}" FontSize="13.5" Padding="10,8" MaxLength="80"
                                  AutomationProperties.Name="教材名称" AutomationProperties.AutomationId="TextbookTitle"/>
                         <TextBlock Text="例如：初中数学·二次函数入门" FontSize="11.5" Foreground="{StaticResource Muted}" Margin="1,4,0,12"/>
                         <Grid>
@@ -101,17 +98,17 @@
                             </Grid.ColumnDefinitions>
                             <StackPanel>
                                 <TextBlock Text="学科（可选）" FontSize="12.5" FontWeight="SemiBold" Margin="0,0,0,5"/>
-                                <TextBox x:Name="NewSubjectBox" FontSize="13.5" Padding="10,8" MaxLength="120"
+                                <TextBox x:Name="NewSubjectBox" Style="{StaticResource FieldTextBox}" FontSize="13.5" Padding="10,8" MaxLength="120"
                                          AutomationProperties.Name="学科" AutomationProperties.AutomationId="TextbookSubject"/>
                             </StackPanel>
                             <StackPanel Grid.Column="2">
                                 <TextBlock Text="适用对象（可选）" FontSize="12.5" FontWeight="SemiBold" Margin="0,0,0,5"/>
-                                <TextBox x:Name="NewAudienceBox" FontSize="13.5" Padding="10,8" MaxLength="120"
+                                <TextBox x:Name="NewAudienceBox" Style="{StaticResource FieldTextBox}" FontSize="13.5" Padding="10,8" MaxLength="120"
                                          AutomationProperties.Name="适用对象" AutomationProperties.AutomationId="TextbookAudience"/>
                             </StackPanel>
                         </Grid>
                         <TextBlock Text="编写要求（可选）" FontSize="12.5" FontWeight="SemiBold" Margin="0,14,0,5"/>
-                        <TextBox x:Name="NewRequirementsBox" FontSize="13.5" Padding="10,8" MaxLength="2000"
+                        <TextBox x:Name="NewRequirementsBox" Style="{StaticResource FieldTextBox}" FontSize="13.5" Padding="10,8" MaxLength="2000"
                                  AcceptsReturn="True" TextWrapping="Wrap" Height="96" VerticalScrollBarVisibility="Auto"
                                  AutomationProperties.Name="编写要求" AutomationProperties.AutomationId="TextbookRequirements"/>
                         <TextBlock Text="例如：面向高一学生，理论结合生活案例，每章包含学习目标、例题和练习。" FontSize="11.5"
@@ -122,10 +119,10 @@
                                        AutomationProperties.AutomationId="TextbookNewError"/>
                         </Border>
                         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,18,0,0">
-                            <Button Content="取消" Click="CreateCancelClick" Padding="18,8" Margin="0,0,8,0"
+                            <Button Content="取消" Click="CreateCancelClick" Style="{StaticResource SecondaryCompact}" Margin="0,0,8,0"
                                     AutomationProperties.Name="取消新建教材" AutomationProperties.AutomationId="TextbookCreateCancel"/>
-                            <Button x:Name="CreateConfirmButton" Style="{StaticResource Primary}" Content="创建项目"
-                                    Click="CreateConfirmClick" Padding="20,8"
+                            <Button x:Name="CreateConfirmButton" Style="{StaticResource PrimaryCompact}" Content="创建项目"
+                                    Click="CreateConfirmClick"
                                     AutomationProperties.Name="创建项目" AutomationProperties.AutomationId="TextbookCreateConfirm"/>
                         </StackPanel>
                     </StackPanel>
@@ -149,13 +146,13 @@
                             <RowDefinition Height="*"/>
                             <RowDefinition Height="Auto"/>
                         </Grid.RowDefinitions>
-                        <DockPanel Margin="3,0,3,8">
+                        <DockPanel Margin="3,0,3,8" LastChildFill="False">
                             <TextBlock Text="教材项目" FontSize="14" FontWeight="SemiBold"/>
                             <TextBlock x:Name="ProjectCount" DockPanel.Dock="Right" FontSize="11.5"
                                        Foreground="{StaticResource Muted}" VerticalAlignment="Center"/>
                         </DockPanel>
-                        <Button Grid.Row="1" x:Name="NewProjectButton" Style="{StaticResource Primary}" Content="＋ 新建教材"
-                                Click="NewProjectClick" FontSize="12.5" Padding="12,7" Margin="0,0,0,9"
+                        <Button Grid.Row="1" x:Name="NewProjectButton" Style="{StaticResource PrimaryCompact}" Content="＋ 新建教材"
+                                Click="NewProjectClick" Margin="0,0,0,9"
                                 AutomationProperties.Name="新建教材"/>
                         <ListBox Grid.Row="2" x:Name="ProjectList" Background="Transparent" BorderThickness="0"
                                  ScrollViewer.VerticalScrollBarVisibility="Auto"
@@ -193,8 +190,8 @@
                         <TextBlock x:Name="ListEmpty" Grid.Row="2" Text="还没有教材项目" FontSize="12"
                                    Foreground="{StaticResource Muted}" HorizontalAlignment="Center"
                                    VerticalAlignment="Top" Margin="0,10,0,0"/>
-                        <Button Grid.Row="3" Content="刷新项目列表" Click="RefreshClick" FontSize="11.5"
-                                Padding="8,6" Margin="0,8,0,0" HorizontalAlignment="Stretch"
+                        <Button Grid.Row="3" Content="刷新项目列表" Click="RefreshClick" Style="{StaticResource SecondaryCompact}"
+                                Margin="0,8,0,0" HorizontalAlignment="Stretch"
                                 AutomationProperties.Name="刷新教材项目" AutomationProperties.AutomationId="TextbookRefresh"/>
                     </Grid>
                 </Border>
@@ -236,8 +233,28 @@
                                             <Setter Property="BorderBrush" Value="{StaticResource Line}"/>
                                             <Setter Property="BorderThickness" Value="1"/>
                                             <Setter Property="Padding" Value="9,7"/>
-                                            <Setter Property="Margin" Value="0,0,6,0"/>
+                                            <Setter Property="Margin" Value="0,0,5,0"/>
                                             <Setter Property="Foreground" Value="{StaticResource Ink}"/>
+                                            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                                            <Setter Property="VerticalContentAlignment" Value="Center"/>
+                                            <Setter Property="Template">
+                                                <Setter.Value>
+                                                    <ControlTemplate TargetType="Button">
+                                                        <Border Padding="{TemplateBinding Padding}" Background="{TemplateBinding Background}"
+                                                                BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}"
+                                                                CornerRadius="8" local:Motion.SmoothSurface="True">
+                                                            <ContentPresenter VerticalAlignment="{TemplateBinding VerticalContentAlignment}"
+                                                                              HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"/>
+                                                        </Border>
+                                                        <ControlTemplate.Triggers>
+                                                            <Trigger Property="IsMouseOver" Value="True">
+                                                                <Setter Property="Background" Value="#F2F8F7"/>
+                                                                <Setter Property="BorderBrush" Value="#9CCFC3"/>
+                                                            </Trigger>
+                                                        </ControlTemplate.Triggers>
+                                                    </ControlTemplate>
+                                                </Setter.Value>
+                                            </Setter>
                                             <Style.Triggers>
                                                 <DataTrigger Binding="{Binding Selected}" Value="True">
                                                     <Setter Property="Background" Value="#E7F5F1"/>
@@ -251,15 +268,15 @@
                                         </Style>
                                     </Button.Style>
                                     <StackPanel>
-                                        <DockPanel>
-                                            <TextBlock Text="{Binding Number}" FontSize="10.5" FontWeight="SemiBold"
+                                        <DockPanel LastChildFill="False">
+                                            <TextBlock Text="{Binding Number}" FontSize="10" FontWeight="SemiBold"
                                                        Foreground="{StaticResource Teal}" VerticalAlignment="Center"/>
-                                            <TextBlock DockPanel.Dock="Right" Text="{Binding StateText}" FontSize="10.5"
+                                            <TextBlock DockPanel.Dock="Right" Text="{Binding StateText}" FontSize="10"
                                                        Foreground="{StaticResource Muted}" VerticalAlignment="Center"
-                                                       TextTrimming="CharacterEllipsis"/>
+                                                       Margin="4,0,0,0" TextTrimming="CharacterEllipsis"/>
                                         </DockPanel>
-                                        <TextBlock Text="{Binding Title}" FontSize="12.5" FontWeight="SemiBold"
-                                                   Margin="0,5,0,0" TextTrimming="CharacterEllipsis"/>
+                                        <TextBlock Text="{Binding Title}" FontSize="12.5" FontWeight="SemiBold" HorizontalAlignment="Left"
+                                                   Margin="0,5,0,0" TextTrimming="CharacterEllipsis" ToolTip="{Binding Title}"/>
                                     </StackPanel>
                                 </Button>
                             </DataTemplate>
@@ -267,7 +284,7 @@
                     </ItemsControl>
 
                     <Border Grid.Row="2" Background="White" BorderBrush="{StaticResource Line}" BorderThickness="1"
-                            CornerRadius="12" Padding="16,12,16,12">
+                            CornerRadius="12" Padding="14,10,14,12">
                         <Grid x:Name="StageHost"/>
                     </Border>
                 </Grid>

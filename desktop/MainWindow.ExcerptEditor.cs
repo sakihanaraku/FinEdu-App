@@ -402,7 +402,6 @@ public partial class MainWindow
             {
                 Content = slot.Bytes == null ? "选择本地图片…" : "更换本地图片…",
                 Tag = token, Style = (Style)FindResource("ChatAction"), HorizontalAlignment = HorizontalAlignment.Left,
-                Padding = new Thickness(10, 4, 10, 4),
             };
             AutomationProperties.SetAutomationId(pick, "ExcerptPickImage");
             AutomationProperties.SetName(pick, slot.Bytes == null ? "选择本地图片" : "更换本地图片");

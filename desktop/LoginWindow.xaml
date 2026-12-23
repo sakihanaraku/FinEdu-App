@@ -72,8 +72,8 @@
                     <TextBox x:Name="AccountBox" Grid.Column="0" MaxLength="32" BorderThickness="0" Background="Transparent" Padding="11,0"
                              VerticalContentAlignment="Center" AutomationProperties.Name="账户名"
                              TextChanged="AccountTextChanged" PreviewKeyDown="AccountBoxPreviewKeyDown"/>
-                    <Button x:Name="AccountHistoryButton" Grid.Column="1" Width="36" Background="Transparent" BorderThickness="0"
-                            Click="ToggleAccountHistory" Visibility="Collapsed" Focusable="False" Cursor="Hand"
+                    <Button x:Name="AccountHistoryButton" Grid.Column="1" Style="{StaticResource IconAction}" Width="36" Height="36"
+                            Click="ToggleAccountHistory" Visibility="Collapsed" Focusable="False"
                             ToolTip="选择历史账户" AutomationProperties.AutomationId="AccountHistoryButton"
                             AutomationProperties.Name="选择历史账户">
                         <Path Data="M0,0 L5,5 L10,0" Stroke="#607A7D" StrokeThickness="2" StrokeStartLineCap="Round"
@@ -150,8 +150,8 @@
                 <Grid Margin="0,18,0,7">
                     <TextBlock x:Name="KeyLabel" Text="DeepSeek API Key（选填）" VerticalAlignment="Center"/>
                     <Button x:Name="GetKeyLink" Content="获取密钥" Click="OpenKeyConsole" HorizontalAlignment="Right"
-                            VerticalAlignment="Center" Background="Transparent" BorderThickness="0" Foreground="{StaticResource Teal}"
-                            Padding="4,1" FontSize="13" ToolTip="在浏览器中打开 DeepSeek 开放平台"
+                            VerticalAlignment="Center" Style="{StaticResource GhostCompact}"
+                            ToolTip="在浏览器中打开 DeepSeek 开放平台"
                             AutomationProperties.AutomationId="GetKeyLink" AutomationProperties.Name="获取 DeepSeek 密钥"/>
                 </Grid>
                 <local:MaskedApiKeyBox x:Name="RegistrationKeyBox" InputAutomationId="RegistrationKey" InputName="DeepSeek API Key"
@@ -164,14 +164,14 @@
                 <TextBlock x:Name="RegistrationSuccess" Foreground="#287B60" FontSize="13" TextWrapping="Wrap"/>
             </Grid>
             <DockPanel x:Name="Actions" Height="44">
-                <Button x:Name="LogoutButton" Content="退出登录" Width="92" Margin="0,0,10,0"
+                <Button x:Name="LogoutButton" Content="退出登录" Style="{StaticResource SecondaryCompact}" Width="92" Margin="0,0,10,0"
                         Visibility="Collapsed" Click="Logout" ToolTip="退出当前账户并取消进行中的任务"/>
-                <Button x:Name="CancelButton" Content="取消" IsCancel="True" Width="94" Margin="0,0,12,0"/>
+                <Button x:Name="CancelButton" Content="取消" IsCancel="True" Style="{StaticResource SecondaryCompact}" Width="94" Margin="0,0,12,0"/>
                 <Button x:Name="LoginButton" Style="{StaticResource Primary}" Click="Submit" Content="登录" IsDefault="True"/>
             </DockPanel>
             <Button x:Name="ToggleRegistration" Content="还没有账户？注册学生账户" Click="ToggleRegistrationClick"
-                     Margin="0,6,0,0" HorizontalAlignment="Center" Background="Transparent" BorderThickness="0"
-                     Foreground="{StaticResource Teal}" Padding="12,5"/>
+                     Style="{StaticResource GhostCompact}"
+                     Margin="0,6,0,0" HorizontalAlignment="Center"/>
         </StackPanel>
         </ScrollViewer>
     </Grid>

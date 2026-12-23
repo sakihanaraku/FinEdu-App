@@ -6,15 +6,6 @@
              Foreground="{StaticResource Ink}"
              AutomationProperties.Name="学习档案">
     <UserControl.Resources>
-        <Style x:Key="NavButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
-            <Setter Property="HorizontalContentAlignment" Value="Left"/>
-            <Setter Property="Padding" Value="12,8"/>
-            <Setter Property="Margin" Value="0,0,0,3"/>
-            <Setter Property="FontSize" Value="13.5"/>
-            <Setter Property="Background" Value="Transparent"/>
-            <Setter Property="BorderThickness" Value="0"/>
-            <Setter Property="Foreground" Value="{StaticResource Ink}"/>
-        </Style>
         <Style x:Key="SectionTitle" TargetType="TextBlock">
             <Setter Property="FontSize" Value="13"/>
             <Setter Property="FontWeight" Value="SemiBold"/>
@@ -43,11 +34,11 @@
         <Border DockPanel.Dock="Bottom" Background="White" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="12" Padding="16,9" Margin="0,10,0,0">
             <DockPanel LastChildFill="True">
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="14,0,0,0">
-                    <Button x:Name="OpenFolderButton" Content="打开档案文件夹" Click="OpenFolderClick" FontSize="12" Padding="12,6"
+                    <Button x:Name="OpenFolderButton" Content="打开档案文件夹" Click="OpenFolderClick" Style="{StaticResource SecondaryCompact}"
                             Margin="0,0,8,0" AutomationProperties.Name="打开档案文件夹" AutomationProperties.AutomationId="StudyArchiveOpenFolder"/>
-                    <Button x:Name="RefreshButton" Content="刷新" Click="RefreshClick" FontSize="12" Padding="12,6"
+                    <Button x:Name="RefreshButton" Content="刷新" Click="RefreshClick" Style="{StaticResource SecondaryCompact}"
                             Margin="0,0,8,0" AutomationProperties.Name="刷新" AutomationProperties.AutomationId="StudyArchiveRefresh"/>
-                    <Button x:Name="CloseButton" Style="{StaticResource Primary}" Content="返回学习教练" Click="CloseClick" FontSize="12" Padding="14,6"
+                    <Button x:Name="CloseButton" Style="{StaticResource PrimaryCompact}" Content="返回学习教练" Click="CloseClick"
                             AutomationProperties.Name="返回学习教练" AutomationProperties.AutomationId="StudyArchiveClose"/>
                 </StackPanel>
                 <TextBlock x:Name="ArchiveStatus" VerticalAlignment="Center" FontSize="12" Foreground="{StaticResource Muted}"
@@ -64,17 +55,17 @@
                 <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                     <StackPanel>
                         <TextBlock Text="档案目录" FontSize="11.5" Foreground="{StaticResource Muted}" Margin="12,4,0,6"/>
-                        <Button x:Name="TabSkill" Style="{StaticResource NavButton}" Content="学习方法论" Click="TabClick" Tag="skill"
+                        <Button x:Name="TabSkill" Style="{StaticResource NavRow}" Content="学习方法论" Click="TabClick" Tag="skill"
                                 AutomationProperties.Name="学习方法论" AutomationProperties.AutomationId="ArchiveTab_skill"/>
-                        <Button x:Name="TabProfile" Style="{StaticResource NavButton}" Content="学习者画像" Click="TabClick" Tag="profile"
+                        <Button x:Name="TabProfile" Style="{StaticResource NavRow}" Content="学习者画像" Click="TabClick" Tag="profile"
                                 AutomationProperties.Name="学习者画像" AutomationProperties.AutomationId="ArchiveTab_profile"/>
-                        <Button x:Name="TabPlan" Style="{StaticResource NavButton}" Content="周计划" Click="TabClick" Tag="plan"
+                        <Button x:Name="TabPlan" Style="{StaticResource NavRow}" Content="周计划" Click="TabClick" Tag="plan"
                                 AutomationProperties.Name="周计划" AutomationProperties.AutomationId="ArchiveTab_plan"/>
-                        <Button x:Name="TabProgress" Style="{StaticResource NavButton}" Content="进度" Click="TabClick" Tag="progress"
+                        <Button x:Name="TabProgress" Style="{StaticResource NavRow}" Content="进度" Click="TabClick" Tag="progress"
                                 AutomationProperties.Name="进度" AutomationProperties.AutomationId="ArchiveTab_progress"/>
-                        <Button x:Name="TabMistakes" Style="{StaticResource NavButton}" Content="错题本" Click="TabClick" Tag="mistakes"
+                        <Button x:Name="TabMistakes" Style="{StaticResource NavRow}" Content="错题本" Click="TabClick" Tag="mistakes"
                                 AutomationProperties.Name="错题本" AutomationProperties.AutomationId="ArchiveTab_mistakes"/>
-                        <Button x:Name="TabReports" Style="{StaticResource NavButton}" Content="周报" Click="TabClick" Tag="reports"
+                        <Button x:Name="TabReports" Style="{StaticResource NavRow}" Content="周报" Click="TabClick" Tag="reports"
                                 AutomationProperties.Name="周报" AutomationProperties.AutomationId="ArchiveTab_reports"/>
                         <Border Height="1" Background="{StaticResource Line}" Margin="10,10,10,10"/>
                         <CheckBox x:Name="ReminderSwitch" Content="学习提醒" Margin="10,2" FontSize="13" Click="ToggleReminder"/>
@@ -151,7 +142,7 @@
                             </StackPanel>
                             <StackPanel x:Name="ProgressPage" Visibility="Collapsed">
                                 <DockPanel>
-                                    <Button x:Name="ExportProgress" DockPanel.Dock="Right" Content="导出 Excel" Click="ExportProgressClick" FontSize="12" Padding="12,6"/>
+                                    <Button x:Name="ExportProgress" DockPanel.Dock="Right" Content="导出 Excel" Click="ExportProgressClick" Style="{StaticResource SecondaryCompact}"/>
                                     <TextBlock Text="进度" FontSize="21" FontWeight="Bold"/>
                                 </DockPanel>
                                 <TextBlock x:Name="ProgressSummary" Style="{StaticResource Hint}" FontSize="13.5" Margin="0,8,0,0"
@@ -186,7 +177,7 @@
                                           VerticalScrollBarVisibility="Disabled" HorizontalScrollBarVisibility="Disabled"
                                           AutomationProperties.Name="周报预览" AutomationProperties.AutomationId="ArchiveReportPreview">
                                 <StackPanel x:Name="ReportPreviewPage">
-                                    <Button x:Name="ReportBackButton" Content="返回周报列表" Click="ReportBackClick" FontSize="12" Padding="12,6"
+                                    <Button x:Name="ReportBackButton" Content="返回周报列表" Click="ReportBackClick" Style="{StaticResource GhostCompact}"
                                             HorizontalAlignment="Left" AutomationProperties.Name="返回周报列表"
                                             AutomationProperties.AutomationId="ArchiveReportBack"/>
                                     <TextBlock x:Name="ReportTitle" FontSize="21" FontWeight="Bold" Margin="0,14,0,0" TextWrapping="Wrap"
@@ -233,8 +224,8 @@
                         <TextBlock Text="无法读取学习档案，请稍后重试。" FontSize="16" FontWeight="SemiBold" HorizontalAlignment="Center"
                                    Foreground="#B4432F"/>
                         <TextBlock x:Name="ArchiveErrorDetail" Style="{StaticResource Hint}" Margin="0,8,0,0" TextAlignment="Center"/>
-                        <Button x:Name="RetryButton" Content="重试" Click="RetryClick" Style="{StaticResource Primary}" FontSize="12"
-                                Padding="18,7" Margin="0,14,0,0" HorizontalAlignment="Center"
+                        <Button x:Name="RetryButton" Content="重试" Click="RetryClick" Style="{StaticResource PrimaryCompact}"
+                                Margin="0,14,0,0" HorizontalAlignment="Center"
                                 AutomationProperties.Name="重试" AutomationProperties.AutomationId="ArchiveRetry"/>
                     </StackPanel>
                 </Grid>

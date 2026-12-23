@@ -23,16 +23,23 @@ internal static class WorksheetDocx
     private const string Ink = "14343D";
 
     public static byte[] Build(string prompt, string answer, string? title = null) =>
-        Build(prompt, answer, title, report: false);
+        Build(prompt, answer, title, report: false, brandLabel: null);
+
+    /// <summary>
+    /// Clean document layout (title + rule, no worksheet prompt/name line) with a caller-supplied
+    /// brand label, used for teacher lesson plans and homework feedback reports.
+    /// </summary>
+    public static byte[] BuildDoc(string brandLabel, string title, string markdown) =>
+        Build("", markdown, title, report: true, brandLabel: brandLabel);
 
     /// <summary>
     /// Weekly study report layout: same scanner / typography / OMML as the worksheet, but branded
     /// for the study coach and without the worksheet prompt block, name/class/date line or 练习生成 labels.
     /// </summary>
     public static byte[] BuildReport(string week, string markdown) =>
-        Build("", markdown, week + " 学习周报", report: true);
+        Build("", markdown, week + " 学习周报", report: true, brandLabel: null);
 
-    private static byte[] Build(string prompt, string answer, string? title, bool report)
+    private static byte[] Build(string prompt, string answer, string? title, bool report, string? brandLabel = null)
     {
         // XML 1.0 sanitisation at the input boundary: illegal control characters are dropped
         // and unpaired UTF-16 surrogates become U+FFFD, so every package part stays valid
@@ -40,6 +47,7 @@ internal static class WorksheetDocx
         prompt = StudyOffice.CleanXmlText(prompt);
         answer = StudyOffice.CleanXmlText(answer);
         title = title == null ? null : StudyOffice.CleanXmlText(title);
+        var brand = StudyOffice.CleanXmlText(brandLabel ?? (report ? "FinEdu · 学习教练 · 周报" : "FinEdu · 练习生成"));
         var scanner = new Scanner(answer, title);
         var blocks = scanner.Scan();
         var docTitle = scanner.DocumentTitle;
@@ -53,9 +61,9 @@ internal static class WorksheetDocx
             ("docProps/app.xml", Utf8(AppProps)),
             ("word/_rels/document.xml.rels", Utf8(DocumentRels)),
             ("word/styles.xml", Utf8(Styles)),
-            ("word/header1.xml", Serialize(w => WriteHeader(w, report))),
+            ("word/header1.xml", Serialize(w => WriteHeader(w, brand))),
             ("word/footer1.xml", Serialize(WriteFooter)),
-            ("word/document.xml", Serialize(w => WriteDocument(w, docTitle, promptLine, blocks, report))),
+            ("word/document.xml", Serialize(w => WriteDocument(w, docTitle, promptLine, blocks, report, brand))),
         };
 
         using var buffer = new MemoryStream();
@@ -119,7 +127,7 @@ internal static class WorksheetDocx
         w.WriteEndElement();
     }
 
-    private static void WriteHeader(XmlWriter w, bool report = false)
+    private static void WriteHeader(XmlWriter w, string brand)
     {
         w.WriteStartElement("w", "hdr", W);
         w.WriteAttributeString("xmlns", "r", null, R);
@@ -129,7 +137,7 @@ internal static class WorksheetDocx
         w.WriteAttributeString("w", "val", W, "FinHeader");
         w.WriteEndElement();
         w.WriteEndElement();
-        WritePlainTextRun(w, report ? "FinEdu · 学习教练 · 周报" : "FinEdu · 练习生成");
+        WritePlainTextRun(w, brand);
         w.WriteStartElement("w", "r", W);
         w.WriteStartElement("w", "tab", W);
         w.WriteEndElement();
@@ -196,7 +204,7 @@ internal static class WorksheetDocx
 
     // ---------------------------------------------------------------- document
 
-    private static void WriteDocument(XmlWriter w, string title, string prompt, List<Block> blocks, bool report = false)
+    private static void WriteDocument(XmlWriter w, string title, string prompt, List<Block> blocks, bool report, string brand)
     {
         w.WriteStartElement("w", "document", W);
         w.WriteAttributeString("xmlns", "r", null, R);
@@ -207,7 +215,7 @@ internal static class WorksheetDocx
         {
             // Weekly report title block: coach eyebrow, report title and brand rule only.
             BeginParagraph(w, style: "FinEyebrow", after: 40, line: 260);
-            WriteRun(w, "FinEdu · 学习教练 · 周报", new Fmt());
+            WriteRun(w, brand, new Fmt());
             EndParagraph(w);
 
             BeginParagraph(w, style: "FinTitle", after: 80, line: 280);
@@ -220,7 +228,7 @@ internal static class WorksheetDocx
         {
             // Title block: eyebrow, title, prompt, brand rule, name/class/date line.
             BeginParagraph(w, style: "FinEyebrow", after: 40, line: 260);
-            WriteRun(w, "FinEdu · 练习生成", new Fmt());
+            WriteRun(w, brand, new Fmt());
             EndParagraph(w);
 
             BeginParagraph(w, style: "FinTitle", after: 80, line: 280);

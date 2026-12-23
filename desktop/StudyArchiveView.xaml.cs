@@ -595,19 +595,19 @@ public partial class StudyArchiveView : UserControl
 
         var actions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 0, 0) };
 
-        var view = new Button { Content = "查看", FontSize = 12, Padding = new Thickness(14, 6, 14, 6), Margin = new Thickness(0, 0, 8, 0) };
+        var view = new Button { Content = "查看", Style = (Style)FindResource("PrimaryCompact"), Margin = new Thickness(0, 0, 8, 0) };
         AutomationProperties.SetName(view, "查看周报：" + week);
         AutomationProperties.SetAutomationId(view, "ArchiveReportView_" + week);
         view.Click += (_, _) => ViewReport(report);
         actions.Children.Add(view);
 
-        var export = new Button { Content = "导出 Word", FontSize = 12, Padding = new Thickness(12, 6, 12, 6) };
+        var export = new Button { Content = "导出 Word", Style = (Style)FindResource("SecondaryCompact") };
         AutomationProperties.SetName(export, "导出 Word：" + week);
         AutomationProperties.SetAutomationId(export, "ArchiveReportExport_" + week);
         export.Click += async (_, _) => await ExportAsync("reports", week + ".docx", "Word", export,
             () => WorksheetDocx.BuildReport(week, report.Markdown));
         actions.Children.Add(export);
-        var ppt = new Button { Content = "导出 PPT", FontSize = 12, Padding = new Thickness(10, 6, 10, 6), Margin = new Thickness(6, 0, 0, 0) };
+        var ppt = new Button { Content = "导出 PPT", Style = (Style)FindResource("SecondaryCompact"), Margin = new Thickness(6, 0, 0, 0) };
         AutomationProperties.SetAutomationId(ppt, "ArchiveReportSlides_" + week);
         ppt.Click += async (_, _) => await ExportAsync("reports", week + ".pptx", "PPT", ppt, () => StudyOffice.Slides(report));
         actions.Children.Add(ppt);

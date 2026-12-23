@@ -22,11 +22,11 @@
             <DockPanel>
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
                     <TextBlock x:Name="MetaText" Foreground="{StaticResource Muted}" FontSize="12" VerticalAlignment="Center" Margin="0,0,12,0"/>
-                    <Button x:Name="OpenExternal" Content="用系统程序打开" Click="OpenExternalClick" FontSize="12" Padding="10,5"
+                    <Button x:Name="OpenExternal" Content="用系统程序打开" Click="OpenExternalClick" Style="{StaticResource SecondaryCompact}"
                             Margin="0,0,8,0" ToolTip="使用系统默认程序打开该 Markdown 文件"
                             AutomationProperties.Name="用系统程序打开" AutomationProperties.AutomationId="DocumentOpenExternal"/>
-                    <Button x:Name="CloseDocument" Style="{StaticResource Primary}" Content="关闭" Click="CloseClick" FontSize="12"
-                            Padding="14,5" AutomationProperties.Name="关闭文档" AutomationProperties.AutomationId="DocumentClose"/>
+                    <Button x:Name="CloseDocument" Style="{StaticResource PrimaryCompact}" Content="关闭" Click="CloseClick"
+                            AutomationProperties.Name="关闭文档" AutomationProperties.AutomationId="DocumentClose"/>
                 </StackPanel>
             </DockPanel>
         </Border>

@@ -27,9 +27,9 @@
             <StackPanel>
                 <DockPanel>
                     <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-                        <Button x:Name="Older" Click="ShowOlder" Content="更早" Padding="10,4" FontSize="12"/>
-                        <Button x:Name="Newer" Click="ShowNewer" Content="更新" Padding="10,4" Margin="6,0,0,0" FontSize="12"/>
-                        <Button x:Name="BackToTasks" Click="GoBack" Content="返回任务" Margin="12,0,0,0" Padding="12,4" Style="{StaticResource Primary}"/>
+                        <Button x:Name="Older" Click="ShowOlder" Content="更早" Style="{StaticResource SecondaryCompact}"/>
+                        <Button x:Name="Newer" Click="ShowNewer" Content="更新" Style="{StaticResource SecondaryCompact}" Margin="6,0,0,0"/>
+                        <Button x:Name="BackToTasks" Click="GoBack" Content="返回任务" Margin="12,0,0,0" Style="{StaticResource PrimaryCompact}"/>
                     </StackPanel>
                     <TextBlock Text="作业成绩" Style="{StaticResource Heading}"/>
                     <TextBlock x:Name="TrendLabel" Style="{StaticResource Small}" Margin="12,0,0,0" VerticalAlignment="Center"/>

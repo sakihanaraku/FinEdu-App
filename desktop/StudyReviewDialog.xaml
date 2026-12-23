@@ -52,11 +52,11 @@
                 <TextBlock x:Name="FooterHint" Grid.Column="0" VerticalAlignment="Center" FontSize="12"
                            Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,0,16,0"/>
                 <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                    <Button x:Name="DeclineButton" Content="标为已读" Click="DeclineClick" FontSize="13" Padding="16,8"
+                    <Button x:Name="DeclineButton" Content="标为已读" Click="DeclineClick" Style="{StaticResource SecondaryCompact}"
                             Margin="0,0,10,0" AutomationProperties.Name="标为已读"
                             AutomationProperties.AutomationId="StudyReminderDecline"/>
-                    <Button x:Name="AcceptButton" Style="{StaticResource Primary}" Content="去讨论" Click="AcceptClick"
-                            FontSize="13" Padding="18,8" AutomationProperties.Name="去讨论"
+                    <Button x:Name="AcceptButton" Style="{StaticResource PrimaryCompact}" Content="去讨论" Click="AcceptClick"
+                            AutomationProperties.Name="去讨论"
                             AutomationProperties.AutomationId="StudyReminderAccept"/>
                 </StackPanel>
             </Grid>

@@ -1,0 +1,321 @@
+<UserControl x:Class="FinEduApp.TeachingDeskView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="clr-namespace:FinEduApp"
+             FontFamily="Microsoft YaHei UI" FontSize="13"
+             Foreground="{StaticResource Ink}"
+             AutomationProperties.Name="教学产出工作台">
+    <DockPanel>
+        <Grid DockPanel.Dock="Top" Margin="2,0,0,10">
+            <StackPanel Orientation="Horizontal">
+                <TextBlock x:Name="HeaderTitle" Text="备课设计" FontSize="25" FontWeight="Bold" Foreground="{StaticResource Ink}"/>
+                <TextBlock x:Name="HeaderSub" Text="教案定稿 · 可导出 Word" FontSize="12.5" Foreground="{StaticResource Muted}"
+                           VerticalAlignment="Bottom" Margin="12,0,0,6"/>
+            </StackPanel>
+        </Grid>
+
+        <Border DockPanel.Dock="Bottom" Background="White" BorderBrush="{StaticResource Line}" BorderThickness="1"
+                CornerRadius="12" Padding="16,9" Margin="0,10,0,0">
+            <DockPanel LastChildFill="True">
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="14,0,0,0" VerticalAlignment="Center">
+                    <local:ModelMenu x:Name="ModelSelector" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                    <Button x:Name="CloseButton" Style="{StaticResource PrimaryCompact}" Content="返回备课讨论" Click="CloseClick"
+                            AutomationProperties.Name="返回备课讨论"
+                            AutomationProperties.AutomationId="TeachingClose"/>
+                </StackPanel>
+                <TextBlock x:Name="TeachingStatus" VerticalAlignment="Center" FontSize="12"
+                           Foreground="{StaticResource Muted}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
+                           ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"
+                           AutomationProperties.AutomationId="TeachingStatus"/>
+            </DockPanel>
+        </Border>
+
+        <Grid>
+            <!-- First-run welcome -->
+            <Border x:Name="WelcomePanel" Background="White" BorderBrush="{StaticResource Line}" BorderThickness="1"
+                    CornerRadius="14">
+                <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Width="640">
+                    <Border Width="54" Height="54" CornerRadius="16" Background="#E7F5F1" HorizontalAlignment="Center">
+                        <Path Data="M10,10 L30,10 L30,26 L10,26 Z M14,14 L26,14 M14,18 L26,18 M14,22 L22,22"
+                              Stroke="{StaticResource Teal}" StrokeThickness="1.8" StrokeLineJoin="Round"
+                              Width="28" Height="28" Stretch="Uniform" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                    </Border>
+                    <TextBlock Text="一节好课的三步产出：设计 · 练习 · 点评" FontSize="25" FontWeight="Bold"
+                               HorizontalAlignment="Center" Margin="0,18,0,0"/>
+                    <TextBlock FontSize="13.5" Foreground="{StaticResource Muted}" TextAlignment="Center"
+                               TextWrapping="Wrap" LineHeight="23" Margin="0,10,0,0"
+                               Text="这里不再共用同一个聊天框，而是按真实教学顺序分成三个独立工作页。每个项目先确认教案，再据此出配套练习卷，最后对照练习批改学生作答；各阶段确认后自动带入下一阶段，全部保存在当前教师账户本机目录。"/>
+                    <UniformGrid Rows="1" Margin="0,22,0,22">
+                        <Border Background="#F5FAF9" CornerRadius="10" Padding="12,10" Margin="0,0,6,0">
+                            <StackPanel>
+                                <TextBlock Text="01  备课设计" FontWeight="SemiBold" HorizontalAlignment="Center"/>
+                                <TextBlock Text="目标 / 重难点 / 课时流程" FontSize="11.5" Foreground="{StaticResource Muted}"
+                                           HorizontalAlignment="Center" Margin="0,4,0,0"/>
+                            </StackPanel>
+                        </Border>
+                        <Border Background="#F5FAF9" CornerRadius="10" Padding="12,10" Margin="6,0,6,0">
+                            <StackPanel>
+                                <TextBlock Text="02  练习生成" FontWeight="SemiBold" HorizontalAlignment="Center"/>
+                                <TextBlock Text="配套命题 · Word / 试卷图片" FontSize="11.5" Foreground="{StaticResource Muted}"
+                                           HorizontalAlignment="Center" Margin="0,4,0,0"/>
+                            </StackPanel>
+                        </Border>
+                        <Border Background="#F5FAF9" CornerRadius="10" Padding="12,10" Margin="6,0,0,0">
+                            <StackPanel>
+                                <TextBlock Text="03  作业点评" FontWeight="SemiBold" HorizontalAlignment="Center"/>
+                                <TextBlock Text="原题对照批改 · 错因反哺教学" FontSize="11.5" Foreground="{StaticResource Muted}"
+                                           HorizontalAlignment="Center" Margin="0,4,0,0"/>
+                            </StackPanel>
+                        </Border>
+                    </UniformGrid>
+                    <Button Style="{StaticResource PrimaryLarge}" Content="＋  新建教学项目" Click="NewProjectClick"
+                            HorizontalAlignment="Center"
+                            AutomationProperties.Name="新建教学项目" AutomationProperties.AutomationId="TeachingNew"/>
+                    <TextBlock Text="开放式头脑风暴请返回「备课讨论」；讨论结论可在备课设计中一键导入为参考材料。" FontSize="11.5"
+                               Foreground="{StaticResource Muted}" HorizontalAlignment="Center" Margin="0,12,0,0"/>
+                </StackPanel>
+            </Border>
+
+            <!-- New / edit project form -->
+            <Border x:Name="CreatePanel" Background="White" BorderBrush="{StaticResource Line}" BorderThickness="1"
+                    CornerRadius="14" Visibility="Collapsed">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                    <StackPanel Width="590" HorizontalAlignment="Center" Margin="0,22,0,22">
+                        <TextBlock x:Name="CreateTitle" Text="新建教学项目" FontSize="22" FontWeight="Bold"/>
+                        <TextBlock Text="一个项目对应一个课题的三段产出（教案 → 配套练习 → 作业点评）。创建后先进入「备课设计」。"
+                                   FontSize="12.5" Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,7,0,16"/>
+                        <TextBlock Text="课题名称 *" FontSize="12.5" FontWeight="SemiBold" Margin="0,0,0,5"/>
+                        <TextBox x:Name="NewTopicBox" Style="{StaticResource FieldTextBox}" FontSize="13.5" Padding="10,7" MaxLength="120"
+                                 AutomationProperties.Name="课题名称" AutomationProperties.AutomationId="TeachingTopic"/>
+                        <TextBlock Text="例如：一次函数的概念与图像、机械能守恒定律" FontSize="11.5" Foreground="{StaticResource Muted}" Margin="1,4,0,12"/>
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="12"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel>
+                                <TextBlock Text="学科 *" FontSize="12.5" FontWeight="SemiBold" Margin="0,0,0,5"/>
+                                <TextBox x:Name="NewSubjectBox" Style="{StaticResource FieldTextBox}" FontSize="13.5" Padding="10,7" MaxLength="40"
+                                         AutomationProperties.Name="学科" AutomationProperties.AutomationId="TeachingSubject"/>
+                            </StackPanel>
+                            <StackPanel Grid.Column="2">
+                                <TextBlock Text="学段 / 年级 *" FontSize="12.5" FontWeight="SemiBold" Margin="0,0,0,5"/>
+                                <TextBox x:Name="NewGradeBox" Style="{StaticResource FieldTextBox}" FontSize="13.5" Padding="10,7" MaxLength="40"
+                                         AutomationProperties.Name="学段或年级" AutomationProperties.AutomationId="TeachingGrade"/>
+                            </StackPanel>
+                        </Grid>
+                        <Grid Margin="0,12,0,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="200"/>
+                                <ColumnDefinition Width="12"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel>
+                                <TextBlock Text="单节课时长" FontSize="12.5" FontWeight="SemiBold" Margin="0,0,0,5"/>
+                                <TextBox x:Name="NewDurationBox" Style="{StaticResource FieldTextBox}" FontSize="13.5" Padding="10,7" MaxLength="30" Text="45 分钟"
+                                         AutomationProperties.Name="单节课时长" AutomationProperties.AutomationId="TeachingDuration"/>
+                            </StackPanel>
+                            <StackPanel Grid.Column="2">
+                                <TextBlock Text="班级学情（可选，三个阶段都会参考）" FontSize="12.5" FontWeight="SemiBold" Margin="0,0,0,5"/>
+                                <TextBox x:Name="NewLearnerBox" Style="{StaticResource FieldTextBox}" FontSize="13.5" Padding="10,7" MaxLength="300"
+                                         AutomationProperties.Name="班级学情" AutomationProperties.AutomationId="TeachingLearner"/>
+                            </StackPanel>
+                        </Grid>
+                        <Border x:Name="NewError" Background="#FDECE4" CornerRadius="8" Padding="10,7" Margin="0,12,0,0"
+                                Visibility="Collapsed">
+                            <TextBlock x:Name="NewErrorText" TextWrapping="Wrap" Foreground="#A84725" FontSize="12"
+                                       AutomationProperties.AutomationId="TeachingNewError"/>
+                        </Border>
+                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,18,0,0">
+                            <Button Content="取消" Click="CreateCancelClick" Style="{StaticResource SecondaryCompact}" Margin="0,0,8,0"
+                                    AutomationProperties.Name="取消编辑项目" AutomationProperties.AutomationId="TeachingCreateCancel"/>
+                            <Button x:Name="CreateConfirmButton" Style="{StaticResource PrimaryCompact}" Content="创建并进入备课设计"
+                                    Click="CreateConfirmClick"
+                                    AutomationProperties.Name="创建并进入备课设计" AutomationProperties.AutomationId="TeachingCreateConfirm"/>
+                        </StackPanel>
+                    </StackPanel>
+                </ScrollViewer>
+            </Border>
+
+            <!-- Project workspace: left project list, right stage strip + stage page -->
+            <Grid x:Name="ProjectPanel" Visibility="Collapsed">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="218"/>
+                    <ColumnDefinition Width="12"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+
+                <Border Grid.Column="0" Background="White" BorderBrush="{StaticResource Line}" BorderThickness="1"
+                        CornerRadius="12" Padding="10,10,10,10">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="*"/>
+                            <RowDefinition Height="Auto"/>
+                        </Grid.RowDefinitions>
+                        <DockPanel Margin="3,0,3,8" LastChildFill="False">
+                            <TextBlock Text="教学项目" FontSize="14" FontWeight="SemiBold"/>
+                            <TextBlock x:Name="ProjectCount" DockPanel.Dock="Right" FontSize="11.5"
+                                       Foreground="{StaticResource Muted}" VerticalAlignment="Center"/>
+                        </DockPanel>
+                        <Button Grid.Row="1" x:Name="NewProjectButton" Style="{StaticResource PrimaryCompact}" Content="＋ 新建项目"
+                                Click="NewProjectClick" Margin="0,0,0,9"
+                                AutomationProperties.Name="新建教学项目" AutomationProperties.AutomationId="TeachingNewInList"/>
+                        <ListBox Grid.Row="2" x:Name="ProjectList" Background="Transparent" BorderThickness="0"
+                                 ScrollViewer.VerticalScrollBarVisibility="Auto"
+                                 ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                                 SelectionChanged="ProjectSelectionChanged"
+                                 AutomationProperties.Name="教学项目列表"
+                                 AutomationProperties.AutomationId="TeachingProjectList">
+                            <ListBox.ItemContainerStyle>
+                                <Style TargetType="ListBoxItem">
+                                    <Setter Property="Padding" Value="0"/>
+                                    <Setter Property="Margin" Value="0,0,0,5"/>
+                                    <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                                    <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+                                </Style>
+                            </ListBox.ItemContainerStyle>
+                            <ListBox.ItemTemplate>
+                                <DataTemplate>
+                                    <Border x:Name="ProjectRow" Background="#F7FAFA" BorderBrush="{StaticResource Line}"
+                                            BorderThickness="1" CornerRadius="9" Padding="9,7">
+                                        <StackPanel>
+                                            <TextBlock Text="{Binding DisplayTitle}" FontSize="12.5" FontWeight="SemiBold"
+                                                       TextTrimming="CharacterEllipsis" ToolTip="{Binding DisplayTitle}"/>
+                                            <TextBlock Text="{Binding MetaLine}" FontSize="10.5" Foreground="{StaticResource Muted}"
+                                                       Margin="0,3,0,0" TextTrimming="CharacterEllipsis"/>
+                                            <TextBlock Text="{Binding StageSummary}" FontSize="10.5" Foreground="{StaticResource Teal}"
+                                                       Margin="0,4,0,0" FontWeight="SemiBold"/>
+                                        </StackPanel>
+                                    </Border>
+                                    <DataTemplate.Triggers>
+                                        <DataTrigger Binding="{Binding RelativeSource={RelativeSource AncestorType=ListBoxItem}, Path=IsSelected}" Value="True">
+                                            <Setter TargetName="ProjectRow" Property="Background" Value="#E7F5F1"/>
+                                            <Setter TargetName="ProjectRow" Property="BorderBrush" Value="#4BB9A6"/>
+                                        </DataTrigger>
+                                    </DataTemplate.Triggers>
+                                </DataTemplate>
+                            </ListBox.ItemTemplate>
+                        </ListBox>
+                        <TextBlock x:Name="ListEmpty" Grid.Row="2" Text="还没有教学项目" FontSize="12"
+                                   Foreground="{StaticResource Muted}" HorizontalAlignment="Center"
+                                   VerticalAlignment="Top" Margin="0,10,0,0"/>
+                        <Grid Grid.Row="3" Margin="0,8,0,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="6"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <Button Content="刷新列表" Click="RefreshClick" Style="{StaticResource SecondaryCompact}"
+                                    HorizontalAlignment="Stretch" AutomationProperties.AutomationId="TeachingRefresh"/>
+                            <Button Grid.Column="2" Content="删除" Click="DeleteProjectClick" Style="{StaticResource GhostCompact}"
+                                    Foreground="#A84725" Padding="10,5" ToolTip="删除当前选中的教学项目（不影响会话历史）"
+                                    AutomationProperties.Name="删除当前教学项目" AutomationProperties.AutomationId="TeachingDelete"/>
+                        </Grid>
+                    </Grid>
+                </Border>
+
+                <Grid Grid.Column="2">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                    </Grid.RowDefinitions>
+                    <DockPanel Margin="2,1,2,0">
+                        <Border x:Name="ProjectStageBadge" DockPanel.Dock="Right" Background="#F1F5F5"
+                                CornerRadius="9" Padding="10,5" VerticalAlignment="Top" Margin="10,2,0,0">
+                            <TextBlock x:Name="ProjectStageText" FontSize="11.5" FontWeight="SemiBold"
+                                       Foreground="{StaticResource Muted}" AutomationProperties.AutomationId="TeachingProgress"/>
+                        </Border>
+                        <StackPanel>
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock x:Name="ProjectTitle" FontSize="20" FontWeight="Bold" TextTrimming="CharacterEllipsis"
+                                           MaxWidth="480" VerticalAlignment="Center"
+                                           AutomationProperties.AutomationId="TeachingProjectTitle"/>
+                                <Button Content="编辑信息" Click="EditMetaClick" Style="{StaticResource GhostCompact}"
+                                        FontSize="11.5" Padding="8,3" Margin="10,0,0,0" VerticalAlignment="Center"
+                                        AutomationProperties.AutomationId="TeachingEditMeta"/>
+                            </StackPanel>
+                            <TextBlock x:Name="ProjectMeta" FontSize="12" Foreground="{StaticResource Muted}"
+                                       Margin="1,4,0,0" TextTrimming="CharacterEllipsis"/>
+                        </StackPanel>
+                    </DockPanel>
+                    <ItemsControl Grid.Row="1" x:Name="StageStrip" Margin="0,8,0,10"
+                                  AutomationProperties.Name="教学产出阶段" AutomationProperties.AutomationId="TeachingStageStrip">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <UniformGrid Rows="1"/>
+                            </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Button Click="StageClick" Tag="{Binding Key}" MinHeight="62"
+                                        HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"
+                                        AutomationProperties.Name="{Binding Title}" ToolTip="{Binding Hint}">
+                                    <Button.Style>
+                                        <Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+                                            <Setter Property="Background" Value="White"/>
+                                            <Setter Property="BorderBrush" Value="{StaticResource Line}"/>
+                                            <Setter Property="BorderThickness" Value="1"/>
+                                            <Setter Property="Padding" Value="10,7"/>
+                                            <Setter Property="Margin" Value="0,0,6,0"/>
+                                            <Setter Property="Foreground" Value="{StaticResource Ink}"/>
+                                            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                                            <Setter Property="VerticalContentAlignment" Value="Center"/>
+                                            <Setter Property="Template">
+                                                <Setter.Value>
+                                                    <ControlTemplate TargetType="Button">
+                                                        <Border Padding="{TemplateBinding Padding}" Background="{TemplateBinding Background}"
+                                                                BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}"
+                                                                CornerRadius="8" local:Motion.SmoothSurface="True">
+                                                            <ContentPresenter VerticalAlignment="{TemplateBinding VerticalContentAlignment}"
+                                                                              HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"/>
+                                                        </Border>
+                                                        <ControlTemplate.Triggers>
+                                                            <Trigger Property="IsMouseOver" Value="True">
+                                                                <Setter Property="Background" Value="#F2F8F7"/>
+                                                                <Setter Property="BorderBrush" Value="#9CCFC3"/>
+                                                            </Trigger>
+                                                        </ControlTemplate.Triggers>
+                                                    </ControlTemplate>
+                                                </Setter.Value>
+                                            </Setter>
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding Selected}" Value="True">
+                                                    <Setter Property="Background" Value="#E7F5F1"/>
+                                                    <Setter Property="BorderBrush" Value="#4BB9A6"/>
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding Busy}" Value="True">
+                                                    <Setter Property="BorderBrush" Value="#E8B16A"/>
+                                                    <Setter Property="Background" Value="#FFF7E8"/>
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Button.Style>
+                                    <StackPanel>
+                                        <DockPanel LastChildFill="False">
+                                            <TextBlock Text="{Binding Number}" FontSize="10.5" FontWeight="SemiBold"
+                                                       Foreground="{StaticResource Teal}" VerticalAlignment="Center"/>
+                                            <TextBlock DockPanel.Dock="Right" Text="{Binding StateText}" FontSize="10.5"
+                                                       Foreground="{StaticResource Muted}" VerticalAlignment="Center"
+                                                       TextTrimming="CharacterEllipsis"/>
+                                        </DockPanel>
+                                        <TextBlock Text="{Binding Title}" FontSize="13" FontWeight="SemiBold" HorizontalAlignment="Left"
+                                                   Margin="0,4,0,0" TextTrimming="CharacterEllipsis"/>
+                                    </StackPanel>
+                                </Button>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+
+                    <Border Grid.Row="2" Background="White" BorderBrush="{StaticResource Line}" BorderThickness="1"
+                            CornerRadius="12" Padding="14,10,14,12">
+                        <Grid x:Name="StageHost"/>
+                    </Border>
+                </Grid>
+            </Grid>
+        </Grid>
+    </DockPanel>
+</UserControl>

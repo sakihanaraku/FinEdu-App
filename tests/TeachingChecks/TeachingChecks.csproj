@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>TeachingChecks</AssemblyName>
+    <RootNamespace>TeachingChecks</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\TestProfile.cs" Link="TestProfile.cs" />
+    <Resource Include="..\..\desktop\Assets\UserAvatar.png" Link="Assets\UserAvatar.png" />
+    <ProjectReference Include="..\..\desktop\FinEduApp.csproj" />
+  </ItemGroup>
+</Project>

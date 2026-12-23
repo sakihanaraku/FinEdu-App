@@ -61,15 +61,10 @@ public partial class MainWindow
         var button = new Button
         {
             Content = text,
-            Padding = new Thickness(10, 5, 10, 5),
             Margin = new Thickness(0, 0, 7, 6),
-            FontSize = 12,
+            Style = (Style)FindResource(primary ? "PrimaryCompact" : "QuietCompact"),
             Cursor = Cursors.Hand,
             Focusable = true,
-            Background = primary ? StudyNoteBrush("#0B6B61") : StudyNoteBrush("#F2FAF8"),
-            Foreground = primary ? Brushes.White : StudyNoteBrush("#0B6B61"),
-            BorderBrush = StudyNoteBrush("#B9D8D4"),
-            BorderThickness = new Thickness(1),
             ToolTip = text
         };
         return button;

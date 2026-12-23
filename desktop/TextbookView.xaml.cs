@@ -670,9 +670,9 @@ public partial class TextbookView : UserControl
     {
         var button = new Button
         {
-            Content = text, FontSize = 12.5, Padding = new Thickness(16, 8, 16, 8), Margin = new Thickness(0, 0, 8, 0),
+            Content = text, Margin = new Thickness(0, 0, 8, 0),
+            Style = (Style)FindResource(primary ? "PrimaryCompact" : "SecondaryCompact"),
         };
-        if (primary) button.Style = (Style)FindResource("Primary");
         AutomationProperties.SetName(button, text);
         if (automationId != null) AutomationProperties.SetAutomationId(button, automationId);
         button.Click += click;
@@ -691,6 +691,7 @@ public partial class TextbookView : UserControl
             AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, Height = 58,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
         };
+        box.SetResourceReference(FrameworkElement.StyleProperty, "FieldTextBox");
         AutomationProperties.SetName(box, "修改意见");
         box.TextChanged += (_, _) => notes[key] = box.Text;
         return box;
@@ -900,7 +901,7 @@ public partial class TextbookView : UserControl
     {
         if (current == null) return;
         var project = current;
-        var root = new Grid { Margin = new Thickness(0, 2, 0, 0) };
+        var root = new Grid();
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -960,7 +961,7 @@ public partial class TextbookView : UserControl
         var bottom = new StackPanel { Margin = new Thickness(0, 10, 0, 0) };
         if (draft.State == "review")
         {
-            var labelRow = new DockPanel { Margin = new Thickness(0, 0, 0, 4) };
+            var labelRow = new DockPanel { Margin = new Thickness(0, 0, 0, 4), LastChildFill = false };
             labelRow.Children.Add(Label("驳回意见（可选）", 12.5, FontWeights.SemiBold));
             var counterHint = Label("留空也可以驳回；如果有具体意见，重做时会一并带给 AI。", 11.5, foreground: Muted);
             DockPanel.SetDock(counterHint, Dock.Right);
@@ -1064,7 +1065,7 @@ public partial class TextbookView : UserControl
         leftGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         leftGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
             var approvedCount = project.Chapters.Count(c => c.State == "approved");
-        var leftHead = new DockPanel { Margin = new Thickness(1, 0, 1, 8) };
+        var leftHead = new DockPanel { Margin = new Thickness(1, 0, 1, 8), LastChildFill = false };
         leftHead.Children.Add(Label("章节清单", 13.5, FontWeights.SemiBold));
             var count = Label($"{approvedCount}/{project.Chapters.Length} 已确认", 11.5, foreground: Muted);
         DockPanel.SetDock(count, Dock.Right);
@@ -1107,10 +1108,13 @@ public partial class TextbookView : UserControl
             var btn = new Button
             {
                 HorizontalContentAlignment = HorizontalAlignment.Stretch, Padding = new Thickness(8, 7, 8, 7),
-                Margin = new Thickness(0, 0, 0, 5), Background = isSelected ? PaleTeal : Brushes.White,
-                BorderBrush = isSelected ? Freeze(90, 182, 166) : Line, BorderThickness = new Thickness(1),
-                FontSize = 12.5, Foreground = Ink,
+                Margin = new Thickness(0, 0, 0, 5), FontSize = 12.5, Foreground = Ink,
             };
+            if (isSelected)
+            {
+                btn.Background = PaleTeal;
+                btn.BorderBrush = Freeze(90, 182, 166);
+            }
             var stack = new StackPanel();
             var title = Label($"{chapter.Index}. {chapter.Title}", 12.5, FontWeights.SemiBold);
             title.TextTrimming = TextTrimming.CharacterEllipsis;
@@ -1169,7 +1173,7 @@ public partial class TextbookView : UserControl
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
         var top = new StackPanel();
-        var head = new DockPanel();
+        var head = new DockPanel { LastChildFill = false };
         var title = Label($"第 {chapter.Index} 章 {chapter.Title}", 17, FontWeights.SemiBold);
         title.TextWrapping = TextWrapping.Wrap;
         title.TextTrimming = TextTrimming.CharacterEllipsis;
@@ -1429,7 +1433,7 @@ public partial class TextbookView : UserControl
         }
         else source = TextbookText.Title(approval.Stage);
         var stack = new StackPanel();
-        var line = new DockPanel();
+        var line = new DockPanel { LastChildFill = false };
         line.Children.Add(Label($"{source} · {decided}", 12.5, FontWeights.SemiBold, approval.Decision == "approve" ? Teal : Danger));
         var when = Label(TextbookText.Time(approval.At), 11.5, foreground: Muted);
         DockPanel.SetDock(when, Dock.Right);
