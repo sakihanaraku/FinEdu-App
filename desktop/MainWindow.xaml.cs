@@ -1202,7 +1202,7 @@ public partial class MainWindow : Window
         var open = progress > .42;
         var visibility = open ? Visibility.Visible : Visibility.Collapsed;
         BrandDetails.Visibility = HistoryHeader.Visibility = HistoryArea.Visibility = ApiDetails.Visibility =
-            AccountName.Visibility = visibility;
+            AccountName.Visibility = TaskSidebarTools.Visibility = visibility;
         NewTaskText.Visibility = SharingLabel.Visibility = StudyDetails.Visibility = visibility;
         NewTaskGlyph.Visibility = StudyGlyph.Visibility =
             progress < .43 ? Visibility.Visible : Visibility.Collapsed;

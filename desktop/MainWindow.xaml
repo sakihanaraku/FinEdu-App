@@ -568,7 +568,8 @@
                             <TextBlock x:Name="StudyPreview" FontSize="12" Margin="0,5,0,0" TextWrapping="Wrap" LineHeight="18"
                                        LineStackingStrategy="BlockLineHeight" MaxHeight="36" TextTrimming="CharacterEllipsis"/>
                         </StackPanel>
-                        <Path x:Name="StudyGlyph" Opacity="0" Width="44" Height="44" Data="M11,30 L18,22 23,26 33,14"
+                        <Path x:Name="StudyGlyph" Opacity="0" Width="44" Height="44" HorizontalAlignment="Center" VerticalAlignment="Center"
+                              Data="M11,30 L18,22 23,26 33,14"
                               Stroke="#96E6CC" StrokeThickness="2" StrokeLineJoin="Round"/>
                     </Grid>
                 </Button>
