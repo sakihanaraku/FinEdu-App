@@ -3,6 +3,7 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              Height="40" Focusable="False" Loaded="Attach" Unloaded="Detach">
     <UserControl.Resources>
+        <SolidColorBrush x:Key="CaptionPressed" Color="#D6EDE7"/>
         <Style TargetType="Button">
             <Setter Property="Width" Value="46"/>
             <Setter Property="Focusable" Value="False"/>

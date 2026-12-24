@@ -571,6 +571,25 @@ internal static class Program
             main.EditMenuButton.ContextMenu.IsOpen = false;
             Pump(60);
 
+            // Regression: pressing the maximize button via the Win32 non-client hook used to throw
+            // ResourceReferenceKeyNotFoundException ("CaptionPressed") inside HitTest and crash the app.
+            var hwnd = new System.Windows.Interop.WindowInteropHelper(main).Handle;
+            var hitTest = typeof(CaptionButtons).GetMethod("HitTest", AnyInstance | BindingFlags.DeclaredOnly, null,
+                new[] { typeof(IntPtr), typeof(int), typeof(IntPtr), typeof(IntPtr), typeof(bool).MakeByRefType() }, null)!;
+            object[] pressArgs = { hwnd, 0x00A1 /*WM_NCLBUTTONDOWN*/, (IntPtr)9 /*HTMAXBUTTON*/, IntPtr.Zero, false };
+            hitTest.Invoke(main.WindowCaptionButtons, pressArgs);
+            object[] releaseArgs = { hwnd, 0x001F /*WM_CANCELMODE*/, IntPtr.Zero, IntPtr.Zero, false };
+            hitTest.Invoke(main.WindowCaptionButtons, releaseArgs);
+            var maxButton = AllVisual<Button>(main.WindowCaptionButtons).First(b => b.Name == "Maximize");
+            maxButton.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+            Pump(350);
+            Assert((bool)pressArgs[4] && main.WindowState == WindowState.Maximized &&
+                   Math.Abs(main.TopBar.ActualHeight - main.WindowCaptionButtons.ActualHeight) < 0.5,
+                "maximize via caption button press/click enters maximized state with top bar intact");
+            maxButton.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+            Pump(350);
+            Assert(main.WindowState == WindowState.Normal, "restore via caption button click returns to normal state");
+
             ClickButton(main.HomePermissionButton);
             Pump(150);
             Assert(main.HomePermissionPopup.IsOpen && main.HomeCoachAccessSection.Visibility == Visibility.Visible, "student permission popup also exposes study archive permissions");

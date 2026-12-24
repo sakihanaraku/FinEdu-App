@@ -77,12 +77,30 @@ public partial class CaptionButtons : UserControl
     // the press so the release arrives in client coordinates, even outside.
     private nint HitTest(nint hwnd, int msg, nint wParam, nint lParam, ref bool handled)
     {
+        try
+        {
+            return HitTestCore(hwnd, msg, wParam, lParam, ref handled);
+        }
+        catch
+        {
+            // This runs inside a Win32 window-message hook: an unhandled WPF resource or layout
+            // exception escapes through DispatchMessage and terminates the whole process.
+            EndPress();
+            return 0;
+        }
+    }
+
+    private Brush CaptionBrush(string key, string hex) =>
+        TryFindResource(key) as Brush ?? new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex));
+
+    private nint HitTestCore(nint hwnd, int msg, nint wParam, nint lParam, ref bool handled)
+    {
         if ((msg is WM_NCLBUTTONDOWN or WM_NCLBUTTONDBLCLK) && wParam == HTMAXBUTTON)
         {
             handled = true;
             SetCapture(hwnd);
             pressing = GetCapture() == hwnd;
-            if (pressing) Maximize.Background = (Brush)FindResource("CaptionPressed");
+            if (pressing) Maximize.Background = CaptionBrush("CaptionPressed", "#D6EDE7");
             return 0;
         }
         if (pressing && msg is WM_CAPTURECHANGED or WM_CANCELMODE)
@@ -102,7 +120,7 @@ public partial class CaptionButtons : UserControl
                 EndPress();
                 if (inside) ToggleSize();
             }
-            else Maximize.Background = inside ? (Brush)FindResource("CaptionPressed") : Brushes.Transparent;
+            else Maximize.Background = inside ? CaptionBrush("CaptionPressed", "#D6EDE7") : Brushes.Transparent;
             return 0;
         }
         if (msg == WM_NCHITTEST && Maximize.IsVisible)
@@ -139,7 +157,7 @@ public partial class CaptionButtons : UserControl
                 var request = new MouseTracking { Size = Marshal.SizeOf<MouseTracking>(),
                     Flags = TME_LEAVE | TME_NONCLIENT, Window = hwnd };
                 TrackMouseEvent(ref request);
-                Maximize.Background = (Brush)FindResource("Line");
+                Maximize.Background = CaptionBrush("Line", "#DCE5E6");
             }
             else Maximize.ClearValue(BackgroundProperty);
         }
