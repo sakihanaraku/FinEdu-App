@@ -1,4 +1,4 @@
-<UserControl x:Class="FinEduApp.TeachingDeskView"
+﻿<UserControl x:Class="FinEduApp.TeachingDeskView"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:local="clr-namespace:FinEduApp"
@@ -40,12 +40,12 @@
                               Stroke="{StaticResource Teal}" StrokeThickness="1.8" StrokeLineJoin="Round"
                               Width="28" Height="28" Stretch="Uniform" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
                     </Border>
-                    <TextBlock Text="一节好课的三步产出：设计 · 练习 · 点评" FontSize="25" FontWeight="Bold"
+                    <TextBlock x:Name="WelcomeTitle" Text="一节好课的三步产出：设计 · 练习 · 点评" FontSize="25" FontWeight="Bold"
                                HorizontalAlignment="Center" Margin="0,18,0,0"/>
-                    <TextBlock FontSize="13.5" Foreground="{StaticResource Muted}" TextAlignment="Center"
+                    <TextBlock x:Name="WelcomeDesc" FontSize="13.5" Foreground="{StaticResource Muted}" TextAlignment="Center"
                                TextWrapping="Wrap" LineHeight="23" Margin="0,10,0,0"
                                Text="这里不再共用同一个聊天框，而是按真实教学顺序分成三个独立工作页。每个项目先确认教案，再据此出配套练习卷，最后对照练习批改学生作答；各阶段确认后自动带入下一阶段，全部保存在当前教师账户本机目录。"/>
-                    <UniformGrid Rows="1" Margin="0,22,0,22">
+                    <UniformGrid x:Name="WelcomeSteps" Rows="1" Margin="0,22,0,22">
                         <Border Background="#F5FAF9" CornerRadius="10" Padding="12,10" Margin="0,0,6,0">
                             <StackPanel>
                                 <TextBlock Text="01  备课设计" FontWeight="SemiBold" HorizontalAlignment="Center"/>
@@ -68,10 +68,10 @@
                             </StackPanel>
                         </Border>
                     </UniformGrid>
-                    <Button Style="{StaticResource PrimaryLarge}" Content="＋  新建教学项目" Click="NewProjectClick"
+                    <Button x:Name="WelcomeNewButton" Style="{StaticResource PrimaryLarge}" Content="＋  新建教学项目" Click="NewProjectClick"
                             HorizontalAlignment="Center"
                             AutomationProperties.Name="新建教学项目" AutomationProperties.AutomationId="TeachingNew"/>
-                    <TextBlock Text="开放式头脑风暴请返回「备课讨论」；讨论结论可在备课设计中一键导入为参考材料。" FontSize="11.5"
+                    <TextBlock x:Name="WelcomeFootnote" Text="开放式头脑风暴请返回「备课讨论」；讨论结论可在备课设计中一键导入为参考材料。" FontSize="11.5"
                                Foreground="{StaticResource Muted}" HorizontalAlignment="Center" Margin="0,12,0,0"/>
                 </StackPanel>
             </Border>
@@ -82,9 +82,9 @@
                 <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                     <StackPanel Width="590" HorizontalAlignment="Center" Margin="0,22,0,22">
                         <TextBlock x:Name="CreateTitle" Text="新建教学项目" FontSize="22" FontWeight="Bold"/>
-                        <TextBlock Text="一个项目对应一个课题的三段产出（教案 → 配套练习 → 作业点评）。创建后先进入「备课设计」。"
+                        <TextBlock x:Name="CreateHint" Text="一个项目对应一个课题的三段产出（教案 → 配套练习 → 作业点评）。创建后先进入「备课设计」。"
                                    FontSize="12.5" Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,7,0,16"/>
-                        <TextBlock Text="课题名称 *" FontSize="12.5" FontWeight="SemiBold" Margin="0,0,0,5"/>
+                        <TextBlock x:Name="NewTopicLabel" Text="课题名称 *" FontSize="12.5" FontWeight="SemiBold" Margin="0,0,0,5"/>
                         <TextBox x:Name="NewTopicBox" Style="{StaticResource FieldTextBox}" FontSize="13.5" Padding="10,7" MaxLength="120"
                                  AutomationProperties.Name="课题名称" AutomationProperties.AutomationId="TeachingTopic"/>
                         <TextBlock Text="例如：一次函数的概念与图像、机械能守恒定律" FontSize="11.5" Foreground="{StaticResource Muted}" Margin="1,4,0,12"/>
@@ -186,7 +186,7 @@
                                                        TextTrimming="CharacterEllipsis" ToolTip="{Binding DisplayTitle}"/>
                                             <TextBlock Text="{Binding MetaLine}" FontSize="10.5" Foreground="{StaticResource Muted}"
                                                        Margin="0,3,0,0" TextTrimming="CharacterEllipsis"/>
-                                            <TextBlock Text="{Binding StageSummary}" FontSize="10.5" Foreground="{StaticResource Teal}"
+                                            <TextBlock Text="{Binding ListSummary}" FontSize="10.5" Foreground="{StaticResource Teal}"
                                                        Margin="0,4,0,0" FontWeight="SemiBold"/>
                                         </StackPanel>
                                     </Border>

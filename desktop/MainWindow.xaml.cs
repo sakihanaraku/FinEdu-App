@@ -54,6 +54,20 @@ internal sealed class ChatMessage(string role, string text, string state = "norm
     public string JobId { get; set; } = "";
     public DeliveryPackage? Delivery { get; set; }
     public bool Exporting { get; set; }
+    private SubagentCard? subagent;
+    /// <summary>One-shot generator sub-agent routed by 备课讨论 (null for ordinary messages).</summary>
+    public SubagentCard? Subagent
+    {
+        get => subagent;
+        set
+        {
+            if (ReferenceEquals(subagent, value)) return;
+            subagent = value;
+            Changed(nameof(Subagent));
+            Changed(nameof(HasSubagent));
+        }
+    }
+    public bool HasSubagent => subagent != null;
     /// <summary>The exact selection attached to this question (kept separate from the prompt).</summary>
     public string Quote
     {
@@ -308,6 +322,8 @@ public partial class MainWindow : Window
     private Mode mode = Options[0];
     private Entry? Selected => History.SelectedItem is Entry entry && entry.Owner == activeAccount ? entry : null;
     private StudyReminders? reminders;
+    private bool reminderNoticeShown;
+    private Window? reminderNotice;
     private readonly DispatcherTimer reminderTimer = new() { Interval = TimeSpan.FromSeconds(20) };
     private readonly DispatcherTimer offlineTimer = new() { Interval = TimeSpan.FromSeconds(1) };
     private readonly DispatcherTimer usageHideTimer = new() { Interval = TimeSpan.FromMilliseconds(140) };
@@ -384,6 +400,7 @@ public partial class MainWindow : Window
         usageHideTimer.Tick += (_, _) => HideUsagePopupIfIdle();
         Deactivated += (_, _) => CloseUsagePopup();
         PreviewMouseDown += WindowPreviewMouseDown;
+        InitModeDropdown();
         PreviewMouseDown += (_, _) =>
         {
             if (!PermissionMenu.IsMouseOver && !PermissionPill.IsMouseOver) ClosePermissions();
@@ -396,6 +413,12 @@ public partial class MainWindow : Window
         };
         ApplyMeta();
         FitToWorkArea();
+        // Keep the docked drawer and the workspace inset in sync when the window is resized.
+        SizeChanged += (_, _) =>
+        {
+            var drawerProgress = (double)GetValue(DrawerProgressProperty);
+            if (drawerProgress > 0) LayoutFileDrawer(drawerProgress);
+        };
         History.ItemsSource = taskSidebarVisibleEntries;
         TaskSidebarInit();
         Study.PreviewChanged += text => StudyPreview.Text = text;
@@ -406,7 +429,18 @@ public partial class MainWindow : Window
         TeachingDesk.Back += ShowTasks;
         TeachingDesk.StageSelected += TeachingStageSelected;
         TeachingDesk.PreviewSelectionChanged += OnTeachingPreviewSelectionChanged;
-        FileDrawer.CollapseRequested += CloseFileDrawer;
+        TeachingDesk.DeliveryReady += pkg => { if (TeachingDesk.IsVisible) OpenDeliveryPreview(pkg); };
+        ExerciseGenerator.ConfigureStandalone("exercise");
+        ReviewGenerator.ConfigureStandalone("review");
+        ExerciseGenerator.Back += ShowTasks;
+        ReviewGenerator.Back += ShowTasks;
+        ExerciseGenerator.PreviewSelectionChanged += OnTeachingPreviewSelectionChanged;
+        ReviewGenerator.PreviewSelectionChanged += OnTeachingPreviewSelectionChanged;
+        ExerciseGenerator.DeliveryReady += pkg => { if (ExerciseGenerator.IsVisible) OpenDeliveryPreview(pkg); };
+        ReviewGenerator.DeliveryReady += pkg => { if (ReviewGenerator.IsVisible) OpenDeliveryPreview(pkg); };
+        TeachingDesk.RecordProgress += (stage, id, status, pkg) => OnSubagentProgress(stage, id, status, pkg);
+        ExerciseGenerator.RecordProgress += (stage, id, status, pkg) => OnSubagentProgress(stage, id, status, pkg);
+        ReviewGenerator.RecordProgress += (stage, id, status, pkg) => OnSubagentProgress(stage, id, status, pkg);
         Archive.ReminderChanged += SetReminders;
         reminderTimer.Tick += (_, _) => RefreshReminder();
         reminderTimer.Start();
@@ -439,6 +473,7 @@ public partial class MainWindow : Window
             element.RenderTransform = sidebarTextOffset;
         foreach (var element in new FrameworkElement[] { NewTaskGlyph, StudyGlyph })
             element.RenderTransform = sidebarIconOffset;
+        TaskSidebarTools.RenderTransform = sidebarToolsOffset;
         LayoutSidebar(1);
         History.AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler(HistoryScrolled));
         HistoryArea.SizeChanged += (_, _) => QueueHistoryGlow(false);
@@ -642,6 +677,8 @@ public partial class MainWindow : Window
         Archive.Close();
         Textbook.Close();
         TeachingDesk.Close();
+        ExerciseGenerator.Close();
+        ReviewGenerator.Close();
         Sharing.Open(service, lifetime.Token);
         EnterPage(Sharing);
     }
@@ -653,6 +690,8 @@ public partial class MainWindow : Window
         Sharing.Close();
         Archive.Close();
         TeachingDesk.Close();
+        ExerciseGenerator.Close();
+        ReviewGenerator.Close();
         Study.Connect(null, lifetime.Token);
         Textbook.Open(service, lifetime.Token, selectedModel?.Id, selectedEffort);
         EnterPage(Textbook);
@@ -665,6 +704,8 @@ public partial class MainWindow : Window
         Archive.Close();
         Textbook.Close();
         TeachingDesk.Close();
+        ExerciseGenerator.Close();
+        ReviewGenerator.Close();
         Study.Refresh(reloadMemories: true);
         EnterPage(Study);
     }
@@ -675,6 +716,8 @@ public partial class MainWindow : Window
         Archive.Close();
         Textbook.Close();
         TeachingDesk.Close();
+        ExerciseGenerator.Close();
+        ReviewGenerator.Close();
         // Teacher's chat timeline is dedicated to open lesson discussion; the three production
         // stages live on their own workbench pages.
         if (teacher && mode.Code is "lesson" or "quiz" or "review")
@@ -695,7 +738,7 @@ public partial class MainWindow : Window
 
     private bool syncingTeachingStage;
 
-    private void OpenTeachingStage(string stageKey)
+    private void OpenTeachingStage(string stageKey, string? projectId = null, bool autoRun = false)
     {
         if (!AccountCurrent || !teacher || service.Offline) return;
         ClosePermissions();
@@ -705,8 +748,10 @@ public partial class MainWindow : Window
         Archive.Close();
         Textbook.Close();
         Study.Connect(null, lifetime.Token);
-        TeachingDesk.Open(service, lifetime.Token, stageKey, selectedModel?.Id, selectedEffort);
-        EnterPage(TeachingDesk);
+        var stage = TeachingDeskView.NormalizeStage(stageKey);
+        var target = stage == "exercise" ? ExerciseGenerator : stage == "review" ? ReviewGenerator : TeachingDesk;
+        target.Open(service, lifetime.Token, stage, selectedModel?.Id, selectedEffort, projectId, autoRun);
+        EnterPage(target);
     }
 
     private void TeachingStageSelected(string stageKey)
@@ -738,7 +783,7 @@ public partial class MainWindow : Window
         // Clicking an already active page (e.g. ShowTasks on every history selection) must not
         // replay its entrance or restart a reveal that is still in flight.
         var wasVisible = page.Visibility == Visibility.Visible;
-        foreach (var candidate in new FrameworkElement[] { TaskArea, Study, Archive, Sharing, Textbook, TeachingDesk, NotebookHost })
+        foreach (var candidate in new FrameworkElement[] { TaskArea, Study, Archive, Sharing, Textbook, TeachingDesk, ExerciseGenerator, ReviewGenerator, NotebookHost })
         {
             if (ReferenceEquals(candidate, page) || candidate.Visibility != Visibility.Visible) continue;
             candidate.BeginAnimation(UIElement.OpacityProperty, null);
@@ -807,15 +852,26 @@ public partial class MainWindow : Window
         TextbookButton.Visibility = AccountCurrent && teacher && !service.Offline ? Visibility.Visible : Visibility.Collapsed;
         TutorMode.ToolTip = teacher ? "开放式备课讨论（多轮对话打磨想法；结论可在备课设计中一键导入）" : null;
         LessonMode.ToolTip = teacher && !service.Offline ? "打开备课设计工作台：教案参数、草稿确认与 Word 导出" : null;
-        QuizMode.ToolTip = teacher && !service.Offline ? "打开练习生成工作台：按教案配套命题与 Word / 试卷图片交付" : null;
-        ReviewMode.ToolTip = teacher && !service.Offline ? "打开作业点评工作台：原题对照、作答图片上传与错因反哺练习" : null;
+        QuizMode.ToolTip = teacher && !service.Offline ? "打开独立的练习生成器：按命题参数直接生成练习卷并交付 Word / Markdown / 试卷图片" : null;
+        ReviewMode.ToolTip = teacher && !service.Offline ? "打开独立的作业点评生成器：原题对照、作答图片上传与评分错因报告" : null;
         Study.Connect(ActiveStudent ? service : null, lifetime.Token);
         StudyNotice.IsEnabled = true;
         reminders = null;
         if (ActiveStudent)
         {
             try { reminders = StudyReminders.Load(DateTime.Now, service.AccountRoot); }
-            catch (Exception) { MessageBox.Show(this, "无法读取学习提醒设置，请检查本机数据目录。"); }
+            catch (Exception ex)
+            {
+                // A data directory that cannot be read or written must not block the session:
+                // reminders stay off for this run and the real reason is reported once.
+                var today = DateOnly.FromDateTime(DateTime.Now);
+                reminders = new StudyReminders(false, today, today);
+                if (!reminderNoticeShown)
+                {
+                    reminderNoticeShown = true;
+                    ShowReminderNotice(ReminderFailureText(ex) + "\n\n本次运行暂不提醒。");
+                }
+            }
         }
         RefreshReminder();
         var signedIn = activeAccount != null;
@@ -862,14 +918,34 @@ public partial class MainWindow : Window
     // ---------------------------------------------------------------- right-side file drawer
 
     private string drawerAccount = "";
+    private bool drawerOpen;
+    private const double DrawerMaxWidth = 470;
+    // The workspace never gets narrower than this while the drawer is open; the drawer
+    // shrinks below its preferred width instead of covering the chat.
+    private const double WorkspaceMinWidth = 360;
+    private double workspaceLeftInset = SidebarExpandedWidth;
+    private double workspaceRightInset;
+
+    private void UpdateWorkspaceMargins()
+    {
+        var target = new Thickness(workspaceLeftInset, 0, workspaceRightInset, 0);
+        if (WorkspaceHost.Margin != target) WorkspaceHost.Margin = target;
+    }
+
+    // Mirror of the left sidebar rail: a single reversible progress value drives both the drawer
+    // slide and the handle position/arrow, so a second click mid-slide reverses smoothly.
+    private static readonly DependencyProperty DrawerProgressProperty = DependencyProperty.Register(
+        "DrawerProgress", typeof(double), typeof(MainWindow),
+        new PropertyMetadata(0d, (owner, args) => ((MainWindow)owner).LayoutFileDrawer((double)args.NewValue)));
 
     private void SyncFileDrawer()
     {
         if (!AccountCurrent)
         {
             drawerAccount = "";
+            drawerOpen = false;
             FileDrawer.Disconnect();
-            CloseFileDrawer();
+            SnapFileDrawerClosed();
             DrawerToggle.Visibility = Visibility.Collapsed;
             return;
         }
@@ -878,16 +954,17 @@ public partial class MainWindow : Window
             !string.Equals(FileDrawer.AccountRoot, root, StringComparison.OrdinalIgnoreCase))
         {
             drawerAccount = activeAccount ?? "";
+            drawerOpen = false;
             FileDrawer.Disconnect();
             FileDrawer.Connect(root);
-            CloseFileDrawer();
+            SnapFileDrawerClosed();
         }
         DrawerToggle.Visibility = Visibility.Visible;
     }
 
     private void ToggleFileDrawer(object sender, RoutedEventArgs e)
     {
-        if (FileDrawer.IsVisible) CloseFileDrawer();
+        if (drawerOpen) CloseFileDrawer();
         else OpenFileDrawer();
     }
 
@@ -896,25 +973,96 @@ public partial class MainWindow : Window
         if (!AccountCurrent) return;
         SyncFileDrawer();
         if (!FileDrawer.IsConnected) FileDrawer.Connect(service.AccountRoot);
-        if (FileDrawer.Visibility == Visibility.Visible)
+        if (drawerOpen && FileDrawer.IsVisible)
         {
             FileDrawer.RefreshView();
             return;
         }
-        FileDrawer.Visibility = Visibility.Visible;
         FileDrawer.RefreshView();
-        DrawerGlyphFlip.ScaleX = -1;
+        ShowFileDrawer();
+    }
+
+    /// <summary>Opens the drawer and shows <paramref name="path"/> in the inline preview (delivery hand-off).</summary>
+    internal bool OpenFileDrawerPreview(string path, string? title = null)
+    {
+        if (!AccountCurrent) return false;
+        SyncFileDrawer();
+        if (!FileDrawer.IsConnected) FileDrawer.Connect(service.AccountRoot);
+        if (!FileDrawer.PreviewFile(path, title, dedicatedTab: true)) return false;
+        if (!drawerOpen || !FileDrawer.IsVisible) ShowFileDrawer();
+        return true;
+    }
+
+    private void ShowFileDrawer()
+    {
+        drawerOpen = true;
         DrawerToggle.ToolTip = "收起文件与产物";
         AutomationProperties.SetName(DrawerToggle, "收起文件与产物");
-        Motion.Enter(FileDrawer, 10, Motion.Page);
+        AnimateDrawerTo(1d);
     }
 
     internal void CloseFileDrawer()
     {
-        if (FileDrawer.Visibility == Visibility.Visible) FileDrawer.Visibility = Visibility.Collapsed;
-        DrawerGlyphFlip.ScaleX = 1;
+        drawerOpen = false;
         DrawerToggle.ToolTip = "展开文件与产物";
         AutomationProperties.SetName(DrawerToggle, "展开文件与产物");
+        AnimateDrawerTo(0d);
+    }
+
+    private void SnapFileDrawerClosed()
+    {
+        BeginAnimation(DrawerProgressProperty, null);
+        SetValue(DrawerProgressProperty, 0d);
+        LayoutFileDrawer(0d);
+    }
+
+    private void AnimateDrawerTo(double target)
+    {
+        var from = (double)GetValue(DrawerProgressProperty);
+        BeginAnimation(DrawerProgressProperty, null);
+        if (Motion.Enabled && Math.Abs(from - target) > 0.0001)
+        {
+            // Set the base value after BeginAnimation so the animation starts from the current
+            // on-screen position and reverts cleanly to the target when it finishes.
+            var slide = Motion.Tween(from, target, Motion.Sidebar);
+            BeginAnimation(DrawerProgressProperty, slide);
+            SetValue(DrawerProgressProperty, target);
+        }
+        else
+        {
+            SetValue(DrawerProgressProperty, target);
+            LayoutFileDrawer(target);
+        }
+    }
+
+    private void LayoutFileDrawer(double progress)
+    {
+        progress = Motion.Clamp01(progress);
+        var windowWidth = ActualWidth > 0 ? ActualWidth : Width;
+        // Reserve at least WorkspaceMinWidth for the workspace; the drawer narrows instead of covering it.
+        var available = Math.Max(0, windowWidth - workspaceLeftInset - WorkspaceMinWidth);
+        var width = Math.Min(DrawerMaxWidth, available);
+        if (width > 0 && Math.Abs(FileDrawer.Width - width) > 0.5) FileDrawer.Width = width;
+        if (width <= 0) width = FileDrawer.Width > 0 ? FileDrawer.Width : DrawerMaxWidth;
+        var visibleWidth = progress * width;
+        if (progress > 0)
+        {
+            if (FileDrawer.Visibility != Visibility.Visible) FileDrawer.Visibility = Visibility.Visible;
+            FileDrawer.BeginAnimation(OpacityProperty, null);
+            FileDrawer.Opacity = 1;
+        }
+        else if (FileDrawer.Visibility != Visibility.Collapsed)
+        {
+            FileDrawer.Visibility = Visibility.Collapsed;
+        }
+        FileDrawer.DrawerOffset.X = width - visibleWidth;
+        // The workspace yields the drawer's visible width so the drawer docks beside it, never over it.
+        workspaceRightInset = visibleWidth;
+        UpdateWorkspaceMargins();
+        // Handle sits on the drawer's inner (left) edge and travels with it, mirroring how
+        // SidebarToggle stays flush with the moving right edge of SidebarColumn.
+        DrawerToggle.Margin = new Thickness(0, 0, visibleWidth, 0);
+        DrawerGlyphFlip.ScaleX = Motion.Lerp(1, -1, progress);
     }
 
     private Task ShowStatusAsync()
@@ -930,9 +1078,14 @@ public partial class MainWindow : Window
         }
         if (service.GrantedUntil is { } until)
             ApiTitle.Text = $"已授权离线至 {until.LocalDateTime:MM-dd HH:mm}";
-        KeyState.Text = status.LoadError ? "密钥无法解密，请前往「设置 → 密钥设置」重新保存。" :
-            !status.Configured ? "尚未配置密钥 · 前往「设置 → 密钥设置」配置" :
-            status.Stored ? "已配置 · 账户绑定加密保存" : "已配置 · 仅本次运行（加密保存失败）";
+        if (service.GrantedUntil is null)
+            ApiTitle.Text = status.Provider == "custom" ? $"自定义 · {status.Custom?.Name ?? "提供商"}" : "DeepSeek API";
+        KeyState.Text = status.Provider == "custom"
+            ? (status.Usable ? $"自定义提供商 · {status.Custom?.Name ?? "已配置"}"
+                            : "自定义提供商未配置 · 前往「设置 → 密钥设置」配置")
+            : status.LoadError ? "密钥无法解密，请前往「设置 → 密钥设置」重新保存。" :
+              !status.Configured ? "尚未配置密钥 · 前往「设置 → 密钥设置」配置" :
+              status.Stored ? "已配置 · 账户绑定加密保存" : "已配置 · 仅本次运行（加密保存失败）";
         return RefreshModelsAsync();
     }
 
@@ -1002,12 +1155,14 @@ public partial class MainWindow : Window
             SetModelState("本地服务已断开，点击左下角账户菜单中的「设置」重试或重启应用。", false, false, false);
             return;
         }
-        if (!service.Offline && !status.Configured)
+        if (!service.Offline && !status.Usable)
         {
-            SetModelState("配置密钥后加载模型（设置 → 密钥设置）", false, false, false);
+            SetModelState("配置提供商后加载模型（设置 → 密钥设置）", false, false, false);
             return;
         }
-        SetModelState(service.Offline ? "正在检查本地模型…" : "正在读取 DeepSeek 模型列表…", false, true, false);
+        SetModelState(service.Offline ? "正在检查本地模型…"
+            : status.Provider == "custom" ? "正在读取自定义提供商模型…" : "正在读取 DeepSeek 模型列表…",
+            false, true, false);
         try
         {
             var loaded = await service.Models(ct);
@@ -1028,7 +1183,7 @@ public partial class MainWindow : Window
             selectedModel = null;
             selectedEffort = "none";
             SetModelState(ex is ServiceError ? ex.Message : "无法读取模型列表，请刷新重试。", true, false,
-                service.Offline || status?.Configured == true);
+                service.Offline || status?.Usable == true);
         }
         finally
         {
@@ -1157,6 +1312,7 @@ public partial class MainWindow : Window
     private readonly TranslateTransform sidebarDetailOffset = new();
     private readonly TranslateTransform sidebarTextOffset = new();
     private readonly TranslateTransform sidebarIconOffset = new();
+    private readonly TranslateTransform sidebarToolsOffset = new();
 
     // A single reversible animation drives both layout and content, so the handle
     // and the rail stay together even if a second click interrupts the first.
@@ -1186,8 +1342,14 @@ public partial class MainWindow : Window
         // avoids reformatting every paragraph, table and formula on every frame.
         var rail = Motion.Lerp(SidebarCollapsedWidth, SidebarExpandedWidth, progress);
         var insetLeft = progress >= 1 ? SidebarExpandedWidth : SidebarCollapsedWidth;
-        if (WorkspaceHost.Margin.Left != insetLeft)
-            WorkspaceHost.Margin = new Thickness(insetLeft, 0, 0, 0);
+        if (workspaceLeftInset != insetLeft)
+        {
+            workspaceLeftInset = insetLeft;
+            UpdateWorkspaceMargins();
+            // A narrower sidebar frees room for the drawer, so re-measure it if it is showing.
+            var drawerProgress = (double)GetValue(DrawerProgressProperty);
+            if (drawerProgress > 0) LayoutFileDrawer(drawerProgress);
+        }
         WorkspaceOffset.X = rail - insetLeft;
         SidebarColumn.Width = new GridLength(rail);
         SidebarGlyphFlip.ScaleX = Motion.Lerp(-1, 1, progress);
@@ -1201,20 +1363,29 @@ public partial class MainWindow : Window
         var icon = 1 - Motion.Stagger(progress, .12, .30);
         var open = progress > .42;
         var visibility = open ? Visibility.Visible : Visibility.Collapsed;
-        BrandDetails.Visibility = HistoryHeader.Visibility = HistoryArea.Visibility = ApiDetails.Visibility =
-            AccountName.Visibility = visibility;
+        BrandDetails.Visibility = HistoryHeader.Visibility = HistoryArea.Visibility =
+            ApiDetails.Visibility = AccountName.Visibility = visibility;
         NewTaskText.Visibility = SharingLabel.Visibility = StudyDetails.Visibility = visibility;
         NewTaskGlyph.Visibility = StudyGlyph.Visibility =
             progress < .43 ? Visibility.Visible : Visibility.Collapsed;
 
-        BrandDetails.Opacity = HistoryHeader.Opacity = HistoryArea.Opacity = ApiDetails.Opacity = AccountName.Opacity = detail;
+        BrandDetails.Opacity = HistoryHeader.Opacity = HistoryArea.Opacity =
+            ApiDetails.Opacity = AccountName.Opacity = detail;
         NewTaskText.Opacity = SharingLabel.Opacity = StudyDetails.Opacity = text;
         NewTaskGlyph.Opacity = StudyGlyph.Opacity = icon;
         // An invisible history must not keep keyboard or mouse focus while the rail is folded.
         HistoryArea.IsHitTestVisible = detail > .85;
+        // Filter/edit tools row: longer fade + slight slide, and both buttons are disabled as it
+        // leaves so a collapsing rail can never be pressed while it folds away.
+        var tools = Motion.Stagger(progress, .32, .50);
+        TaskSidebarTools.Visibility = progress > .32 ? Visibility.Visible : Visibility.Collapsed;
+        TaskSidebarTools.Opacity = tools;
+        TaskSidebarTools.IsHitTestVisible = tools > .85;
+        TaskSidebarTools.IsEnabled = tools > .85;
         sidebarDetailOffset.X = Motion.Lerp(-5, 0, detail);
         sidebarTextOffset.X = Motion.Lerp(-7, 0, text);
         sidebarIconOffset.X = Motion.Lerp(-6, 0, icon);
+        sidebarToolsOffset.X = Motion.Lerp(-8, 0, tools);
     }
 
     private static void SidebarButtonHover(object sender, MouseEventArgs e)
@@ -1406,7 +1577,7 @@ public partial class MainWindow : Window
             OpenTeachingStage(mode.Code);
             return;
         }
-        if (TeachingDesk.IsVisible && mode.Code == "tutor")
+        if ((TeachingDesk.IsVisible || ExerciseGenerator.IsVisible || ReviewGenerator.IsVisible) && mode.Code == "tutor")
         {
             ShowTasks();
         }
@@ -1605,6 +1776,52 @@ public partial class MainWindow : Window
         }
     }
 
+    /// <summary>
+    /// Report a reminder failure without blocking: a modal box freezes the session (and any automation
+    /// driving it) until someone answers, while reminders are already off for this run.
+    /// </summary>
+    private void ShowReminderNotice(string text)
+    {
+        try
+        {
+            // One window at a time: repeated failures update the open notice instead of stacking.
+            if (reminderNotice is { IsLoaded: true } open)
+            {
+                if (open.Content is TextBlock shown) shown.Text = text;
+                return;
+            }
+            var notice = new Window
+            {
+                Title = "学习提醒",
+                Width = 560,
+                SizeToContent = SizeToContent.Height,
+                ResizeMode = ResizeMode.NoResize,
+                ShowInTaskbar = false,
+                ShowActivated = false,
+                WindowStartupLocation = WindowStartupLocation.CenterOwner,
+                Content = new TextBlock
+                {
+                    Text = text,
+                    TextWrapping = TextWrapping.Wrap,
+                    Margin = new Thickness(18, 14, 18, 16),
+                    FontSize = 13,
+                    MaxWidth = 520,
+                },
+            };
+            if (IsLoaded) notice.Owner = this;
+            notice.Closed += (_, _) => { if (ReferenceEquals(reminderNotice, notice)) reminderNotice = null; };
+            reminderNotice = notice;
+            notice.Show();
+        }
+        catch (Exception)
+        {
+            // A notice must never take the session down.
+        }
+    }
+
+    private string ReminderFailureText(Exception ex) =>
+        $"无法读取或保存学习提醒设置。\n\n文件：{StudyReminders.SettingsPath(service.AccountRoot)}\n原因：{ex.GetType().Name}：{ex.Message}";
+
     private void SetReminders(bool enabled)
     {
         if (!ActiveStudent) return;
@@ -1616,10 +1833,11 @@ public partial class MainWindow : Window
             reminders = updated;
             RefreshReminder();
         }
-        catch (Exception)
+        catch (Exception ex)
         {
+            // The user just asked for this change, so the reason is always worth showing.
             Archive.SetReminder(reminders?.Enabled == true);
-            MessageBox.Show(this, "无法保存学习提醒设置，请检查本机数据目录。");
+            ShowReminderNotice(ReminderFailureText(ex));
         }
     }
 
@@ -1951,8 +2169,10 @@ public partial class MainWindow : Window
         UsageBar.Margin = new Thickness(0, 7, 0, conversation ? 0 : 9);
         TaskQuestion.Visibility = ClearButton.Visibility = TaskEmptyIcon.Visibility =
             conversation ? Visibility.Collapsed : Visibility.Visible;
-        ChatActions.Visibility = ChatWelcome.Visibility = ChatExamples.Visibility =
-            welcome ? Visibility.Visible : Visibility.Collapsed;
+        // The composer "+" (upload image/file, examples, clear, new chat) stays reachable in every
+        // signed-in conversation, not only on the empty welcome screen.
+        ChatActions.Visibility = conversation && signedIn ? Visibility.Visible : Visibility.Collapsed;
+        ChatWelcome.Visibility = ChatExamples.Visibility = welcome ? Visibility.Visible : Visibility.Collapsed;
         ChatExamples.Visibility = welcome && tutor ? Visibility.Visible : Visibility.Collapsed;
         CoachExamples.Visibility = welcome && coach ? Visibility.Visible : Visibility.Collapsed;
         ChatWelcomeTitle.Visibility = !coach || service.Offline ? Visibility.Visible : Visibility.Collapsed;
@@ -2024,7 +2244,7 @@ public partial class MainWindow : Window
             ? $"{Prompt.Text.Length} / 8000     Ctrl + Enter 发送"
             : $"{Prompt.Text.Length} / 8000        按下 Ctrl + Enter 进行提交";
         Run.IsEnabled = AccountCurrent && pendingSend == null && CanShow(mode) &&
-            (service.Offline ? selectedModel?.Id == "local-gguf" : status?.Configured == true) && selectedModel != null &&
+            (service.Offline ? selectedModel?.Id == "local-gguf" : status?.Usable == true) && selectedModel != null &&
             !string.IsNullOrWhiteSpace(Prompt.Text) && Prompt.Text.Length <= 8000 && !FollowingActive &&
             !uploadingAttachments && Selected?.Info.Drafts is not { Length: > 0 };
     }
@@ -2066,7 +2286,7 @@ public partial class MainWindow : Window
     private async void StartSubmission(SendRequest? consent = null)
     {
         if (!AccountCurrent || !Run.IsEnabled || selectedModel is not { } model) return;
-        if (service.Offline ? model.Id != "local-gguf" : status?.Configured != true) return;
+        if (service.Offline ? model.Id != "local-gguf" : status?.Usable != true) return;
         var current = Selected;
         if (current is { } open && !Owns(open)) return;
         if (Selected is { IsConversation: true, Active: true }) return;
@@ -2369,6 +2589,9 @@ public partial class MainWindow : Window
                 pending.Reasoning = entry.Info.Reasoning ?? "";
                 pending.MarkAnswered();
                 pending.State = "normal";
+                if (entry.Owner == "teacher" && pendingAction == "discussion" &&
+                    entry.Info.Subagent is { } routedSubagent && !string.IsNullOrWhiteSpace(routedSubagent.Kind))
+                    AttachSubagentRoute(entry, pending, routedSubagent, entry.Info.Studio?.SessionId ?? "");
             }
             else if (state == "cancelled")
             {
@@ -2539,7 +2762,7 @@ public partial class MainWindow : Window
             var chatExporting = chatDeliveryMessage?.Exporting == true;
             DeliveryHint.Text = chatExporting
                 ? "正在后台生成文档和图片…"
-                : "Markdown 在应用内打开 · Word / 图片用系统默认程序打开";
+                : "Markdown 自动在右侧预览打开 · Word / 图片用系统默认程序打开";
             var chatDeliveryVisible = chatExporting ||
                 (chatDelivery != null && (chatDelivery.Files.Count > 0 || !string.IsNullOrEmpty(chatDelivery.Error)));
             DeliveryPanel.Visibility = chatDeliveryVisible ? Visibility.Visible : Visibility.Collapsed;
@@ -2555,7 +2778,7 @@ public partial class MainWindow : Window
             : Visibility.Collapsed;
         var delivery = isQuiz ? item?.Delivery : null;
         var exporting = isQuiz && item?.Exporting == true;
-        DeliveryHint.Text = exporting ? "正在后台生成文档和图片…" : "Markdown 在应用内打开 · Word / 图片用系统默认程序打开";
+        DeliveryHint.Text = exporting ? "正在后台生成文档和图片…" : "Markdown 自动在右侧预览打开 · Word / 图片用系统默认程序打开";
         var deliveryVisible = exporting || (delivery != null && (delivery.Files.Count > 0 || !string.IsNullOrEmpty(delivery.Error)));
         DeliveryPanel.Visibility = deliveryVisible ? Visibility.Visible : Visibility.Collapsed;
         if (!ReferenceEquals(DeliveryList.ItemsSource, delivery?.Files)) DeliveryList.ItemsSource = delivery?.Files;
@@ -2810,12 +3033,23 @@ public partial class MainWindow : Window
     // File delivery for quiz (练习生成): local Markdown / DOCX / PNG files.
     // =====================================================================
 
+    /// <summary>After a delivery package is written, show its primary document in the right drawer preview.</summary>
+    private void OpenDeliveryPreview(DeliveryPackage? delivery)
+    {
+        if (delivery == null || delivery.Files.Count == 0) return;
+        var file = delivery.Files.FirstOrDefault(f => f.InApp && File.Exists(f.Path)) ??
+                   delivery.Files.FirstOrDefault(f => File.Exists(f.Path));
+        if (file == null) return;
+        OpenFileDrawerPreview(file.Path, "交付预览");
+    }
+
     private void OpenDeliveryFile(object sender, RoutedEventArgs e)
     {
         if (sender is not Button { Tag: DeliveryFile file } ||
             ChatDeliveryMessage(Selected)?.Delivery?.Files.Contains(file) != true) return;
         try
         {
+            if (file.InApp && OpenFileDrawerPreview(file.Path, "交付预览")) return;
             if (file.InApp) new DocumentWindow(file.Path) { Owner = this }.ShowDialog();
             else DeliveryOpen.External(file.Path);
         }
@@ -3189,6 +3423,9 @@ public partial class MainWindow : Window
         }
         Sharing.Close();
         Textbook.Close();
+        TeachingDesk.Close();
+        ExerciseGenerator.Close();
+        ReviewGenerator.Close();
         reminderTimer.Stop();
         offlineTimer.Stop();
         lifetime.Cancel();

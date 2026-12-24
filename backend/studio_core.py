@@ -592,6 +592,7 @@ def content_signature(blocks: list[dict[str, Any]], image_digest: Callable[[str]
 _TOKEN_RE = re.compile(r'FINEDU(?:[ \t_\-]*[A-Za-z0-9]+)*', re.I)
 _META_WORD = 'FINEDUSTUDIOMETA'
 _SUGGESTION_WORD = 'FINEDUSUGGESTION'
+_SUBAGENT_WORD = 'FINEDUSUBAGENT'
 _STUDY_WORD = 'FINEDUSTUDY'
 _MEMORY_WORD = 'FINEDUMEMORY'
 _GRADE_WORD = 'FINEDUGRADE'
@@ -820,6 +821,7 @@ def _scan_protocols(text: str) -> dict[str, Any]:
     removed = False
     meta_payloads: list[Any] = []
     suggestion_payloads: list[Any] = []
+    subagent_payloads: list[Any] = []
     protocol_payloads: dict[str, list[dict[str, Any]]] = {}
     i = 0
     n = len(raw)
@@ -843,6 +845,8 @@ def _scan_protocols(text: str) -> dict[str, Any]:
         if isinstance(parsed, dict):
             if normalized == _SUGGESTION_WORD:
                 suggestion_payloads.append(parsed)
+            elif normalized == _SUBAGENT_WORD:
+                subagent_payloads.append(parsed)
             elif normalized == _META_WORD:
                 meta_payloads.append(parsed)
             elif normalized in _HIDDEN_WORDS:
@@ -853,6 +857,7 @@ def _scan_protocols(text: str) -> dict[str, Any]:
         'removed': removed,
         'meta_payloads': meta_payloads,
         'suggestion_payloads': suggestion_payloads,
+        'subagent_payloads': subagent_payloads,
         'protocol_payloads': protocol_payloads,
     }
 
@@ -895,10 +900,44 @@ def strip_studio_meta(text: str) -> tuple[str, dict[str, Any] | None]:
     return scan['clean'], meta
 
 
+_SUBAGENT_KINDS = ('design', 'exercise', 'review')
+_SUBAGENT_FIELDS: dict[str, int] = {
+    'title': 60, 'subject': 30, 'grade': 30, 'topic': 80,
+    'brief': 1200, 'question': 3000, 'work': 3000, 'reason': 160,
+}
+
+
+def validate_subagent(raw: Any) -> dict[str, Any] | None:
+    """校验 备课讨论 路由出的子智能体指令：kind 必填，其余为有长度上限的纯文本字段。"""
+    if not isinstance(raw, dict):
+        return None
+    kind = raw.get('kind')
+    if not isinstance(kind, str) or kind not in _SUBAGENT_KINDS:
+        return None
+    out: dict[str, Any] = {'kind': kind}
+    for key, limit in _SUBAGENT_FIELDS.items():
+        value = raw.get(key)
+        if not isinstance(value, str):
+            continue
+        text = value.replace('\r\n', '\n').replace('\r', '\n').strip()
+        if not text:
+            continue
+        if len(text) > limit:
+            text = text[:limit].rstrip()
+        if any((ord(ch) < 32 and ch not in '\n\t') or ch == '\x7f' for ch in text):
+            return None
+        if 'FINEDU_' in text.upper():
+            return None
+        out[key] = text
+    if not any(out.get(key) for key in ('title', 'topic', 'brief', 'question', 'work')):
+        return None
+    return out
+
+
 def _resolve_scan(scan: dict[str, Any], *, role: str,
                   allow_suggestion: bool | None = None) -> tuple[str, str | None, dict[str, Any] | None]:
     suggestion: str | None = None
-    if role == ROLE_STUDENT and allow_suggestion:
+    if allow_suggestion:
         for payload in scan['suggestion_payloads']:
             candidate = _valid_suggestion(payload)
             if candidate is not None:
@@ -917,13 +956,13 @@ def clean_studio_answer(answer: str, *, role: str = ROLE_STUDENT,
                         allow_suggestion: bool | None = None) -> tuple[str, str | None, dict[str, Any] | None]:
     """清理 studio 模型最终输出：剥离全部隐藏协议，解析建议与识别 JSON。
 
-    返回 ``(clean_text, suggestion|None, meta|None)``。教师始终不保留建议。
+    返回 ``(clean_text, suggestion|None, meta|None)``。学生与教师均保留建议。
     任何畸形/截断的协议片段都不会出现在 ``clean_text`` 中。
     """
     if not isinstance(answer, str) or not answer:
         return '', None, None
     if allow_suggestion is None:
-        allow_suggestion = role == ROLE_STUDENT
+        allow_suggestion = True
     return _resolve_scan(_scan_protocols(answer), role=role, allow_suggestion=allow_suggestion)
 
 
@@ -931,18 +970,26 @@ def scan_hidden_protocols(text: str, *, role: str = ROLE_STUDENT) -> dict[str, A
     """解析全部隐藏协议（含旧路径的 STUDY/MEMORY/GRADE），供 Studio 作业桥接使用。
 
     返回 ``{'clean','suggestion','meta','study_ops','memories','grade'}``。所有隐藏片段
-    都已从 ``clean`` 中剥离；教师不保留建议。任何字段都不会进入可见正文。
+    都已从 ``clean`` 中剥离；学生与教师均保留建议。任何字段都不会进入可见正文。
     """
     if not isinstance(text, str) or not text:
-        return {'clean': '', 'suggestion': None, 'meta': None,
+        return {'clean': '', 'suggestion': None, 'meta': None, 'subagent': None,
                 'study_ops': [], 'memories': [], 'grade': None}
     scan = _scan_protocols(text)
-    clean, suggestion, meta = _resolve_scan(scan, role=role, allow_suggestion=role == ROLE_STUDENT)
+    clean, suggestion, meta = _resolve_scan(scan, role=role, allow_suggestion=True)
+    subagent: dict[str, Any] | None = None
+    if role == ROLE_TEACHER:
+        for payload in scan.get('subagent_payloads') or []:
+            candidate = validate_subagent(payload)
+            if candidate is not None:
+                subagent = candidate
+                break
     captures = scan.get('protocol_payloads') or {}
     return {
         'clean': clean,
         'suggestion': suggestion,
         'meta': meta,
+        'subagent': subagent,
         'study_ops': list(captures.get(_STUDY_WORD, [])),
         'memories': list(captures.get(_MEMORY_WORD, [])),
         'grade': (captures.get(_GRADE_WORD) or [None])[0],

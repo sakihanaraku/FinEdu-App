@@ -197,7 +197,7 @@ internal static class Program
         var assembly = typeof(MainWindow).Assembly;
         var service = Activator.CreateInstance(assembly.GetType("FinEduApp.Backend")!, true)!;
         var status = Activator.CreateInstance(assembly.GetType("FinEduApp.Status")!,
-            new object?[] { false, false, false, null, null, null, false })!;
+            new object?[] { false, false, false, null, null, null, false, null, null })!;
         var main = (MainWindow)Activator.CreateInstance(typeof(MainWindow), InstanceAny, null,
             new[] { service, status }, null)!;
         main.Loaded -= (RoutedEventHandler)typeof(MainWindow).GetMethod("OnLoaded", InstanceAny | BindingFlags.DeclaredOnly)!
@@ -1733,7 +1733,7 @@ internal static class Program
                     service,
                     Activator.CreateInstance(assembly.GetType("FinEduApp.Status")!, new object?[]
                     {
-                        false, false, false, null, null, null, false
+                        false, false, false, null, null, null, false, null, null
                     })!,
                     CancellationToken.None
                 }, null)!;
@@ -1801,7 +1801,7 @@ internal static class Program
                     service,
                     Activator.CreateInstance(assembly.GetType("FinEduApp.Status")!, new object?[]
                     {
-                        false, false, false, null, null, null, false
+                        false, false, false, null, null, null, false, null, null
                     })!
                 }, null)!;
             try
@@ -1972,7 +1972,7 @@ internal static class Program
                     service,
                     Activator.CreateInstance(assembly.GetType("FinEduApp.Status")!, new object?[]
                     {
-                        false, false, false, null, null, null, false
+                        false, false, false, null, null, null, false, null, null
                     })!,
                     CancellationToken.None
                 }, null)!;
@@ -2417,7 +2417,7 @@ internal static class Program
                 service,
                 Activator.CreateInstance(assembly.GetType("FinEduApp.Status")!, new object?[]
                 {
-                    false, false, false, null, null, null, false
+                    false, false, false, null, null, null, false, null, null
                 })!
             }, null)!;
         try

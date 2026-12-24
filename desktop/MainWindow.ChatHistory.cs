@@ -404,7 +404,11 @@ public partial class MainWindow
             {
                 if (saved.State == "completed" && saved.AssistantMessage is { } stored &&
                     !string.IsNullOrWhiteSpace(stored.Content))
-                    return job with { Answer = stored.Content, Suggestion = stored.Suggestion ?? job.Suggestion, Error = "" };
+                    return job with
+                    {
+                        Answer = stored.Content, Suggestion = stored.Suggestion ?? job.Suggestion,
+                        Subagent = stored.Subagent ?? job.Subagent, Error = ""
+                    };
                 if (saved.State is "failed" or "cancelled" or "skipped")
                     return job with
                     {
@@ -644,6 +648,9 @@ public partial class MainWindow
             if (answeredTime.Length == 0) answeredTime = createdTime;
             answer.MarkSaved(answeredTime);
             entry.Messages.Add(answer);
+            if (completed && owner == "teacher" && action == "discussion" &&
+                turn.AssistantMessage?.Subagent is { } restoredSubagent && !string.IsNullOrWhiteSpace(restoredSubagent.Kind))
+                RestoreSubagentCard(answer, restoredSubagent, summary.Id);
             if (completed && action is "practice" or "exercise" && answer.CanFollowUp)
                 quizAnswers.Add(answer);
             lastAnswer = answer;

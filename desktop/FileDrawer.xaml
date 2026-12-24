@@ -7,17 +7,14 @@
              Visibility="Collapsed"
              AutomationProperties.Name="文件与产物"
              AutomationProperties.AutomationId="FileDrawer">
+    <UserControl.RenderTransform><TranslateTransform x:Name="DrawerOffset" X="0"/></UserControl.RenderTransform>
     <Border x:Name="DrawerSurface" Background="White" BorderBrush="{StaticResource Line}" BorderThickness="1,0,0,0">
         <Border.Effect>
             <DropShadowEffect BlurRadius="24" ShadowDepth="0" Direction="180" Opacity="0.16" Color="#102B30"/>
         </Border.Effect>
         <DockPanel>
             <!-- Header (top padding keeps clear of the custom caption buttons) -->
-            <Grid DockPanel.Dock="Top" Margin="16,44,54,0">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*"/>
-                    <ColumnDefinition Width="Auto"/>
-                </Grid.ColumnDefinitions>
+            <Grid DockPanel.Dock="Top" Margin="16,44,16,0">
                 <StackPanel>
                     <StackPanel Orientation="Horizontal">
                         <TextBlock Text="文件与产物" FontSize="19" FontWeight="Bold" VerticalAlignment="Center"/>
@@ -28,10 +25,6 @@
                     <TextBlock x:Name="RootHint" FontSize="11" Foreground="{StaticResource Muted}" Margin="1,4,0,0"
                                TextTrimming="CharacterEllipsis" AutomationProperties.AutomationId="DrawerRootHint"/>
                 </StackPanel>
-                <Button x:Name="CollapseButton" Grid.Column="1" Click="CollapseClick" Style="{StaticResource GhostCompact}"
-                        Content="收起 ›" FontSize="11.5" Padding="8,4" VerticalAlignment="Top" Margin="0,2,0,0"
-                        ToolTip="收起文件栏" AutomationProperties.Name="收起文件栏"
-                        AutomationProperties.AutomationId="DrawerClose"/>
             </Grid>
 
             <!-- Tabs -->
@@ -51,29 +44,29 @@
             <UniformGrid DockPanel.Dock="Top" Rows="1" Columns="3" Margin="12,9,12,0">
                 <Button x:Name="RevealButton" Click="RevealClick" Style="{StaticResource GhostCompact}" Margin="0,0,3,0"
                         HorizontalContentAlignment="Center" Padding="8,5"
-                        ToolTip="在资源管理器中显示当前文件或文件夹"
-                        AutomationProperties.Name="检视文件夹" AutomationProperties.AutomationId="DrawerReveal">
+                        ToolTip="在资源管理器中定位所选项目；未选择时打开当前文件夹"
+                        AutomationProperties.Name="所在位置" AutomationProperties.AutomationId="DrawerReveal">
                     <StackPanel Orientation="Horizontal">
                         <TextBlock Text="&#xE8B7;" FontFamily="Segoe MDL2 Assets" FontSize="12" VerticalAlignment="Center" Margin="0,0,6,0"/>
-                        <TextBlock Text="检视文件夹" VerticalAlignment="Center"/>
+                        <TextBlock Text="所在位置" VerticalAlignment="Center"/>
                     </StackPanel>
                 </Button>
                 <Button x:Name="ChangesButton" Click="ChangesClick" Style="{StaticResource GhostCompact}" Margin="3,0,3,0"
                         HorizontalContentAlignment="Center" Padding="8,5"
                         ToolTip="查看账户目录内近 30 天修改过的文件"
-                        AutomationProperties.Name="检视变更" AutomationProperties.AutomationId="DrawerChanges">
+                        AutomationProperties.Name="最近变更" AutomationProperties.AutomationId="DrawerChanges">
                     <StackPanel Orientation="Horizontal">
                         <TextBlock Text="&#xE81C;" FontFamily="Segoe MDL2 Assets" FontSize="12" VerticalAlignment="Center" Margin="0,0,6,0"/>
-                        <TextBlock x:Name="ChangesLabel" Text="检视变更" VerticalAlignment="Center"/>
+                        <TextBlock x:Name="ChangesLabel" Text="最近" VerticalAlignment="Center"/>
                     </StackPanel>
                 </Button>
                 <Button x:Name="TerminalButton" Click="TerminalClick" Style="{StaticResource GhostCompact}" Margin="3,0,0,0"
                         HorizontalContentAlignment="Center" Padding="8,5"
                         ToolTip="在当前文件夹打开终端"
-                        AutomationProperties.Name="开启终端" AutomationProperties.AutomationId="DrawerTerminal">
+                        AutomationProperties.Name="在终端中打开" AutomationProperties.AutomationId="DrawerTerminal">
                     <StackPanel Orientation="Horizontal">
                         <TextBlock Text="&#xE756;" FontFamily="Segoe MDL2 Assets" FontSize="12" VerticalAlignment="Center" Margin="0,0,6,0"/>
-                        <TextBlock Text="开启终端" VerticalAlignment="Center"/>
+                        <TextBlock Text="终端" VerticalAlignment="Center"/>
                     </StackPanel>
                 </Button>
             </UniformGrid>
@@ -118,8 +111,8 @@
                         </Grid.ColumnDefinitions>
                         <TextBlock Text="&#xE721;" FontFamily="Segoe MDL2 Assets" FontSize="12" Foreground="{StaticResource Muted}"
                                    VerticalAlignment="Center" Margin="9,0,4,0"/>
-                        <TextBlock x:Name="SearchPlaceholder" Grid.Column="1" Text="搜索名称或路径（递归当前文件夹）" FontSize="12"
-                                   Foreground="#93A6AC" VerticalAlignment="Center" IsHitTestVisible="False"/>
+                        <TextBlock x:Name="SearchPlaceholder" Grid.Column="1" Text="搜索文件名或路径" FontSize="12"
+                                   Foreground="#93A6AC" VerticalAlignment="Center" IsHitTestVisible="False" ToolTip="递归搜索当前文件夹，最多显示 300 项 · Ctrl+F 快速定位"/>
                         <TextBox x:Name="SearchBox" Grid.Column="1" BorderThickness="0" Background="Transparent"
                                  FontSize="12.5" VerticalContentAlignment="Center" Padding="0" Margin="0,0,4,0"
                                  TextChanged="SearchTextChanged" AutomationProperties.Name="搜索文件"
@@ -155,11 +148,11 @@
                     </Grid.RowDefinitions>
                     <WrapPanel Margin="0,0,0,6">
                         <Button x:Name="NewFolderButton" Click="NewFolderClick" Style="{StaticResource GhostCompact}"
-                                FontSize="11.5" Padding="8,3" Margin="0,0,5,0"
+                                FontSize="11.5" Padding="8,3" Margin="0,0,5,0" ToolTip="在当前文件夹中新建文件夹"
                                 AutomationProperties.Name="新建文件夹" AutomationProperties.AutomationId="DrawerNewFolder">
                             <StackPanel Orientation="Horizontal">
                                 <TextBlock Text="&#xE8F4;" FontFamily="Segoe MDL2 Assets" FontSize="11" VerticalAlignment="Center" Margin="0,0,5,0"/>
-                                <TextBlock Text="新建文件夹" VerticalAlignment="Center"/>
+                                <TextBlock Text="新建" VerticalAlignment="Center"/>
                             </StackPanel>
                         </Button>
                         <Button x:Name="ImportButton" Click="ImportClick" Style="{StaticResource GhostCompact}"
@@ -167,7 +160,7 @@
                                 AutomationProperties.Name="导入文件" AutomationProperties.AutomationId="DrawerImport">
                             <StackPanel Orientation="Horizontal">
                                 <TextBlock Text="&#xE8B5;" FontFamily="Segoe MDL2 Assets" FontSize="11" VerticalAlignment="Center" Margin="0,0,5,0"/>
-                                <TextBlock Text="导入文件…" VerticalAlignment="Center"/>
+                                <TextBlock Text="导入" VerticalAlignment="Center"/>
                             </StackPanel>
                         </Button>
                         <Button x:Name="PickFolderButton" Click="PickFolderClick" Style="{StaticResource GhostCompact}"
@@ -175,7 +168,7 @@
                                 AutomationProperties.Name="选择文件夹" AutomationProperties.AutomationId="DrawerPickFolder">
                             <StackPanel Orientation="Horizontal">
                                 <TextBlock Text="&#xE838;" FontFamily="Segoe MDL2 Assets" FontSize="11" VerticalAlignment="Center" Margin="0,0,5,0"/>
-                                <TextBlock Text="打开文件夹…" VerticalAlignment="Center"/>
+                                <TextBlock Text="打开" VerticalAlignment="Center"/>
                             </StackPanel>
                         </Button>
                     </WrapPanel>

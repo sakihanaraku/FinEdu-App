@@ -146,22 +146,57 @@ function Control-Value($id) {
 }
 
 function Get-SettingsWindow {
+    # The settings page is hosted in its own modal window (820x560). Walk up from the nav
+    # control to the nearest window ancestor that owns a real handle and is not the main
+    # window, so a screenshot can never silently fall back to the main window.
     $condition = [PropertyCondition]::new([AutomationElement]::AutomationIdProperty, 'SettingsNav')
-    $candidates = @()
-    $candidates += (Get-AppWindows)
+    $nav = $null
+    try { $nav = $root.FindFirst([TreeScope]::Descendants, $condition) } catch [ElementNotAvailableException] { $nav = $null }
+    if (!$nav) {
+        foreach ($window in (Get-AppWindows)) {
+            try { $nav = $window.FindFirst([TreeScope]::Descendants, $condition) } catch [ElementNotAvailableException] { continue }
+            if ($nav) { break }
+        }
+    }
+    if (!$nav) { return $null }
+    $rootHandle = $null
     try {
-        $candidates += @($root.FindAll([TreeScope]::Descendants,
-            [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::Window)))
+        $handle = $root.Current.NativeWindowHandle
+        if ($handle) { $rootHandle = [IntPtr]$handle }
     } catch [ElementNotAvailableException] { }
-    $rootHandle = [IntPtr]$root.Current.NativeWindowHandle
-    foreach ($window in $candidates) {
+    $walker = [TreeWalker]::ControlViewWalker
+    $node = $nav
+    while ($node) {
+        try { $parent = $walker.GetParent($node) } catch [ElementNotAvailableException] { $parent = $null }
+        if (!$parent) { break }
         try {
-            if ([IntPtr]$window.Current.NativeWindowHandle -eq $rootHandle) { continue }
-            $nav = $window.FindFirst([TreeScope]::Descendants, $condition)
-        } catch [ElementNotAvailableException] { continue }
-        if ($nav) { return $window }
+            if ($parent.Current.ControlType -eq [ControlType]::Window) {
+                $handle = $parent.Current.NativeWindowHandle
+                if ($handle -and (!$rootHandle -or ([IntPtr]$handle -ne $rootHandle))) { return $parent }
+            }
+        } catch [ElementNotAvailableException] { }
+        $node = $parent
     }
     return $null
+}
+
+function Save-SettingsEvidence($name) {
+    $window = Get-SettingsWindow
+    if (!$window) { throw "Settings window not found for $name." }
+    $script:settingsWindow = $window
+    $rect = $window.Current.BoundingRectangle
+    Write-Host ("settings window: name='{0}' rect={1}x{2} handle={3}" -f $window.Current.Name, [int]$rect.Width, [int]$rect.Height, $window.Current.NativeWindowHandle)
+    Save-Evidence $name $window
+}
+
+function Get-SettingsHandle {
+    $window = Get-SettingsWindow
+    if (!$window) { $window = $settingsWindow }
+    if (!$window) { throw 'Settings window not found.' }
+    $script:settingsWindow = $window
+    try { $handle = $window.Current.NativeWindowHandle } catch [ElementNotAvailableException] { $handle = $null }
+    if (!$handle) { throw 'Settings window has no handle.' }
+    return [IntPtr]$handle
 }
 
 function Test-SettingsShown {
@@ -274,9 +309,28 @@ public class FinEduKeyPreview {
 '@ -ReferencedAssemblies System.Drawing
     }
     Start-Sleep -Milliseconds 400
-    $window = if ($target) { $target.Current.NativeWindowHandle } else { $root.Current.NativeWindowHandle }
+    # A window handle can go stale between the automation read and the capture, so re-acquire the
+    # element and retry instead of capturing whatever window happens to answer.
+    $window = $null
     $bounds = [Drawing.Rectangle]::Empty
-    if (![FinEduKeyPreview]::GetClientRect($window, [ref]$bounds)) { throw 'No bounds.' }
+    $deadline = [DateTime]::UtcNow.AddSeconds(6)
+    while ([DateTime]::UtcNow -lt $deadline) {
+        $element = if ($target) { $target } else { Get-Root }
+        if ($element) {
+            try { $candidate = $element.Current.NativeWindowHandle } catch [ElementNotAvailableException] { $candidate = $null }
+            if ($candidate) {
+                $probe = [Drawing.Rectangle]::Empty
+                if ([FinEduKeyPreview]::GetClientRect([IntPtr]$candidate, [ref]$probe) -and $probe.Width -gt 0 -and $probe.Height -gt 0) {
+                    $window = [IntPtr]$candidate
+                    $bounds = $probe
+                    break
+                }
+            }
+        }
+        Start-Sleep -Milliseconds 200
+    }
+    if (!$window) { throw "No window handle for the screenshot: $path" }
+    Write-Host ("shot {0} {1}x{2} handle={3}" -f (Split-Path $path -Leaf), $bounds.Width, $bounds.Height, $window)
     $image = [Drawing.Bitmap]::new($bounds.Width, $bounds.Height)
     $graphics = [Drawing.Graphics]::FromImage($image)
     $dc = $graphics.GetHdc()
@@ -324,11 +378,17 @@ function Open-Settings {
 }
 
 function Close-Settings {
-    try { $settingsWindow.GetCurrentPattern([WindowPattern]::Pattern).Close() } catch [ElementNotAvailableException] { }
+    $window = Get-SettingsWindow
+    if (!$window) { $window = $settingsWindow }
+    if (!$window) { throw 'Settings window not found for closing.' }
+    $script:settingsWindow = $window
+    try { $window.GetCurrentPattern([WindowPattern]::Pattern).Close() } catch [ElementNotAvailableException] { }
     if (!(Wait-Until { !(Test-SettingsShown) } 8)) {
         Ensure-Native
-        $handle = [IntPtr]$settingsWindow.Current.NativeWindowHandle
-        if ($handle -eq [IntPtr]$root.Current.NativeWindowHandle) { throw 'Settings window handle equals the main window handle.' }
+        $handle = Get-SettingsHandle
+        $rootHandle = $null
+        try { $candidate = $root.Current.NativeWindowHandle; if ($candidate) { $rootHandle = [IntPtr]$candidate } } catch [ElementNotAvailableException] { }
+        if ($rootHandle -and $handle -eq $rootHandle) { throw 'Settings window handle equals the main window handle.' }
         [FinEduKeyMouse]::SetForegroundWindow($handle) | Out-Null
         Start-Sleep -Milliseconds 400
         [System.Windows.Forms.SendKeys]::SendWait('%{F4}')
@@ -462,7 +522,7 @@ try {
     if ((Control-Name KeySourceMeta) -notmatch $sourceDatabase) { throw 'Source label does not mention the database.' }
     if (!(Is-Shown ChangeKeyButton) -or !(Is-Shown RemoveKeyButton) -or !(Is-Shown TestKeyButton) -or (Is-Shown SaveKeyButton)) { throw 'Configured actions do not match.' }
     Assert-NoKeyLeak
-    Save-Evidence '02-settings-configured.png' $settingsWindow
+    Save-SettingsEvidence '02-settings-configured.png'
     Write-Host 'step: settings configured shown'
 
     # Test connection shows the Chinese message returned by the mock backend.
@@ -475,7 +535,7 @@ try {
     # Step 4: wrong current password is rejected and the old summary stays.
     Click ChangeKeyButton
     $null = Wait-For { (Is-Shown KeyInput) -and (Is-Shown KeyPassword) -and (Is-Shown ConfirmChangeButton) } 'change key editor'
-    $settingsHandle = [IntPtr]$settingsWindow.Current.NativeWindowHandle
+    $settingsHandle = Get-SettingsHandle
     Set-KeyText KeyInput $keyC $settingsHandle
     $null = Wait-For { (Control-Value KeyInput) -eq ('sk-bbb' + $mask) } 'new key masked in settings'
     Write-Host 'step: change editor key masked'
@@ -495,7 +555,7 @@ try {
     if ((Control-Help KeyStateLabel) -ne 'configured') { throw 'State is not configured after changing the key.' }
     if ((Control-Help KeySourceMeta) -ne 'database') { throw 'Source is not database after changing the key.' }
     Assert-NoKeyLeak
-    Save-Evidence '03-settings-changed.png' $settingsWindow
+    Save-SettingsEvidence '03-settings-changed.png'
     Write-Host 'step: key changed'
 
     # Step 5: remove key with the current password.
@@ -507,7 +567,7 @@ try {
     if (Is-Shown KeyMasked) { throw 'Masked summary is still shown after removal.' }
     if ((Control-Help KeySourceMeta) -ne 'none') { throw "Unexpected source after removal: $(Control-Help KeySourceMeta)" }
     Assert-NoKeyLeak
-    Save-Evidence '04-settings-removed.png' $settingsWindow
+    Save-SettingsEvidence '04-settings-removed.png'
     Write-Host 'step: key removed'
     Close-Settings
     $null = Wait-For { (Control-Name KeyState) -match $stateUnconfigured } 'main window updates after settings closes' 15
@@ -523,7 +583,7 @@ try {
     $null = Wait-For { (Control-Name KeyState) -match $stateUnconfigured } 'removed key stays removed after restart' 20
     Open-Settings
     $null = Wait-For { (Control-Help KeyStateLabel) -eq 'unconfigured' -and (Is-Shown SaveKeyButton) -and (Is-Shown KeyInput) -and (Is-Shown KeyPassword) } 'unconfigured settings after restart'
-    $settingsHandle = [IntPtr]$settingsWindow.Current.NativeWindowHandle
+    $settingsHandle = Get-SettingsHandle
     Set-KeyText KeyInput $keyA $settingsHandle
     $null = Wait-For { (Control-Value KeyInput) -eq ('sk-reg' + $mask) } 'save key masked in settings'
     Set-Text KeyPassword $goodPassword
@@ -531,7 +591,7 @@ try {
     $null = Wait-For { (Control-Help KeyStateLabel) -eq 'configured' -and (Control-Name KeyMasked) -eq ('sk-reg' + $mask) -and (Is-Shown ChangeKeyButton) } 'key saved from settings'
     if ((Control-Help KeySourceMeta) -ne 'database') { throw 'Source is not database after saving from settings.' }
     Assert-NoKeyLeak
-    Save-Evidence '05-settings-saved.png' $settingsWindow
+    Save-SettingsEvidence '05-settings-saved.png'
     Write-Host 'step: key saved from settings'
     Close-Settings
     Stop-TestApp
@@ -547,7 +607,7 @@ try {
     Open-Settings
     $null = Wait-For { (Control-Help KeyStateLabel) -eq 'configured' -and (Control-Name KeyMasked) -eq ('sk-reg' + $mask) -and (Control-Help KeySourceMeta) -eq 'database' } 'settings after restart'
     Assert-NoKeyLeak
-    Save-Evidence '06-settings-restarted.png' $settingsWindow
+    Save-SettingsEvidence '06-settings-restarted.png'
     Write-Host 'step: configured key survived restart'
     Close-Settings
 
@@ -558,7 +618,7 @@ try {
     Open-Main 'teacher'
     Open-Settings
     $null = Wait-For { (Is-Shown KeyDemoWarning) -and (Control-Help KeyStateLabel) -eq 'unconfigured' -and (Is-Shown SaveKeyButton) } 'demo warning shown'
-    Save-Evidence '07-settings-demo-warning.png' $settingsWindow
+    Save-SettingsEvidence '07-settings-demo-warning.png'
     Write-Host 'step: demo warning shown'
     Close-Settings
     Stop-TestApp

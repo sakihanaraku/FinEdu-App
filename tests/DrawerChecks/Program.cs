@@ -61,6 +61,8 @@ internal static class Program
             using var server = new FakeServer();
             Test("Drawer UI: tabs, exploration, preview, management, recent and toggle", () => DrawerUiChecks(server, profile));
             Test("Student account also gets the file drawer toggle", () => StudentDrawerCheck(server, profile));
+            Test("Delivery auto-opens the right drawer preview in a single hand-off tab", () => DeliveryPreviewChecks(server, profile));
+            Test("Collapsed sidebar rail hides the filter/edit tools row", () => SidebarCollapseChecks(server, profile));
 
             shell.Close();
             app.Shutdown();
@@ -252,6 +254,30 @@ y = 2.4x + 2.8
             Assert(FileBrowser.RevealArguments(renamed).StartsWith("/select,\"", StringComparison.Ordinal), "reveal file selects in explorer");
             Assert(!FileBrowser.RevealArguments(deliveries).StartsWith("/select", StringComparison.Ordinal), "reveal folder opens explorer directly");
 
+            var savedLocalAppData = Environment.GetEnvironmentVariable("LOCALAPPDATA");
+            var savedCompat = Environment.GetEnvironmentVariable("__COMPAT_LAYER");
+            try
+            {
+                Environment.SetEnvironmentVariable("LOCALAPPDATA", Path.Combine(dir, "fake-localappdata"));
+                Environment.SetEnvironmentVariable("__COMPAT_LAYER", "DPIUNAWARE");
+                var realLocal = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+                var launch = FileBrowser.ShellLaunch("explorer.exe", FileBrowser.RevealArguments(deliveries));
+                Assert(!launch.UseShellExecute, "explorer launches directly via CreateProcess rather than ShellExecute");
+                Assert(launch.Environment.TryGetValue("LOCALAPPDATA", out var restoredLocal) && restoredLocal == realLocal && restoredLocal != savedLocalAppData,
+                    "shell launch restores real LOCALAPPDATA instead of Start.cmd's isolated folder");
+                Assert(!launch.Environment.ContainsKey("__COMPAT_LAYER"), "shell launch drops compatibility shims for child shell apps");
+                var explorerLaunch = FileBrowser.ExplorerRevealStart(deliveries);
+                Assert(explorerLaunch.UseShellExecute && Path.IsPathRooted(explorerLaunch.FileName) &&
+                       explorerLaunch.FileName.EndsWith("explorer.exe", StringComparison.OrdinalIgnoreCase),
+                    "explorer reveal uses full-path ShellExecute so Windows delegates to the running desktop shell");
+                Assert(!string.IsNullOrWhiteSpace(FileBrowser.ProcessIntegrityLabel()), "integrity label is readable");
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable("LOCALAPPDATA", savedLocalAppData);
+                Environment.SetEnvironmentVariable("__COMPAT_LAYER", savedCompat);
+            }
+
             var deleted = FileBrowser.Delete(renamed, permanentFallback: true);
             Assert(!File.Exists(renamed) && (deleted.Contains("回收站") || deleted.Contains("删除")), "delete removes file (recycle bin or fallback)");
             try
@@ -286,6 +312,19 @@ y = 2.4x + 2.8
             ClickButton(main.DrawerToggle);
             Pump(350);
             Assert(drawer.IsVisible && drawer.IsConnected, "toggle opens connected file drawer");
+            double openDrawerLeft = drawer.TranslatePoint(new System.Windows.Point(0, 0), main).X;
+            double openHandleRight = main.DrawerToggle.TranslatePoint(
+                new System.Windows.Point(main.DrawerToggle.ActualWidth, 0), main).X;
+            Assert(Math.Abs(openDrawerLeft - openHandleRight) < 1.0 &&
+                   Math.Abs(drawer.DrawerOffset.X) < 0.5 && Math.Abs(main.DrawerGlyphFlip.ScaleX + 1) < 0.05,
+                "open drawer handle rides on its inner edge and points right like mirrored left rail");
+            double openDrawerRight = openDrawerLeft + drawer.ActualWidth;
+            Assert(Math.Abs(openDrawerRight - main.ActualWidth) < 1.5, "open drawer is docked to the window's right edge");
+            Assert(Math.Abs(main.WorkspaceHost.Margin.Right - drawer.ActualWidth) < 1.0,
+                $"workspace yields the drawer width instead of being covered (margin={main.WorkspaceHost.Margin.Right:0.#})");
+            double chatRight = main.TaskArea.TranslatePoint(new System.Windows.Point(main.TaskArea.ActualWidth, 0), main).X;
+            Assert(chatRight <= openDrawerLeft + 0.5,
+                $"chat column ends before the drawer starts (chatRight={chatRight:0.#}, drawerLeft={openDrawerLeft:0.#})");
             Assert(drawer.Tabs.Count == 1 && drawer.Tabs[0].Title == "产物", "initial tab titled 产物");
             var rootEntries = Entries(drawer);
             Assert(rootEntries.Any(e => e.Name == "deliveries" && e.IsFolder), "root listing shows deliveries folder");
@@ -459,10 +498,13 @@ y = 2.4x + 2.8
             Pump(150);
             Assert(drawer.ActiveTab.Folder.EndsWith("FinEduApp", StringComparison.OrdinalIgnoreCase) || drawer.BreadcrumbPanel.Children.Count == 1,
                 "up returns to account root");
+            drawer.SearchBox.Text = "r";
+            Pump(60);
+            Assert(drawer.StatusText.Text.Contains("输入完成后搜索"), "search waits briefly for typing to pause");
             drawer.SearchBox.Text = "report";
-            Pump(180);
+            Pump(450);
             var hits = Entries(drawer);
-            Assert(hits.Count == 1 && hits[0].Name == "report.docx" && hits[0].RelativeFolder == "deliveries", "search finds nested file with relative path");
+            Assert(hits.Count == 1 && hits[0].Name == "report.docx" && hits[0].RelativeFolder == "deliveries", "debounced background search finds nested file with relative path");
             drawer.SearchClear.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
             Pump(150);
             Assert(drawer.SearchBox.Text.Length == 0 && Entries(drawer).Any(e => e.Name == "deliveries"), "clearing search restores listing");
@@ -496,22 +538,42 @@ y = 2.4x + 2.8
             Pump(120);
             Assert(drawer.Tabs.Count == 1, "closing tab removes it");
 
-            // Drawer stays over other workspace pages.
+            // Drawer docks beside other workspace pages too and compresses them instead of covering them.
             main.LessonMode.IsChecked = true;
             Pump(350);
-            Assert(main.TeachingDesk.IsVisible && drawer.IsVisible, "drawer overlays workbench pages");
+            Assert(main.TeachingDesk.IsVisible && drawer.IsVisible &&
+                   Math.Abs(main.WorkspaceHost.Margin.Right - drawer.Width) < 1.0,
+                "drawer compresses workbench pages instead of overlaying them");
             SaveWindowShot(main, "15-drawer-over-workbench.png");
             main.TutorMode.IsChecked = true;
             Pump(250);
 
-            // Collapse and reopen preserves tab state.
-            ClickButton(drawer.CollapseButton);
-            Pump(120);
-            Assert(!drawer.IsVisible, "collapse button hides drawer");
+            // Collapse via the outer handle slides out horizontally and keeps the handle on its edge.
+            ClickButton(main.DrawerToggle);
+            Pump(110);
+            double midOffset = drawer.DrawerOffset.X;
+            Assert(drawer.IsVisible && midOffset > 1 && midOffset < drawer.Width,
+                $"drawer slides horizontally during collapse instead of vanishing (midOffset={midOffset:0.#})");
+            double midVisible = drawer.Width - midOffset;
+            Assert(Math.Abs(main.WorkspaceHost.Margin.Right - midVisible) < 1.0,
+                "workspace follows the drawer's visible width while it slides (never overlapped mid-animation)");
+            Pump(380);
+            Assert(!drawer.IsVisible, "outer handle hides drawer after slide-out completes");
+            Assert(Math.Abs(main.WorkspaceHost.Margin.Right) < 0.5, "collapsed drawer releases the workspace width");
+            Assert(Math.Abs(main.DrawerToggle.Margin.Right) < 0.5 && Math.Abs(main.DrawerGlyphFlip.ScaleX - 1) < 0.05,
+                "collapsed handle returns flush to right edge pointing left (pull-out)");
             Assert((string)main.DrawerToggle.ToolTip == "展开文件与产物", "toggle tooltip reflects collapsed state");
             ClickButton(main.DrawerToggle);
-            Pump(300);
+            Pump(350);
             Assert(drawer.IsVisible && drawer.Tabs.Count == 1, "reopening keeps tabs");
+
+            // Mid-close reversal behaves like the left rail's single reversible animation.
+            ClickButton(main.DrawerToggle);
+            Pump(100);
+            ClickButton(main.DrawerToggle);
+            Pump(380);
+            Assert(drawer.IsVisible && Math.Abs(drawer.DrawerOffset.X) < 1.0,
+                "clicking handle mid-collapse reverses back to fully open drawer");
 
             drawer.Disconnect();
             main.Close();
@@ -521,6 +583,108 @@ y = 2.4x + 2.8
             FileDrawer.RevealLauncherOverride = null;
             FileDrawer.TerminalLauncherOverride = null;
             FileDrawer.ExternalLauncherOverride = null;
+            try { main.Close(); } catch { }
+            throw;
+        }
+    }
+
+    private static void DeliveryPreviewChecks(FakeServer server, TestProfile profile)
+    {
+        var (main, _) = CreateShell(server, teacher: true);
+        try
+        {
+            var drawer = main.FileDrawer;
+            var deliveries = Path.Combine(profile.DataRoot, "deliveries");
+            var markdown = Path.Combine(deliveries, "lesson.md");
+            var docx = Path.Combine(deliveries, "report.docx");
+            var openDeliveryPreview = typeof(MainWindow).GetMethod("OpenDeliveryPreview", AnyInstance)!;
+            Assert(!drawer.IsVisible, "drawer stays closed before a delivery completes");
+
+            openDeliveryPreview.Invoke(main, new object[]
+            {
+                new DeliveryPackage
+                {
+                    Folder = deliveries,
+                    Files =
+                    {
+                        new DeliveryFile
+                        {
+                            Format = "markdown", Label = "Markdown 文档", Path = markdown, FileName = "lesson.md",
+                            Detail = "", OpenName = "打开 Markdown 文档", AutomationId = "DeliveryOpen_markdown",
+                            Glyph = "\uE8A5", InApp = true,
+                        },
+                    },
+                },
+            });
+            Pump(420);
+            Assert(drawer.IsVisible && drawer.IsPreviewOpen, "delivery auto-opens the drawer in preview mode");
+            Assert(drawer.ActiveTab!.DeliveryPreview && drawer.ActiveTab.Title == "交付预览" && drawer.Tabs.Count == 2,
+                "delivery preview uses one dedicated hand-off tab beside the original tab");
+            Assert(drawer.CurrentPreview!.Kind == FilePreviewKind.Markdown && drawer.CurrentPreview.Name == "lesson.md",
+                "delivery preview shows the delivered markdown document");
+            Assert(Math.Abs(main.WorkspaceHost.Margin.Right - drawer.Width) < 1.0,
+                "delivery preview compresses the workspace instead of covering the chat");
+            SaveWindowShot(main, "16-drawer-delivery-preview.png");
+
+            openDeliveryPreview.Invoke(main, new object[]
+            {
+                new DeliveryPackage
+                {
+                    Folder = deliveries,
+                    Files =
+                    {
+                        new DeliveryFile
+                        {
+                            Format = "docx", Label = "Word 文档", Path = docx, FileName = "report.docx",
+                            Detail = "", OpenName = "打开 Word 文档", AutomationId = "DeliveryOpen_docx",
+                            Glyph = "\uE7C3",
+                        },
+                    },
+                },
+            });
+            Pump(420);
+            Assert(drawer.Tabs.Count == 2 && drawer.IsPreviewOpen && drawer.CurrentPreview!.Kind == FilePreviewKind.Office,
+                "a later delivery reuses the hand-off tab and switches the preview to the new document");
+
+            drawer.Disconnect();
+            main.Close();
+        }
+        catch
+        {
+            try { main.Close(); } catch { }
+            throw;
+        }
+    }
+
+    private static void SidebarCollapseChecks(FakeServer server, TestProfile profile)
+    {
+        var (main, _) = CreateShell(server, teacher: true);
+        try
+        {
+            var tools = (FrameworkElement)main.FindName("TaskSidebarTools")!;
+            Assert(tools.IsVisible, "tools row visible on the expanded rail");
+            var toggleSidebar = typeof(MainWindow).GetMethod("ToggleSidebar", AnyInstance)!;
+            toggleSidebar.Invoke(main, new object[] { main, new RoutedEventArgs() });
+            Pump(420);
+            Assert(tools.Visibility == Visibility.Collapsed && tools.Opacity < 0.05 && !tools.IsEnabled,
+                "collapsed rail hides the filter/edit tools row and disables both buttons");
+            // Mid-collapse frame: still on screen but fading/sliding out and already unpressable.
+            var layoutSidebar = typeof(MainWindow).GetMethod("LayoutSidebar", AnyInstance)!;
+            layoutSidebar.Invoke(main, new object[] { 0.6 });
+            Pump(60);
+            Assert(tools.Visibility == Visibility.Visible && tools.Opacity > 0.05 && tools.Opacity < 0.95 && !tools.IsEnabled &&
+                   tools.RenderTransform is TranslateTransform { X: < -0.1 },
+                "collapsing fades and slides the tools row out while its buttons are already disabled");
+            layoutSidebar.Invoke(main, new object[] { 0.0 });
+            Pump(60);
+            SaveWindowShot(main, "17-sidebar-collapsed.png");
+            toggleSidebar.Invoke(main, new object[] { main, new RoutedEventArgs() });
+            Pump(420);
+            Assert(tools.IsVisible && tools.Opacity > 0.95 && tools.IsEnabled, "expanding the rail restores the tools row");
+            main.Close();
+        }
+        catch
+        {
             try { main.Close(); } catch { }
             throw;
         }

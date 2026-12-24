@@ -2,19 +2,19 @@ using System.Globalization;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
-using System.Windows.Media;
 
 namespace FinEduApp;
 
-/// <summary>DeepSeek key management: status summary plus save / change / remove / connection test.</summary>
+/// <summary>Provider selection plus the credential management of the selected provider.</summary>
 public partial class KeySettings : UserControl
 {
-    private enum EditMode { None, Save, Change, Remove }
+    private enum EditMode { None, Save, Change, Remove, CustomRemove }
 
     private readonly Backend service;
     private readonly CancellationToken lifetime;
     private EditMode mode = EditMode.None;
     private bool busy;
+    private string panel = "deepseek";
     internal Status Current { get; private set; }
     internal event Action<Status>? StatusChanged;
 
@@ -60,6 +60,23 @@ public partial class KeySettings : UserControl
     private void ApplyStatus(Status status, string? notice = null)
     {
         Current = status;
+        ApplyDeepSeek(status);
+        ApplyCustom(status);
+        ApplyActions();
+        UpdatePanels();
+        // The DeepSeek editor belongs to the DeepSeek panel; opening it while the custom panel
+        // is shown would hide the custom actions the user is looking at. It must still open while
+        // the custom provider is active: switching back to DeepSeek needs a key, and without the
+        // editor that key could never be saved.
+        var deepSeekFirst = panel == "deepseek" && NeedsSave(status);
+        if (deepSeekFirst && mode != EditMode.Save) BeginEditCore(EditMode.Save);
+        else if (!deepSeekFirst && mode == EditMode.Save) EndEdit();
+        Error.Text = "";
+        Message.Text = notice ?? "";
+    }
+
+    private void ApplyDeepSeek(Status status)
+    {
         var loadError = status.LoadError;
         var configured = status.Configured && !loadError;
         State.Text = loadError ? "密钥无法解密：请重新保存密钥，或移除后重试。"
@@ -77,12 +94,73 @@ public partial class KeySettings : UserControl
         AutomationProperties.SetHelpText(SourceMeta, string.IsNullOrEmpty(status.Source) ? "none" : status.Source);
         AccountInfo.Text = $"当前账户：{service.Username ?? "未登录"}";
         DemoWarning.Visibility = status.Demo ? Visibility.Visible : Visibility.Collapsed;
-        ConfiguredActions.Visibility = configured ? Visibility.Visible : Visibility.Collapsed;
-        if (NeedsSave(status) && mode != EditMode.Save) BeginEditCore(EditMode.Save);
-        else if (!NeedsSave(status) && mode == EditMode.Save) EndEdit();
-        Error.Text = "";
-        Message.Text = notice ?? "";
+        DeepSeekActive.Visibility = status.Provider == "deepseek" && configured ? Visibility.Visible : Visibility.Collapsed;
     }
+
+    private void ApplyCustom(Status status)
+    {
+        var custom = status.Custom;
+        var configured = custom is { Configured: true };
+        var loadError = custom is { LoadError: true };
+        var models = custom?.Models ?? [];
+        CustomState.Text = loadError ? "配置无法解密：请重新配置，或移除后重试。"
+            : configured ? (custom!.Stored ? "已配置" : "已配置（未加密保存，仅本次运行有效）") : "尚未配置";
+        AutomationProperties.SetHelpText(CustomState, loadError ? "load_error" : configured ? "configured" : "unconfigured");
+        CustomSummary.Text = configured
+            ? $"{custom!.Name} · {custom.BaseUrl} · 已启用 {models.Length} 个模型"
+            : "点击「配置」填写接口地址与密钥，从服务获取模型列表后勾选要启用的模型。";
+        var source = SourceLabel(custom?.Source);
+        var updated = FormatTime(custom?.UpdatedAt);
+        var masked = custom?.Masked is { Length: > 0 } value ? $"密钥摘要：{value} · " : "";
+        CustomMeta.Text = configured || loadError
+            ? masked + (updated.Length > 0 ? $"来源：{source} · 更新于 {updated}" : $"来源：{source}")
+            : "尚未保存配置";
+        CustomActive.Visibility = status.Provider == "custom" && configured ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void ApplyActions()
+    {
+        // The editor hides both action rows while it is open; leaving one of them collapsed
+        // would strand the custom panel without any button after a DeepSeek edit.
+        CustomActions.Visibility = mode == EditMode.None ? Visibility.Visible : Visibility.Collapsed;
+        var deepSeekReady = Current.Configured && !Current.LoadError;
+        ConfiguredActions.Visibility = deepSeekReady ? Visibility.Visible : Visibility.Collapsed;
+        UseDeepSeek.Visibility = deepSeekReady && Current.Provider != "deepseek" ? Visibility.Visible : Visibility.Collapsed;
+        var custom = Current.Custom;
+        var customReady = custom is { Configured: true, LoadError: false };
+        TestCustom.Visibility = customReady ? Visibility.Visible : Visibility.Collapsed;
+        RemoveCustom.Visibility = custom is { Configured: true } || custom is { LoadError: true }
+            ? Visibility.Visible : Visibility.Collapsed;
+        UseCustom.Visibility = customReady && Current.Provider != "custom" ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void UpdatePanels()
+    {
+        var deepSeek = panel == "deepseek";
+        DeepSeekPanel.Visibility = deepSeek ? Visibility.Visible : Visibility.Collapsed;
+        CustomPanel.Visibility = deepSeek ? Visibility.Collapsed : Visibility.Visible;
+        DeepSeekTab.Style = (Style)FindResource(deepSeek ? "Primary" : "SecondaryCompact");
+        CustomTab.Style = (Style)FindResource(deepSeek ? "SecondaryCompact" : "Primary");
+        AutomationProperties.SetHelpText(DeepSeekTab, deepSeek ? "selected" : "unselected");
+        AutomationProperties.SetHelpText(CustomTab, deepSeek ? "unselected" : "selected");
+    }
+
+    private void ShowPanel(string next)
+    {
+        if (busy || panel == next) return;
+        panel = next;
+        if (mode != EditMode.None) EndEdit();
+        Error.Text = "";
+        Message.Text = "";
+        UpdatePanels();
+        // An account without a usable DeepSeek key needs its save editor back when the panel returns,
+        // including while the custom provider is the active one.
+        if (panel == "deepseek" && NeedsSave(Current)) BeginEditCore(EditMode.Save);
+    }
+
+    private void ShowDeepSeek(object sender, RoutedEventArgs e) => ShowPanel("deepseek");
+
+    private void ShowCustom(object sender, RoutedEventArgs e) => ShowPanel("custom");
 
     private void BeginEditCore(EditMode next)
     {
@@ -93,7 +171,8 @@ public partial class KeySettings : UserControl
         CurrentPassword.Clear();
         Editor.Visibility = Visibility.Visible;
         ConfiguredActions.Visibility = Visibility.Collapsed;
-        NewKeyPanel.Visibility = next == EditMode.Remove ? Visibility.Collapsed : Visibility.Visible;
+        CustomActions.Visibility = Visibility.Collapsed;
+        NewKeyPanel.Visibility = next is EditMode.Remove or EditMode.CustomRemove ? Visibility.Collapsed : Visibility.Visible;
         PasswordPanel.Visibility = Visibility.Visible;
         CancelEdit.Visibility = next == EditMode.Save ? Visibility.Collapsed : Visibility.Visible;
         switch (next)
@@ -116,6 +195,11 @@ public partial class KeySettings : UserControl
                 ConfirmAction.Content = "确认移除";
                 AutomationProperties.SetAutomationId(ConfirmAction, "ConfirmRemoveButton");
                 break;
+            case EditMode.CustomRemove:
+                EditorTitle.Text = "移除自定义提供商";
+                ConfirmAction.Content = "确认移除";
+                AutomationProperties.SetAutomationId(ConfirmAction, "ConfirmRemoveCustomButton");
+                break;
         }
     }
 
@@ -127,8 +211,7 @@ public partial class KeySettings : UserControl
         NewKey.Clear();
         CurrentPassword.Clear();
         Editor.Visibility = Visibility.Collapsed;
-        ConfiguredActions.Visibility = Current.Configured && !Current.LoadError && !NeedsSave(Current)
-            ? Visibility.Visible : Visibility.Collapsed;
+        ApplyActions();
         Error.Text = "";
     }
 
@@ -140,6 +223,11 @@ public partial class KeySettings : UserControl
     private void BeginRemove(object sender, RoutedEventArgs e)
     {
         if (!busy && !NeedsSave(Current)) BeginEdit(EditMode.Remove);
+    }
+
+    private void BeginRemoveCustom(object sender, RoutedEventArgs e)
+    {
+        if (!busy) BeginEdit(EditMode.CustomRemove);
     }
 
     private void CancelEditClick(object sender, RoutedEventArgs e)
@@ -172,13 +260,22 @@ public partial class KeySettings : UserControl
         IsEnabled = false;
         try
         {
-            var next = active == EditMode.Remove
-                ? await service.RemoveKey(password, lifetime)
-                : await service.SaveKey(password, key, lifetime);
+            var next = active switch
+            {
+                EditMode.Remove => await service.RemoveKey(password, lifetime),
+                EditMode.CustomRemove => await service.RemoveCustomProvider(password, lifetime),
+                _ => await service.SaveKey(password, key, lifetime)
+            };
             CurrentPassword.Clear();
             NewKey.Clear();
             EndEdit();
-            ApplyStatus(next, active == EditMode.Remove ? "已移除密钥。" : active == EditMode.Change ? "已更换密钥。" : "已保存密钥。");
+            ApplyStatus(next, active switch
+            {
+                EditMode.Remove => "已移除密钥。",
+                EditMode.Change => "已更换密钥。",
+                EditMode.CustomRemove => "已移除自定义提供商。",
+                _ => "已保存密钥。"
+            });
             StatusChanged?.Invoke(Current);
         }
         catch (Exception ex)
@@ -186,6 +283,33 @@ public partial class KeySettings : UserControl
             Message.Text = "";
             Error.Text = ex is ServiceError ? ex.Message : "无法确认设置结果，请检查本地服务。";
             CurrentPassword.Clear();
+        }
+        finally
+        {
+            IsEnabled = true;
+            busy = false;
+        }
+    }
+
+    private async void OpenCustomDialog(object sender, RoutedEventArgs e)
+    {
+        if (busy) return;
+        var dialog = new ProviderDialog(service, Current.Custom, lifetime) { Owner = Window.GetWindow(this) };
+        if (dialog.ShowDialog() != true || dialog.Result is not { } result) return;
+        busy = true;
+        IsEnabled = false;
+        try
+        {
+            using var password = result.Password;
+            using var key = result.Key;
+            var next = await service.SaveCustomProvider(password, result.Name, result.BaseUrl, key, result.Models, lifetime);
+            ApplyStatus(next, "已保存自定义提供商。");
+            StatusChanged?.Invoke(Current);
+        }
+        catch (Exception ex)
+        {
+            Message.Text = "";
+            Error.Text = ex is ServiceError ? ex.Message : "无法确认设置结果，请检查本地服务。";
         }
         finally
         {
@@ -204,24 +328,79 @@ public partial class KeySettings : UserControl
         try
         {
             var result = await service.TestKey(null, lifetime);
-            var text = string.IsNullOrWhiteSpace(result.Message)
-                ? (result.Ok ? "连接成功。" : "连接失败。")
-                : result.Message;
-            if (result.Ok)
-            {
-                Message.Text = text;
-                Error.Text = "";
-            }
-            else
-            {
-                Message.Text = "";
-                Error.Text = text;
-            }
+            ShowTest(result);
         }
         catch (Exception ex)
         {
             Message.Text = "";
             Error.Text = ex is ServiceError ? ex.Message : "无法完成连接测试，请检查本地服务。";
+        }
+        finally
+        {
+            IsEnabled = true;
+            busy = false;
+        }
+    }
+
+    private async void TestCustomConnection(object sender, RoutedEventArgs e)
+    {
+        if (busy) return;
+        Error.Text = "";
+        Message.Text = "正在测试连接…";
+        busy = true;
+        IsEnabled = false;
+        try
+        {
+            ShowTest(await service.TestCustomProvider(lifetime));
+        }
+        catch (Exception ex)
+        {
+            Message.Text = "";
+            Error.Text = ex is ServiceError ? ex.Message : "无法完成连接测试，请检查本地服务。";
+        }
+        finally
+        {
+            IsEnabled = true;
+            busy = false;
+        }
+    }
+
+    private void ShowTest(KeyTestResult result)
+    {
+        var text = string.IsNullOrWhiteSpace(result.Message)
+            ? (result.Ok ? "连接成功。" : "连接失败。")
+            : result.Message;
+        if (result.Ok)
+        {
+            Message.Text = text;
+            Error.Text = "";
+        }
+        else
+        {
+            Message.Text = "";
+            Error.Text = text;
+        }
+    }
+
+    private async void UseDeepSeekProvider(object sender, RoutedEventArgs e) => await SwitchProvider("deepseek");
+
+    private async void UseCustomProvider(object sender, RoutedEventArgs e) => await SwitchProvider("custom");
+
+    private async Task SwitchProvider(string provider)
+    {
+        if (busy) return;
+        busy = true;
+        IsEnabled = false;
+        try
+        {
+            var next = await service.SelectProvider(provider, lifetime);
+            ApplyStatus(next, provider == "custom" ? "已切换到自定义提供商。" : "已切换到 DeepSeek。");
+            StatusChanged?.Invoke(Current);
+        }
+        catch (Exception ex)
+        {
+            Message.Text = "";
+            Error.Text = ex is ServiceError ? ex.Message : "无法切换提供商，请检查本地服务。";
         }
         finally
         {

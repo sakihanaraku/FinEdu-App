@@ -380,7 +380,7 @@ class StudioImportApiTests(StudioFeatureBase):
         self.assertNotIn('给我出一道分配律练习', exported_flat)
         self.assertNotIn('请讲讲函数的定义域', exported_flat)
 
-    async def test_teacher_import_forces_no_suggestion_and_offline_import(self):
+    async def test_teacher_import_keeps_suggestion_and_offline_import(self):
         teacher = httpx.AsyncClient(base_url='http://test', transport=httpx.ASGITransport(app=self.api),
                                     headers=dict(SESSION))
         self.addAsyncCleanup(teacher.aclose)
@@ -389,17 +389,16 @@ class StudioImportApiTests(StudioFeatureBase):
         imported = await teacher.post(f'/studio/sessions/{sid}/import', json={
             'action': 'design', 'prompt': '设计一节课',
             'answer': '教学目标。\nFINEDU_STUDIO_META: {"subject":"数学","stage":"小学三年级","topic":"分数"}'
-                      '\nFINEDU_SUGGESTION: {"text":"教师导入不应保存建议"}',
-            'suggestion': '教师显式建议也应被忽略'})
+                      '\nFINEDU_SUGGESTION: {"text":"要不要补充课堂练习？"}',
+            'suggestion': '要不要把板书再细化一下？'})
         self.assertEqual(imported.status_code, 200, imported.text)
         payload = imported.json()
-        self.assertIsNone(payload['turn']['assistantMessage'].get('suggestion'))
+        self.assertEqual(payload['turn']['assistantMessage'].get('suggestion'), '要不要把板书再细化一下？')
         self.assertEqual(payload['turn']['assistantMessage']['content'], '教学目标。')
         self.assertEqual(payload['session']['title'], '数学 · 小学三年级 · 分数')
         dumped = json.dumps(payload, ensure_ascii=False)
         self.assertNotIn('FINEDU', dumped)
-        self.assertNotIn('教师导入不应保存建议', dumped)
-        self.assertNotIn('教师显式建议也应被忽略', dumped)
+        self.assertNotIn('要不要补充课堂练习？', dumped)
         # 教师不能导入学生动作；学生不能导入教师动作（上面学生测试已验）。
         wrong = await teacher.post('/studio/import', json={'action': 'coach', 'prompt': 'x', 'answer': '正文'})
         self.assertEqual(wrong.status_code, 422, wrong.text)
@@ -708,7 +707,7 @@ class StudioStreamSanitizerSlicingTests(unittest.TestCase):
     """任意切片安全前缀清洗：协议名/JSON/隐藏载荷/思考内容永不出现在任何快照。"""
 
     HIDDEN_MARKERS = ('FINEDU', '{"', '思考秘密', '内心秘密', '函数基础扎实', '画像秘密', '记忆秘密',
-                      'grade秘密', 'profile秘密', '半截画像', '无换行建议')
+                      'grade秘密', 'profile秘密', '半截画像', '无换行建议', '练习卷秘密')
 
     RAW_CASES = {
         'all_protocols': (
@@ -722,6 +721,9 @@ class StudioStreamSanitizerSlicingTests(unittest.TestCase):
             'FINEDU_GRADE: {"score":88,"topics":["函数"],"mistakes":[]}\n'
             '结尾正文。'),
         'suggestion_no_newline': '正文。\nFINEDU_SUGGESTION: {"text":"无换行建议"}',
+        'subagent_route': (
+            '讨论正文。\nFINEDU_SUBAGENT: {"kind":"exercise","title":"练习卷秘密",'
+            '"brief":"5 道一次函数题，难度递进","reason":"需要可直接打印的练习卷"}'),
         'inline_in_body': (
             '正文前半。FINEDU_STUDIO_META: {"subject":"物理","topic":"力学"}后半。\n'
             'FINEDU_GRADE: {"score":60,"topics":["力学"],"mistakes":[]}收尾。'),
@@ -787,9 +789,10 @@ class StudioStreamSanitizerSlicingTests(unittest.TestCase):
         self.assertEqual(details['study_ops'][0]['markdown'], '# 画像秘密\n- 函数基础扎实')
         self.assertEqual(details['memories'], [{'kind': 'note', 'content': '记忆秘密'}])
 
-    def test_teacher_role_never_emits_or_parses_suggestion(self):
+    def test_teacher_role_also_parses_suggestion_without_leaking(self):
         raw = self.RAW_CASES['all_protocols']
-        expected_clean, _, expected_meta = clean_studio_answer(raw, role='teacher')
+        expected_clean, expected_suggestion, expected_meta = clean_studio_answer(raw, role='teacher')
+        self.assertEqual(expected_suggestion, '继续讲函数定义域')
         for plan_name, chunks in self.chunk_plans(raw):
             sanitizer = StudioStreamSanitizer(role='teacher')
             preview = ''
@@ -798,10 +801,28 @@ class StudioStreamSanitizerSlicingTests(unittest.TestCase):
                 self.assert_safe(preview, f'teacher/{plan_name}')
                 self.assertNotIn('继续讲函数定义域', preview)
             details = sanitizer.finish_details()
-            self.assertIsNone(details['suggestion'])
+            self.assertEqual(details['suggestion'], expected_suggestion)
             self.assertEqual(details['meta'], expected_meta)
             self.assertEqual(details['clean'], expected_clean, plan_name)
             self.assertEqual(preview, expected_clean, plan_name)
+
+    def test_teacher_stream_parses_subagent_without_leaking(self):
+        raw = self.RAW_CASES['subagent_route']
+        for plan_name, chunks in self.chunk_plans(raw):
+            sanitizer = StudioStreamSanitizer(role='teacher')
+            preview = ''
+            for chunk in chunks:
+                preview += sanitizer.feed(chunk)
+                self.assert_safe(preview, f'teacher-subagent/{plan_name}')
+            details = sanitizer.finish_details()
+            self.assertEqual(details['clean'], '讨论正文。', plan_name)
+            self.assertEqual(details['subagent']['kind'], 'exercise', plan_name)
+            self.assertEqual(details['subagent']['title'], '练习卷秘密', plan_name)
+            self.assertEqual(details['subagent']['reason'], '需要可直接打印的练习卷', plan_name)
+        # 学生侧即使出现该协议也不会被路由。
+        student = StudioStreamSanitizer(role='student')
+        student.feed(raw)
+        self.assertIsNone(student.finish_details()['subagent'])
 
     def test_malformed_study_memory_grade_payloads_do_not_crash_or_leak(self):
         cases = [
@@ -901,6 +922,34 @@ class StudioRunStudioWithoutWorkspaceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(job.state, 'completed', job.error)
         self.assertEqual(job.answer, '教练正文。')
         self.assertEqual(job.drafts, [])
+
+    async def test_teacher_discussion_subagent_routes_but_other_actions_do_not(self) -> None:
+        raw = ('讨论正文。\nFINEDU_SUBAGENT: {"kind":"exercise","title":"一次函数练习卷","subject":"数学",'
+               '"grade":"初二","topic":"一次函数","brief":"5 道题，难度递进","reason":"需要可直接打印的练习卷"}')
+
+        async def fake_generate(*args, **kwargs):
+            return raw, ''
+
+        with mock.patch('backend.agent.generate', new=fake_generate):
+            discussion = Job(studio=StudioJob(store=mock.MagicMock(), session_id='sid', turn_id='tid',
+                                              role='teacher', action='discussion', system='系统', prompt='问题',
+                                              workspace=None))
+            await Scheduler(None)._run_studio(discussion, b'fake-key', Generation('m', 'none', None))
+            self.assertEqual(discussion.state, 'completed', discussion.error)
+            self.assertEqual(discussion.answer, '讨论正文。')
+            self.assertEqual(discussion.subagent['kind'], 'exercise')
+            self.assertEqual(discussion.subagent['title'], '一次函数练习卷')
+            self.assertEqual(discussion.subagent['brief'], '5 道题，难度递进')
+            self.assertEqual(discussion.view()['subagent']['kind'], 'exercise')
+            self.assertNotIn('FINEDU', json.dumps(discussion.view(), ensure_ascii=False))
+
+            design = Job(studio=StudioJob(store=mock.MagicMock(), session_id='sid', turn_id='tid',
+                                          role='teacher', action='design', system='系统', prompt='问题',
+                                          workspace=None))
+            await Scheduler(None)._run_studio(design, b'fake-key', Generation('m', 'none', None))
+            self.assertEqual(design.state, 'completed', design.error)
+            self.assertIsNone(design.subagent)
+            self.assertIsNone(design.view()['subagent'])
 
 
 if __name__ == '__main__':

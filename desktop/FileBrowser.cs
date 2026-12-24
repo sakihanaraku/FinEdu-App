@@ -195,8 +195,9 @@ internal static class FileBrowser
 
     // ---------------------------------------------------------------- listing
 
-    public static List<FileEntry> ListFolder(string folder, string? search = null, int maxResults = 300)
+    public static List<FileEntry> ListFolder(string folder, string? search = null, int maxResults = 300, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var full = Path.GetFullPath(folder);
         if (!Directory.Exists(full)) throw new DirectoryNotFoundException("文件夹不存在或已被移除：" + full);
         var query = (search ?? "").Trim();
@@ -205,11 +206,13 @@ internal static class FileBrowser
         {
             foreach (var dir in SafeDirectories(full))
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 if (IsHiddenCache(dir)) continue;
                 results.Add(EntryFor(dir, isFolder: true, full));
             }
             foreach (var file in SafeFiles(full))
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 results.Add(EntryFor(file, isFolder: false, full));
             }
             return results
@@ -223,9 +226,11 @@ internal static class FileBrowser
         pending.Push(full);
         while (pending.Count > 0 && results.Count < maxResults)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var dir = pending.Pop();
             foreach (var sub in SafeDirectories(dir))
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 if (IsHiddenCache(sub)) continue;
                 var name = Path.GetFileName(sub);
                 if (name.Contains(query, StringComparison.OrdinalIgnoreCase) || Relative(full, sub).Contains(query, StringComparison.OrdinalIgnoreCase))
@@ -234,6 +239,7 @@ internal static class FileBrowser
             }
             foreach (var file in SafeFiles(dir))
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 var name = Path.GetFileName(file);
                 if (name.Contains(query, StringComparison.OrdinalIgnoreCase) || Relative(full, file).Contains(query, StringComparison.OrdinalIgnoreCase))
                     results.Add(EntryFor(file, isFolder: false, full));
@@ -248,8 +254,9 @@ internal static class FileBrowser
             .ToList();
     }
 
-    public static List<FileEntry> RecentFiles(string root, int days = 30, int limit = 200, DateTime? now = null)
+    public static List<FileEntry> RecentFiles(string root, int days = 30, int limit = 200, DateTime? now = null, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var full = Path.GetFullPath(root);
         if (!Directory.Exists(full)) return [];
         var cutoff = (now ?? DateTime.Now).AddDays(-Math.Max(1, days));
@@ -258,14 +265,17 @@ internal static class FileBrowser
         pending.Push(full);
         while (pending.Count > 0)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var dir = pending.Pop();
             foreach (var sub in SafeDirectories(dir))
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 if (IsHiddenCache(sub)) continue;
                 pending.Push(sub);
             }
             foreach (var file in SafeFiles(dir))
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 try
                 {
                     var info = new FileInfo(file);
@@ -524,6 +534,120 @@ internal static class FileBrowser
     {
         var full = Path.GetFullPath(path);
         return Directory.Exists(full) ? $"\"{full}\"" : $"/select,\"{full}\"";
+    }
+
+    public static ProcessStartInfo ExplorerRevealStart(string path)
+    {
+        // ShellExecute with the full explorer path lets Windows hand the request to the
+        // running desktop shell instead of spawning a fresh explorer from our process block.
+        // Do not touch start.Environment: UseShellExecute=true rejects a custom environment
+        // dictionary, and keeping default env avoids duplicate case-variant key issues.
+        var windowsDir = Environment.GetEnvironmentVariable("SystemRoot");
+        var explorer = string.IsNullOrEmpty(windowsDir) ? "explorer.exe" : Path.Combine(windowsDir, "explorer.exe");
+        return new ProcessStartInfo(explorer, RevealArguments(path)) { UseShellExecute = true };
+    }
+
+    public static ProcessStartInfo ShellLaunch(string fileName, string arguments, string? workingDirectory = null)
+    {
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var cwd = workingDirectory != null && Directory.Exists(workingDirectory) ? workingDirectory : home;
+        var start = new ProcessStartInfo(fileName, arguments)
+        {
+            UseShellExecute = false,
+            CreateNoWindow = false,
+            WorkingDirectory = Directory.Exists(cwd) ? cwd : Environment.CurrentDirectory,
+        };
+        SanitizeShellEnvironment(start);
+        return start;
+    }
+
+    // Explorer.exe cannot initialize at Low Integrity Level (exits with 0xc0000142).
+    public static string ProcessIntegrityLabel()
+    {
+        if (!OpenProcessToken(Process.GetCurrentProcess().Handle, 8, out var token)) return "未知级别";
+        try
+        {
+            GetTokenInformation(token, TokenIntegrityLevel, IntPtr.Zero, 0, out var length);
+            if (length <= 0) return "未知级别";
+            var buffer = Marshal.AllocHGlobal(length);
+            try
+            {
+                if (!GetTokenInformation(token, TokenIntegrityLevel, buffer, length, out _)) return "未知级别";
+                var sid = Marshal.ReadIntPtr(buffer);
+                if (!ConvertSidToStringSidW(sid, out var sidText)) return "未知级别";
+                return sidText switch
+                {
+                    "S-1-16-4096" => "低完整性级别（受限/沙箱环境）",
+                    "S-1-16-8192" => "中等完整性级别（普通桌面环境）",
+                    "S-1-16-12288" => "高完整性级别（管理员）",
+                    _ => sidText,
+                };
+            }
+            finally { Marshal.FreeHGlobal(buffer); }
+        }
+        finally { CloseHandle(token); }
+    }
+
+    public static bool IsLowIntegrityProcess()
+    {
+        if (!OpenProcessToken(Process.GetCurrentProcess().Handle, 8, out var token)) return false;
+        try
+        {
+            GetTokenInformation(token, TokenIntegrityLevel, IntPtr.Zero, 0, out var length);
+            if (length <= 0) return false;
+            var buffer = Marshal.AllocHGlobal(length);
+            try
+            {
+                if (!GetTokenInformation(token, TokenIntegrityLevel, buffer, length, out _)) return false;
+                var label = Marshal.ReadIntPtr(buffer);
+                if (!ConvertSidToStringSidW(label, out var text) ||
+                    !uint.TryParse(text.Substring(text.LastIndexOf('-') + 1), out var level)) return false;
+                return level < 0x2000; // below Medium (0x2000 = 8192)
+            }
+            finally { Marshal.FreeHGlobal(buffer); }
+        }
+        finally { CloseHandle(token); }
+    }
+
+    private const int TokenIntegrityLevel = 25;
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool OpenProcessToken(IntPtr processHandle, uint desiredAccess, out IntPtr tokenHandle);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool GetTokenInformation(IntPtr tokenHandle, int infoClass, IntPtr info, int infoLength, out int returnLength);
+
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode)]
+    private static extern bool ConvertSidToStringSidW(IntPtr sid, out string stringSid);
+
+    [DllImport("kernel32.dll")]
+    private static extern bool CloseHandle(IntPtr handle);
+
+    // Start.cmd redirects LOCALAPPDATA into .runtime\localappdata so account data stays local to
+    // the checkout. Passing that environment to explorer.exe or a terminal breaks shell startup
+    // (e.g. explorer.exe 0xc0000142), so external shell processes get the real profile folders.
+    public static void SanitizeShellEnvironment(ProcessStartInfo start)
+    {
+        RestoreFolder(start, "USERPROFILE", Environment.SpecialFolder.UserProfile);
+        RestoreFolder(start, "APPDATA", Environment.SpecialFolder.ApplicationData);
+        RestoreFolder(start, "LOCALAPPDATA", Environment.SpecialFolder.LocalApplicationData);
+        var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        if (local.Length > 0)
+        {
+            var temp = Path.Combine(local, "Temp");
+            if (Directory.Exists(temp))
+            {
+                start.Environment["TEMP"] = temp;
+                start.Environment["TMP"] = temp;
+            }
+        }
+        start.Environment.Remove("__COMPAT_LAYER");
+    }
+
+    private static void RestoreFolder(ProcessStartInfo start, string key, Environment.SpecialFolder folder)
+    {
+        var path = Environment.GetFolderPath(folder);
+        if (path.Length > 0 && Directory.Exists(path)) start.Environment[key] = path;
     }
 
     // ---------------------------------------------------------------- Win32 recycle bin

@@ -183,7 +183,10 @@ public partial class MainWindow
         }
         finally { answer.Exporting = false; }
         if (!token.IsCancellationRequested && !entry.Dropped && ReferenceEquals(Selected, entry) && Owns(entry))
+        {
             Render();
+            OpenDeliveryPreview(answer.Delivery);
+        }
     }
 
     // Persistence and routing hooks live in MainWindow.ChatHistory.cs; this file remains

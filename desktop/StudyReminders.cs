@@ -11,6 +11,9 @@ internal sealed record StudyReminders(bool Enabled, DateOnly DailyRead, DateOnly
         Environment.GetEnvironmentVariable("LOCALAPPDATA") ?? Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "FinEduApp"), "student-reminders.json");
 
+    /// <summary>The settings file of an account, so a failure can name the file it could not use.</summary>
+    internal static string SettingsPath(string? accountRoot = null) => FileName(accountRoot);
+
     internal static StudyReminders Load(DateTime now, string? accountRoot = null)
     {
         var path = FileName(accountRoot);

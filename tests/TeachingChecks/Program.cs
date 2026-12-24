@@ -116,6 +116,7 @@ internal static class Program
 
             Test("TeachingStore round-trip, corrupt backup and 8000-char prompt cap", StoreChecks);
             Test("Branded BuildDoc has clean header and no worksheet name line", DocxBrandChecks);
+            Test("Subagent routing records, card states and delivery restore", SubagentChecks);
 
             using var server = new FakeTeachingServer();
             Test("Teacher top radios route to stage workbench and preserve chat draft",
@@ -206,6 +207,98 @@ internal static class Program
         var xml = reader.ReadToEnd();
         Assert(xml.Contains("FinEdu · 备课设计"), "docx header must use custom brand label");
         Assert(!xml.Contains("FinEdu · 练习生成") && !xml.Contains("姓名"), "lesson plan docx must not use worksheet layout");
+    }
+
+    private static void SubagentChecks()
+    {
+        Assert(SubagentRecords.NormalizeKind("quiz") == "exercise" && SubagentRecords.NormalizeKind("lesson") == "design" &&
+               SubagentRecords.NormalizeKind("feedback") == "review" && SubagentRecords.NormalizeKind("other") == "",
+            "subagent kind normalisation maps generator actions");
+        Assert(SubagentRecords.KindLabel("design") == "备课设计" && SubagentRecords.KindLabel("exercise") == "练习生成" &&
+               SubagentRecords.KindLabel("review") == "作业点评", "subagent labels match generator names");
+        var root = Path.Combine(Path.GetTempPath(), "finedu-subagent-" + Guid.NewGuid().ToString("N"));
+        var folder = Path.Combine(root, "delivery");
+        Directory.CreateDirectory(folder);
+        try
+        {
+            var exercise = SubagentRecords.Build(root, "exercise", new StudioSubagent
+            {
+                Kind = "exercise", Title = "一次函数练习卷", Subject = "数学", Grade = "初二", Topic = "一次函数",
+                Brief = "5 道题，难度递进", Reason = "需要可直接打印的练习卷",
+            }, "turn-ex", "sess-1");
+            Assert(exercise != null && File.Exists(Path.Combine(root, "exercise-generators.json")),
+                "exercise route creates standalone generator record");
+            Assert(exercise!.GeneratorKind == "exercise" && exercise.DesignRef == "5 道题，难度递进" &&
+                   exercise.ExerciseScope == "一次函数" && exercise.SourceTurnId == "turn-ex",
+                "exercise route prefills scope/reference and links source turn");
+            var again = SubagentRecords.Build(root, "exercise", new StudioSubagent { Kind = "exercise", Title = "重复" },
+                "turn-ex", "sess-1");
+            Assert(again != null && again.Id == exercise.Id &&
+                   new TeachingStore(root, "exercise-generators.json").Load().Count == 1,
+                "same turn restores existing record without duplicates");
+
+            var card = new SubagentCard
+            {
+                Kind = "exercise", ProjectId = exercise.Id, Title = exercise.DisplayTitle, Reason = "需要可直接打印的练习卷",
+            };
+            SubagentRecords.ApplyState(card, exercise);
+            Assert(card.StatusText == "待运行" && card.CanRun && card.RunVisibility == Visibility.Visible,
+                "fresh routed record shows ready card");
+            Assert(card.Badge.Contains("练习生成") && card.ChangeLine.Contains("已在本机创建练习生成记录"),
+                "card shows generator label and record change");
+            card.SetStatus("running");
+            Assert(card.StatusText.Contains("运行中") && !card.CanRun && card.RunVisibility == Visibility.Collapsed,
+                "running card disables run button");
+            card.SetStatus("completed");
+            Assert(card.StatusText == "已生成草稿" && card.Files.Count == 0, "completed card shows draft state");
+
+            File.WriteAllText(Path.Combine(folder, "练习卷.md"), "# 练习卷");
+            File.WriteAllBytes(Path.Combine(folder, "练习卷.docx"), new byte[] { 1, 2, 3 });
+            File.WriteAllBytes(Path.Combine(folder, "page-1.png"), new byte[] { 4, 5, 6 });
+            var pkg = TeachingDeskView.LoadDeliveryPackage(folder);
+            Assert(pkg != null && pkg.Files.Count == 3 && pkg.Files.Any(f => f.InApp && f.Format == "markdown"),
+                "delivery package restores markdown/docx/png");
+            card.SetStatus("delivered", pkg);
+            Assert(card.StatusText == "已交付" && card.Files.Count == 3 && card.FolderVisibility == Visibility.Visible &&
+                   card.ChangeLine.Contains("3 个文件"), "delivered card lists files and folder");
+            exercise.ExerciseDraft = "# 练习卷";
+            exercise.ExerciseDeliveryFolder = folder;
+            var restored = new SubagentCard { Kind = "exercise", ProjectId = exercise.Id, Title = exercise.DisplayTitle };
+            SubagentRecords.ApplyState(restored, exercise);
+            Assert(restored.StatusText == "已交付" && restored.Files.Count == 3,
+                "history restore rebuilds delivered card from folder");
+
+            var design = SubagentRecords.Build(root, "design", new StudioSubagent
+            {
+                Kind = "design", Title = "一次函数教学设计", Topic = "一次函数", Brief = "情境导入，小组探究",
+            }, "turn-de", "sess-1");
+            Assert(design != null && File.Exists(Path.Combine(root, "teaching-projects.json")) &&
+                   design.DesignGoal == "情境导入，小组探究" && design.GeneratorKind == "design",
+                "design route creates workbench project with goal");
+            var review = SubagentRecords.Build(root, "review", new StudioSubagent
+            {
+                Kind = "review", Title = "作业批改", Question = "解方程 2(x-3)=8", Work = "2x-3=8，x=5.5",
+                Brief = "指出首个错误步骤",
+            }, "turn-re", "sess-1");
+            Assert(review != null && File.Exists(Path.Combine(root, "review-generators.json")) &&
+                   review.ReviewQuestion.Contains("2(x-3)=8") && review.StudentWork.Contains("5.5") &&
+                   review.ReviewNotes == "指出首个错误步骤", "review route prefills question/work/notes");
+
+            design!.DesignDraft = "# 教案草稿";
+            var designCard = new SubagentCard { Kind = "design", ProjectId = design.Id, Title = design.DisplayTitle };
+            SubagentRecords.ApplyState(designCard, design);
+            Assert(designCard.StatusText == "已生成草稿" && designCard.ChangeLine.Contains("备课设计"),
+                "design draft restores completed card");
+            review!.ReviewDraft = "# 点评报告";
+            var reviewCard = new SubagentCard { Kind = "review", ProjectId = review.Id, Title = review.DisplayTitle };
+            SubagentRecords.ApplyState(reviewCard, review);
+            Assert(reviewCard.StatusText == "已生成草稿" && reviewCard.ChangeLine.Contains("作业点评"),
+                "review draft restores completed card");
+            card.SetStatus("failed");
+            Assert(card.CanRun && card.RunLabel.Contains("重新运行") && card.StatusText == "运行失败",
+                "failed card offers rerun");
+        }
+        finally { try { Directory.Delete(root, true); } catch { } }
     }
 
     // ---------------------------------------------------------------- UI checks
@@ -408,6 +501,7 @@ internal static class Program
             var ctxBtns = new[] { main.HomeWorkspaceButton, main.HomePermissionButton, main.TextbookButton, main.HomeOpenWorkspaceDrawer };
             Assert(ctxBtns.All(b => Math.Abs(b.ActualHeight - ctxBtns[0].ActualHeight) < 0.5), "context bar buttons share identical height");
             Assert(main.ChatExamples.IsVisible && main.TutorExample1.IsVisible, "tutor suggestion rows visible on home");
+            Assert(main.ChatActions.IsVisible, "composer + entry visible on teacher home");
             Assert(Math.Abs(main.Composer.MaxWidth - 860) < 0.1 && main.Composer.ActualWidth > 760, "home composer uses generous ChatGPT-like card width");
             Assert(main.PromptRow.MinHeight >= 90 && main.PromptRow.MaxHeight >= 170, "home input area has roomy multiline height");
 
@@ -494,6 +588,7 @@ internal static class Program
             Pump(300);
             Assert(main.HomeUnderPanel.Visibility != Visibility.Visible && !main.WorkspacePopup.IsOpen, "conversation view hides home bars and closes home popups");
             Assert(main.Composer.MaxWidth == double.PositiveInfinity, "chat composer restores full width");
+            Assert(main.ChatActions.IsVisible, "composer + entry stays available inside a teacher conversation");
 
             main.Close();
         }
@@ -547,6 +642,19 @@ internal static class Program
             Pump(150);
             Assert(main.ModeDropdownPopup.IsOpen && main.CoachMode.IsChecked == true, "mode dropdown opens listing options");
             SaveElementShot((FrameworkElement)main.ModeDropdownPopup.Child, "24-mode-selector-open.png");
+            PressLeftDown(main.ModeSelectorButton);
+            Pump(60);
+            ClickButton(main.ModeSelectorButton);
+            Pump(150);
+            Assert(!main.ModeDropdownPopup.IsOpen, "second press on mode selector closes dropdown without reopening");
+            ClickButton(main.ModeSelectorButton);
+            Pump(150);
+            Assert(main.ModeDropdownPopup.IsOpen, "mode dropdown reopens after closing");
+            PressLeftDown(main.Prompt);
+            Pump(100);
+            Assert(!main.ModeDropdownPopup.IsOpen, "pressing anywhere outside closes mode dropdown");
+            ClickButton(main.ModeSelectorButton);
+            Pump(120);
             CheckRadio(main.QuizMode);
             Pump(200);
             Assert(!main.ModeDropdownPopup.IsOpen && main.QuizMode.IsChecked == true && main.ModeSelectorLabel.Text == "练习生成",
@@ -740,6 +848,10 @@ internal static class Program
     }
 
     private static void ClickButton(Button button) => button.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+
+    private static void PressLeftDown(DependencyObject target) => ((UIElement)target).RaiseEvent(
+        new System.Windows.Input.MouseButtonEventArgs(System.Windows.Input.Mouse.PrimaryDevice, 0, System.Windows.Input.MouseButton.Left)
+        { RoutedEvent = UIElement.PreviewMouseDownEvent });
 
     private static void ClickId(DependencyObject root, string automationId)
     {

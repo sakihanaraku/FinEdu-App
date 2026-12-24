@@ -58,6 +58,20 @@ internal sealed class StudioAttachmentRef
     public long Size { get; set; }
 }
 
+/// <summary>One-shot sub-agent routing emitted by 备课讨论 (hidden FINEDU_SUBAGENT protocol).</summary>
+internal sealed class StudioSubagent
+{
+    [JsonPropertyName("kind")] public string Kind { get; set; } = "";
+    [JsonPropertyName("title")] public string? Title { get; set; }
+    [JsonPropertyName("subject")] public string? Subject { get; set; }
+    [JsonPropertyName("grade")] public string? Grade { get; set; }
+    [JsonPropertyName("topic")] public string? Topic { get; set; }
+    [JsonPropertyName("brief")] public string? Brief { get; set; }
+    [JsonPropertyName("question")] public string? Question { get; set; }
+    [JsonPropertyName("work")] public string? Work { get; set; }
+    [JsonPropertyName("reason")] public string? Reason { get; set; }
+}
+
 internal sealed class StudioMessage
 {
     public string Id { get; set; } = "";
@@ -72,6 +86,7 @@ internal sealed class StudioMessage
     public List<StudioContextItem>? ContextSources { get; set; }
     public List<StudioAttachmentRef>? Attachments { get; set; }
     public string? Suggestion { get; set; }
+    public StudioSubagent? Subagent { get; set; }
     public string CreatedAt { get; set; } = "";
     public bool IsUser => Role == "user";
     public bool IsAssistant => Role == "assistant";

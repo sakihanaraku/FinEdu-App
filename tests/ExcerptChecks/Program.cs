@@ -119,7 +119,7 @@ internal static class Program
             owner = teacher ? "teacher" : "student";
             modeCode = teacher ? "tutor" : "coach";
             Service = Activator.CreateInstance(BackendType, true)!;
-            var status = Activator.CreateInstance(StatusType, new object?[] { false, false, false, null, null, null, false })!;
+            var status = Activator.CreateInstance(StatusType, new object?[] { false, false, false, null, null, null, false, null, null })!;
             SetProp(Service, "Username", owner);
             Main = (MainWindow)Activator.CreateInstance(typeof(MainWindow), AnyInstance, null, new[] { Service, status }, null)!;
             Main.Loaded -= (RoutedEventHandler)typeof(MainWindow).GetMethod("OnLoaded", AnyInstance | BindingFlags.DeclaredOnly)!

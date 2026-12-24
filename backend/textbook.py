@@ -607,7 +607,7 @@ class TextbookService:
         return prompt
 
     # ---------------------------------------------------------------- stage tasks
-    async def _run_stage(self, project_id: str, stage: str, token: str, key: bytes,
+    async def _run_stage(self, project_id: str, stage: str, token: str, key,
                          generation: Generation) -> None:
         try:
             with self._lock:
@@ -666,23 +666,24 @@ class TextbookService:
                 if self._tasks.get(project_id) is task:
                     self._tasks.pop(project_id, None)
 
-    async def _generate(self, key: bytes, mode: str, prompt: str, generation: Generation):
+    async def _generate(self, key, mode: str, prompt: str, generation: Generation):
         if self._generator is not None:
             return await self._generator(self._client, key, mode, prompt, generation)
         if self._client is None:
             raise AgentError('教材生成服务尚未就绪，请稍后重试。')
         return await generate_model(self._client, key, mode, prompt, generation)
 
-    def _check_generation(self, key: bytes | None) -> bytes:
+    def _check_generation(self, key):
+        """A raw DeepSeek key or a ready provider; routes resolve the active provider first."""
         if not key:
             raise TextbookError('请先配置 DeepSeek 密钥。', 409)
-        return bytes(key)
+        return key
 
     def _start_task(self, project_id: str, token: str, coroutine) -> None:
         task = asyncio.create_task(coroutine)
         self._tasks[project_id] = task
 
-    async def start_stage(self, project_id: str, stage: str, key: bytes | None,
+    async def start_stage(self, project_id: str, stage: str, key,
                           generation: Generation) -> dict:
         if stage not in ('analysis', 'outline', 'sample'):
             raise TextbookError('不支持的教材阶段。', 400)
@@ -776,7 +777,7 @@ class TextbookService:
             return self._public(project)
 
     # ---------------------------------------------------------------- chapter tasks
-    async def _run_chapters(self, project_id: str, ids: list[str], token: str, key: bytes,
+    async def _run_chapters(self, project_id: str, ids: list[str], token: str, key,
                             generation: Generation) -> None:
         try:
             for chapter_id in ids:
@@ -847,7 +848,7 @@ class TextbookService:
                 if self._tasks.get(project_id) is task:
                     self._tasks.pop(project_id, None)
 
-    def _start_chapter_task(self, project: dict, ids: list[str], key: bytes,
+    def _start_chapter_task(self, project: dict, ids: list[str], key,
                             generation: Generation) -> dict:
         token = uuid.uuid4().hex
         project['stage'] = 'chapters'
@@ -864,7 +865,7 @@ class TextbookService:
                          self._run_chapters(project['id'], ids, token, key, generation))
         return self._public(project)
 
-    async def start_chapters(self, project_id: str, key: bytes | None,
+    async def start_chapters(self, project_id: str, key,
                              generation: Generation) -> dict:
         key = self._check_generation(key)
         with self._lock:
@@ -883,7 +884,7 @@ class TextbookService:
                 raise TextbookError('没有待生成的章节。请先确认待审批的章节。', 409)
             return self._start_chapter_task(project, ids, key, generation)
 
-    async def start_chapter(self, project_id: str, chapter_id: str, key: bytes | None,
+    async def start_chapter(self, project_id: str, chapter_id: str, key,
                             generation: Generation, feedback: Any = None) -> dict:
         if not isinstance(chapter_id, str) or not CHAPTER_ID_RE.fullmatch(chapter_id):
             raise TextbookError('章节不存在。', 404)

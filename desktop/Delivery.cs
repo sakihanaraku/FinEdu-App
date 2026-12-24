@@ -185,14 +185,7 @@ internal static class DeliveryOpen
     public static void Reveal(string folder)
     {
         if (!Directory.Exists(folder)) throw new DirectoryNotFoundException(folder);
-        var start = new ProcessStartInfo
-        {
-            FileName = "explorer.exe",
-            UseShellExecute = false,
-            CreateNoWindow = true,
-        };
-        start.ArgumentList.Add(folder);
-        Process.Start(start);
+        Process.Start(FileBrowser.ExplorerRevealStart(folder));
     }
 
     public static void External(string path)

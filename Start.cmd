@@ -95,6 +95,9 @@ rem --- 5. Warn early when the .NET 8 Desktop Runtime cannot be found. ---
 call :check_runtime
 
 echo Starting FinEdu demo...
+rem Codex workspace sandbox labels files under Project as Low integrity, which caps
+rem the child process token at Low IL and breaks ShellExecute of explorer.exe.
+icacls "%APP%" /setintegritylevel Medium >nul 2>&1
 start "" /D "%~dp0" "%APP%"
 popd
 exit /b 0

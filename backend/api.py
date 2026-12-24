@@ -17,13 +17,16 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, StrictBool, field_validator, model_validator
 
-from .accounts import (DEMO_ACCOUNTS, KEY_INVALID_MESSAGE, AccountStore, AlreadyRegistered, Auth,
-                       InvalidPassword, Locked, RegistrationError, Unavailable, derive_secret_entropy,
-                       parse_password, seal_credential, unseal_credential)
-from .agent import MAX_GENERATION_REQUESTS, AgentError, Generation, Model, Scheduler, StudioJob, list_models
+from . import providers
+from .accounts import (CUSTOM_PROVIDER, DEMO_ACCOUNTS, KEY_INVALID_MESSAGE, PREFERENCE_PROVIDER, AccountStore,
+                       AlreadyRegistered, Auth, InvalidPassword, Locked, RegistrationError, Unavailable,
+                       derive_secret_entropy, parse_password, seal_blob, seal_credential, unseal_blob,
+                       unseal_credential)
+from .agent import (MAX_GENERATION_REQUESTS, AgentError, Generation, Model, Scheduler, StudioJob,
+                    custom_catalog, list_models, list_remote_models)
 from .memory import KIND_LABELS, KINDS, MemoryClient, MemoryFailure, MemoryMCPServer, StorageFailure
 from .multimodal import (ATTACHMENT_BODY_LIMIT, MAX_ATTACHMENTS_PER_MESSAGE, OFFLINE_MULTIMODAL,
-                         ApiMultimodal, AttachmentError, AttachmentStore, OfflineMultimodal,
+                         ApiMultimodal, AttachmentError, AttachmentStore, OfflineMultimodal, ProviderState,
                          decode_attachment_payload)
 from .offline import (OFFLINE_DENIED, AuthorityDenied, AuthorityUnavailable, InvalidGrant,
                       OfflineAuthority, OfflineGrants, OfflineSessions)
@@ -73,6 +76,17 @@ def mask_key(key: bytes | None) -> str | None:
 
 
 @dataclass
+class CustomState:
+    """The saved custom provider of one account; `config` is None when nothing is usable."""
+
+    config: dict | None = field(default=None, repr=False)
+    load_error: bool = False
+    sealed: bool = False
+    source: str = 'none'
+    updated_at: str | None = None
+
+
+@dataclass
 class AccountContext:
     key: bytes | None = field(repr=False)
     load_error: bool
@@ -84,6 +98,8 @@ class AccountContext:
     demo: bool = False
     root: Path | None = None
     salt: bytes | None = field(default=None, repr=False)
+    custom: CustomState = field(default_factory=CustomState)
+    active: str = providers.DEEPSEEK
 
 
 class HistoryMessage(BaseModel):
@@ -293,9 +309,10 @@ def create_app(token: str, vault: Vault, transport=None,
         supplied = request.headers.get('X-FinEdu-Session', '').encode('latin1')
         if 'origin' in request.headers or not secrets.compare_digest(supplied, token.encode()):
             return JSONResponse({'detail': '拒绝访问。'}, status_code=403, headers=no_store)
-        key_route = request.url.path in ('/key', '/key/test')
         path = request.url.path
-        if request.method in ('PUT', 'POST', 'PATCH') or (request.method == 'DELETE' and path == '/key'):
+        key_route = path in ('/key', '/key/test') or path.startswith('/provider/')
+        if (request.method in ('PUT', 'POST', 'PATCH')
+                or (request.method == 'DELETE' and path in ('/key', '/provider/custom'))):
             auth_route = request.url.path.startswith('/auth/')
             if key_route:
                 limit = KEY_BODY_LIMIT
@@ -432,6 +449,18 @@ def create_app(token: str, vault: Vault, transport=None,
             raise HTTPException(400, KEY_INVALID_MESSAGE)
         return value
 
+    async def read_custom_key(text: str) -> bytes:
+        """A custom provider key may be shorter than a DeepSeek key, but stays printable ASCII."""
+        blob = decode_envelope(text, providers.CUSTOM_KEY_MESSAGE)
+        try:
+            value = await asyncio.get_running_loop().run_in_executor(
+                pool, lambda: dpapi(blob, decrypt=True))
+        except (OSError, ValueError):
+            raise HTTPException(400, providers.CUSTOM_KEY_MESSAGE) from None
+        if not providers.valid_custom_key(value):
+            raise HTTPException(400, providers.CUSTOM_KEY_MESSAGE)
+        return value
+
     async def verify_account_password(username: str, password: bytes) -> bytes:
         try:
             async with account_lock:
@@ -456,10 +485,72 @@ def create_app(token: str, vault: Vault, transport=None,
         return (any(job.owner == username and job.finished is None for job in scheduler.jobs.values())
                 or (username == 'teacher' and textbook.active()))
 
+    def custom_payload(state: CustomState) -> dict:
+        config = state.config
+        return {'configured': config is not None, 'loadError': state.load_error, 'stored': state.sealed,
+                'name': config['name'] if config else None,
+                'baseUrl': config['baseUrl'] if config else None,
+                'masked': providers.mask_custom_key(config['key']) if config else None,
+                'source': state.source, 'updatedAt': state.updated_at,
+                'models': [{'id': item['id'], 'name': item['name'], 'input': list(item['input'])}
+                           for item in config['models']] if config else []}
+
     def status_payload(ctx: AccountContext) -> dict:
         return {'configured': ctx.key is not None, 'loadError': ctx.load_error, 'stored': ctx.sealed,
                 'masked': mask_key(ctx.key), 'source': ctx.source, 'updatedAt': ctx.updated_at,
-                'demo': ctx.demo}
+                'demo': ctx.demo, 'active': ctx.active, 'custom': custom_payload(ctx.custom)}
+
+    def active_provider(ctx: AccountContext) -> providers.Provider:
+        """The credential every model request of this account must use."""
+        if ctx.active == providers.CUSTOM:
+            if ctx.custom.config is None:
+                raise HTTPException(409, '请先配置自定义提供商。')
+            return providers.custom(ctx.custom.config)
+        if not ctx.key:
+            raise HTTPException(409, '请先配置 DeepSeek 密钥。')
+        return providers.deepseek(ctx.key)
+
+    def initial_catalog(ctx: AccountContext) -> dict[str, Model]:
+        """A custom provider has no catalogue endpoint: the saved selection is the catalogue."""
+        if ctx.active == providers.CUSTOM and ctx.custom.config is not None:
+            return custom_catalog(ctx.custom.config)
+        return {}
+
+    def read_active(username: str) -> str:
+        """The provider preference is not a secret; DPAPI keeps it tamper-evident per Windows user."""
+        try:
+            row = auth.store.get_credential(username, PREFERENCE_PROVIDER)
+        except STORAGE_ERRORS:
+            return providers.DEEPSEEK
+        if row is None or row['encrypted_key'] is None:
+            return providers.DEEPSEEK
+        try:
+            value = dpapi(row['encrypted_key'], decrypt=True).decode('utf-8')
+        except (OSError, ValueError, UnicodeDecodeError):
+            return providers.DEEPSEEK
+        return value if value in providers.PROVIDERS else providers.DEEPSEEK
+
+    def write_active(username: str, value: str) -> None:
+        auth.store.set_credential(username, dpapi(value.encode('utf-8'), decrypt=False), PREFERENCE_PROVIDER)
+
+    def resolve_custom(username: str, password: bytes, salt: bytes) -> tuple:
+        """Resolve the saved custom provider configuration for this login."""
+        try:
+            row = auth.store.get_credential(username, CUSTOM_PROVIDER)
+        except STORAGE_ERRORS:
+            return None, True, False, 'none', None
+        if row is None:
+            return None, False, False, 'none', None
+        updated = row['updated_at']
+        encrypted = row['encrypted_key']
+        if encrypted is None:
+            # A tombstone: the configuration was removed on purpose and never falls back.
+            return None, False, False, 'none', updated
+        try:
+            config = providers.decode_config(unseal_blob(encrypted, password, salt))
+        except (providers.ProviderError, STORAGE_ERRORS):
+            return None, True, False, 'none', updated
+        return config, False, True, 'database', updated
 
     @api.post('/auth/register', status_code=201)
     async def register(request: Request):
@@ -565,10 +656,16 @@ def create_app(token: str, vault: Vault, transport=None,
             # Never use a user-chosen name as a Windows directory component.
             root = root / 'profiles' / profile
             storage = Vault(root / 'secret.dpapi')
+        loop = asyncio.get_running_loop()
         async with credential_lock:
             # PBKDF2, DPAPI, SQLite and the legacy file all stay on the worker thread.
-            value, failed, stored, source, updated_at = await asyncio.get_running_loop().run_in_executor(
+            value, failed, stored, source, updated_at = await loop.run_in_executor(
                 pool, resolve_secret, username, password, salt, storage)
+            custom_config, custom_failed, custom_sealed, custom_source, custom_updated = await loop.run_in_executor(
+                pool, resolve_custom, username, password, salt)
+            active = await loop.run_in_executor(pool, read_active, username)
+            if active == providers.CUSTOM and (custom_config is None or custom_failed):
+                active = providers.DEEPSEEK
             await prune_contexts()
             previous = contexts.get(username)
             workspace = None if username == 'teacher' else Workspace(root, salt)
@@ -576,11 +673,20 @@ def create_app(token: str, vault: Vault, transport=None,
                 workspace = previous.workspace
             if previous and (previous.key != value or previous.workspace is not workspace):
                 await drop_context(username)
+            context = AccountContext(value, failed, stored, source, updated_at,
+                                     workspace, {}, username in DEMO_ACCOUNTS,
+                                     root=root, salt=salt,
+                                     custom=CustomState(custom_config, custom_failed, custom_sealed,
+                                                        custom_source, custom_updated),
+                                     active=active)
             # A catalog can be reused only for the very same provider credential.
-            catalog = next((c.catalog for c in contexts.values() if value and c.key == value and c.catalog), {})
-            contexts[username] = AccountContext(value, failed, stored, source, updated_at,
-                                                workspace, catalog, username in DEMO_ACCOUNTS,
-                                                root=root, salt=salt)
+            if active == providers.DEEPSEEK:
+                context.catalog = next((c.catalog for c in contexts.values()
+                                        if value and c.active == providers.DEEPSEEK
+                                        and c.key == value and c.catalog), {})
+            else:
+                context.catalog = initial_catalog(context)
+            contexts[username] = context
         return profile
 
     def current(request: Request) -> AccountContext:
@@ -751,10 +857,13 @@ def create_app(token: str, vault: Vault, transport=None,
             previous = contexts.get(username)
             if previous is None:
                 raise HTTPException(401, '请先登录。')
-            contexts[username] = AccountContext(key, False, True, 'database', updated_at,
-                                                previous.workspace, {}, username in DEMO_ACCOUNTS,
-                                                root=previous.root, salt=previous.salt)
-            return status_payload(contexts[username])
+            context = AccountContext(key, False, True, 'database', updated_at,
+                                     previous.workspace, {}, username in DEMO_ACCOUNTS,
+                                     root=previous.root, salt=previous.salt,
+                                     custom=previous.custom, active=previous.active)
+            context.catalog = initial_catalog(context)
+            contexts[username] = context
+            return status_payload(context)
 
     @api.delete('/key')
     async def delete_key(request: Request):
@@ -779,10 +888,13 @@ def create_app(token: str, vault: Vault, transport=None,
             previous = contexts.get(username)
             if previous is None:
                 raise HTTPException(401, '请先登录。')
-            contexts[username] = AccountContext(None, False, False, 'none', updated_at,
-                                                previous.workspace, {}, username in DEMO_ACCOUNTS,
-                                                root=previous.root, salt=previous.salt)
-            return status_payload(contexts[username])
+            context = AccountContext(None, False, False, 'none', updated_at,
+                                     previous.workspace, {}, username in DEMO_ACCOUNTS,
+                                     root=previous.root, salt=previous.salt,
+                                     custom=previous.custom, active=previous.active)
+            context.catalog = initial_catalog(context)
+            contexts[username] = context
+            return status_payload(context)
 
     @api.post('/key/test')
     async def test_key(request: Request):
@@ -808,21 +920,214 @@ def create_app(token: str, vault: Vault, transport=None,
             return {'ok': False, 'message': '无法连接 DeepSeek 服务，请检查网络后重试。', 'models': 0}
         return {'ok': True, 'message': f'连接正常，可用模型 {len(fetched)} 个。', 'models': len(fetched)}
 
+    @api.post('/provider/custom/models')
+    async def custom_models(request: Request):
+        """List candidate models for the dialog, before or after the configuration is saved."""
+        data = await limited_json(request)
+        if set(data) - {'baseUrl', 'key'} or not all(isinstance(v, str) for v in data.values()):
+            raise HTTPException(400, KEY_REQUEST_INVALID)
+        ctx = current(request)
+        text = data.get('key')
+        base_url = data.get('baseUrl')
+        if isinstance(text, str) and text.strip():
+            if not isinstance(base_url, str) or not base_url.strip():
+                raise HTTPException(400, providers.BASE_URL_MESSAGE)
+            key = await read_custom_key(text)
+            try:
+                url = providers.normalize_base_url(base_url)
+            except providers.ProviderError as exc:
+                raise HTTPException(400, str(exc)) from None
+            provider = providers.Provider(providers.CUSTOM, key, url)
+        elif ctx.custom.config is not None:
+            stored = ctx.custom.config
+            if isinstance(base_url, str) and base_url.strip():
+                try:
+                    changed = providers.normalize_base_url(base_url) != stored['baseUrl']
+                except providers.ProviderError as exc:
+                    raise HTTPException(400, str(exc)) from None
+                # The saved key must never be sent to a host the user has just changed.
+                if changed:
+                    raise HTTPException(400, '接口地址已更改，请重新输入密钥。')
+            provider = providers.custom(stored)
+        else:
+            raise HTTPException(400, '请先填写接口地址和密钥。')
+        try:
+            async with asyncio.timeout(15):
+                fetched = await list_remote_models(scheduler.client, provider)
+        except AgentError as exc:
+            return {'ok': False, 'message': str(exc), 'models': []}
+        except (TimeoutError, httpx.HTTPError, ValueError):
+            return {'ok': False, 'message': '无法连接自定义服务，请检查接口地址和网络。', 'models': []}
+        return {'ok': True, 'message': f'获取到 {len(fetched)} 个模型。', 'models': fetched}
+
+    @api.put('/provider/custom')
+    async def put_custom(request: Request):
+        data = await limited_json(request)
+        if (set(data) != {'password', 'name', 'baseUrl', 'key', 'models'}
+                or not all(isinstance(data[field], str) for field in ('password', 'name', 'baseUrl', 'key'))
+                or not isinstance(data['models'], list)):
+            raise HTTPException(400, KEY_REQUEST_INVALID)
+        current(request)
+        username = auth.username(bearer(request))
+        if not username:
+            raise HTTPException(401, '请先登录。')
+        envelope = decode_envelope(data['password'], '密码解密失败，请重新输入。')
+        password = await read_password(envelope)
+        salt = await verify_account_password(username, password)
+        # An empty key keeps the saved one, so model selection can be edited without retyping it.
+        key = await read_custom_key(data['key']) if data['key'].strip() else None
+
+        loop = asyncio.get_running_loop()
+        async with credential_lock:
+            if active_job(username):
+                raise HTTPException(409, KEY_BUSY)
+            previous = contexts.get(username)
+            if previous is None:
+                raise HTTPException(401, '请先登录。')
+            if key is None:
+                stored = previous.custom.config
+                if stored is None:
+                    raise HTTPException(400, providers.CUSTOM_KEY_MESSAGE)
+                try:
+                    changed = providers.normalize_base_url(data['baseUrl']) != stored['baseUrl']
+                except providers.ProviderError as exc:
+                    raise HTTPException(400, str(exc)) from None
+                # The saved key must never be sealed for a host the user has just changed.
+                if changed:
+                    raise HTTPException(400, '接口地址已更改，请重新输入密钥。')
+                key = stored['key']
+            try:
+                config = providers.build_config(data['name'], data['baseUrl'], key, data['models'])
+                blob = providers.encode_config(config)
+            except providers.ProviderError as exc:
+                raise HTTPException(400, str(exc)) from None
+
+            def save_custom() -> str:
+                return auth.store.set_credential(username, seal_blob(blob, password, salt), CUSTOM_PROVIDER)
+
+            try:
+                updated_at = await loop.run_in_executor(pool, save_custom)
+            except STORAGE_ERRORS:
+                raise HTTPException(503, ACCOUNT_UNAVAILABLE) from None
+            context = AccountContext(previous.key, previous.load_error, previous.sealed, previous.source,
+                                     previous.updated_at, previous.workspace, {}, previous.demo,
+                                     root=previous.root, salt=previous.salt,
+                                     custom=CustomState(config, False, True, 'database', updated_at),
+                                     active=previous.active)
+            context.catalog = initial_catalog(context)
+            contexts[username] = context
+            return status_payload(context)
+
+    @api.delete('/provider/custom')
+    async def delete_custom(request: Request):
+        data = await limited_json(request)
+        if set(data) != {'password'} or not all(isinstance(v, str) for v in data.values()):
+            raise HTTPException(400, KEY_REQUEST_INVALID)
+        current(request)
+        username = auth.username(bearer(request))
+        if not username:
+            raise HTTPException(401, '请先登录。')
+        envelope = decode_envelope(data['password'], '密码解密失败，请重新输入。')
+        password = await read_password(envelope)
+        await verify_account_password(username, password)
+        loop = asyncio.get_running_loop()
+        async with credential_lock:
+            if active_job(username):
+                raise HTTPException(409, KEY_BUSY)
+            previous = contexts.get(username)
+            if previous is None:
+                raise HTTPException(401, '请先登录。')
+            active = previous.active
+            try:
+                updated_at = await loop.run_in_executor(
+                    pool, auth.store.remove_credential, username, CUSTOM_PROVIDER)
+                if active == providers.CUSTOM:
+                    # The removed provider can no longer be the active one.
+                    active = providers.DEEPSEEK
+                    await loop.run_in_executor(pool, write_active, username, active)
+            except STORAGE_ERRORS:
+                raise HTTPException(503, ACCOUNT_UNAVAILABLE) from None
+            context = AccountContext(previous.key, previous.load_error, previous.sealed, previous.source,
+                                     previous.updated_at, previous.workspace, {}, previous.demo,
+                                     root=previous.root, salt=previous.salt,
+                                     custom=CustomState(None, False, False, 'none', updated_at),
+                                     active=active)
+            context.catalog = initial_catalog(context)
+            contexts[username] = context
+            return status_payload(context)
+
+    @api.post('/provider/custom/test')
+    async def test_custom(request: Request):
+        data = await limited_json(request, allow_empty=True)
+        if data:
+            raise HTTPException(400, KEY_REQUEST_INVALID)
+        ctx = current(request)
+        if ctx.custom.config is None:
+            raise HTTPException(400, '请先配置自定义提供商。')
+        try:
+            async with asyncio.timeout(15):
+                fetched = await list_remote_models(scheduler.client, providers.custom(ctx.custom.config))
+        except AgentError as exc:
+            return {'ok': False, 'message': str(exc), 'models': 0}
+        except (TimeoutError, httpx.HTTPError, ValueError):
+            return {'ok': False, 'message': '无法连接自定义服务，请检查接口地址和网络。', 'models': 0}
+        return {'ok': True, 'message': f'连接正常，服务提供 {len(fetched)} 个模型。', 'models': len(fetched)}
+
+    @api.post('/provider/select')
+    async def select_provider(request: Request):
+        data = await limited_json(request)
+        if set(data) != {'provider'} or not isinstance(data.get('provider'), str):
+            raise HTTPException(400, KEY_REQUEST_INVALID)
+        target = data['provider']
+        if target not in providers.PROVIDERS:
+            raise HTTPException(400, '请选择有效的提供商。')
+        current(request)
+        username = auth.username(bearer(request))
+        if not username:
+            raise HTTPException(401, '请先登录。')
+        loop = asyncio.get_running_loop()
+        async with credential_lock:
+            if active_job(username):
+                raise HTTPException(409, '有任务正在生成，请等待结束后再切换提供商。')
+            previous = contexts.get(username)
+            if previous is None:
+                raise HTTPException(401, '请先登录。')
+            if target == providers.CUSTOM and previous.custom.config is None:
+                raise HTTPException(409, '请先配置自定义提供商。')
+            if target == providers.DEEPSEEK and not previous.key:
+                raise HTTPException(409, '请先配置 DeepSeek 密钥。')
+            try:
+                await loop.run_in_executor(pool, write_active, username, target)
+            except STORAGE_ERRORS:
+                raise HTTPException(503, ACCOUNT_UNAVAILABLE) from None
+            context = AccountContext(previous.key, previous.load_error, previous.sealed, previous.source,
+                                     previous.updated_at, previous.workspace, {}, previous.demo,
+                                     root=previous.root, salt=previous.salt,
+                                     custom=previous.custom, active=target)
+            context.catalog = initial_catalog(context)
+            contexts[username] = context
+            return status_payload(context)
+
     @api.get('/models')
     async def models(request: Request):
         async with catalog_lock:
             ctx = current(request)
-            if not ctx.key:
-                raise HTTPException(409, '请先配置 DeepSeek 密钥。')
-            try:
-                async with asyncio.timeout(9):
-                    fetched = await list_models(scheduler.client, ctx.key)
-            except AgentError as exc:
-                raise HTTPException(502, str(exc)) from None
-            except (TimeoutError, httpx.HTTPError, ValueError):
-                raise HTTPException(502, '无法读取 DeepSeek 模型列表，请刷新重试。') from None
-            if current(request) is not ctx:
-                raise HTTPException(409, '密钥已变更，请刷新模型列表。')
+            if ctx.active == providers.CUSTOM:
+                if ctx.custom.config is None:
+                    raise HTTPException(409, '请先配置自定义提供商。')
+                fetched = custom_catalog(ctx.custom.config)
+            else:
+                if not ctx.key:
+                    raise HTTPException(409, '请先配置 DeepSeek 密钥。')
+                try:
+                    async with asyncio.timeout(9):
+                        fetched = await list_models(scheduler.client, providers.deepseek(ctx.key))
+                except AgentError as exc:
+                    raise HTTPException(502, str(exc)) from None
+                except (TimeoutError, httpx.HTTPError, ValueError):
+                    raise HTTPException(502, '无法读取 DeepSeek 模型列表，请刷新重试。') from None
+                if current(request) is not ctx:
+                    raise HTTPException(409, '密钥已变更，请刷新模型列表。')
             ctx.catalog = fetched
         return {'models': [
             {'id': m.id, 'name': m.name, 'levels': list(m.levels),
@@ -833,8 +1138,16 @@ def create_app(token: str, vault: Vault, transport=None,
 
     @api.get('/multimodal')
     async def multimodal(request: Request):
-        provider = offline_multimodal if getattr(request.state, 'offline', None) else api_multimodal
-        return provider.state().view()
+        if getattr(request.state, 'offline', None):
+            return offline_multimodal.state().view()
+        ctx = current(request)
+        if ctx.active == providers.CUSTOM:
+            models = ctx.custom.config['models'] if ctx.custom.config else []
+            kinds = tuple(kind for kind in ('image', 'file')
+                          if any(kind in item['input'] for item in models))
+            return ProviderState('custom', True, bool(kinds), kinds,
+                                 '' if kinds else '自定义提供商未启用支持附件的模型。').view()
+        return api_multimodal.state().view()
 
     @api.post('/attachments', status_code=201)
     async def upload_attachment(request: Request):
@@ -995,8 +1308,8 @@ def create_app(token: str, vault: Vault, transport=None,
             if job.state == 'completed':
                 store.complete_turn(
                     studio_job.turn_id, answer=job.answer,
-                    suggestion=job.suggestion if studio_job.role == 'student' else None,
-                    meta=job.meta)
+                    suggestion=job.suggestion,
+                    meta=job.meta, subagent=job.subagent)
             elif job.state == 'failed':
                 store.fail_turn(studio_job.turn_id,
                                 {'state': 'failed', 'error': job.error or '生成失败，请稍后重试。'})
@@ -1038,8 +1351,7 @@ def create_app(token: str, vault: Vault, transport=None,
             raise HTTPException(422, '附件列表无效，请重新选择。')
         if set(requested_ids) != set(stored_ids):
             raise HTTPException(422, '附件与已保存的轮次不一致，请重新选择附件。')
-        if not ctx.key:
-            raise HTTPException(409, '请先配置 DeepSeek 密钥。')
+        provider = active_provider(ctx)
         model = ctx.catalog.get(data.model)
         if model is None:
             raise HTTPException(409, '所选模型不可用，请刷新模型列表。')
@@ -1066,7 +1378,7 @@ def create_app(token: str, vault: Vault, transport=None,
             attachments=list(drafts), workspace=ctx.workspace if plan['role'] == 'student' else None)
         try:
             job = scheduler.submit(
-                ctx.key, data.mode, plan['prompt'], Generation(model.id, data.effort, model.limit, model.context_window),
+                provider, data.mode, plan['prompt'], Generation(model.id, data.effort, model.limit, model.context_window),
                 history=plan['history'], workflow=False, owner=owner, workspace=None, attachments=tuple(drafts),
                 studio=studio_job, on_job_done=save_studio_job)
         except asyncio.QueueFull:
@@ -1090,8 +1402,7 @@ def create_app(token: str, vault: Vault, transport=None,
                 raise HTTPException(409, '请先确认向模型发送本轮学习资料。')
             if data.mode == 'lesson' and data.workflow and owner != 'teacher':
                 raise HTTPException(403, '仅教师账户可使用备课自动委派。')
-            if not ctx.key:
-                raise HTTPException(409, '请先配置 DeepSeek 密钥。')
+            provider = active_provider(ctx)
             model = ctx.catalog.get(data.model)
             if model is None:
                 raise HTTPException(409, '所选模型不可用，请刷新模型列表。')
@@ -1117,7 +1428,7 @@ def create_app(token: str, vault: Vault, transport=None,
                     raise HTTPException(422, '当前模型不支持文件上传。')
             try:
                 job = scheduler.submit(
-                    ctx.key, data.mode, data.prompt,
+                    provider, data.mode, data.prompt,
                     Generation(model.id, data.effort, model.limit, model.context_window),
                     history=[{'role': m.role, 'content': m.content} for m in data.history],
                     workflow=data.workflow,
@@ -1160,5 +1471,5 @@ def create_app(token: str, vault: Vault, transport=None,
         await scheduler.cancel(job)
         return job.view()
 
-    add_textbook_routes(api, auth, bearer, current, textbook)
+    add_textbook_routes(api, auth, bearer, current, textbook, provider_for=active_provider)
     return api

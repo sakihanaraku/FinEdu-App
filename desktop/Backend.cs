@@ -12,7 +12,25 @@ using System.Text.Json.Serialization;
 namespace FinEduApp;
 
 internal record Status(bool Configured, bool LoadError, bool Stored, string? Masked = null, string? Source = null,
-    string? UpdatedAt = null, bool Demo = false);
+    string? UpdatedAt = null, bool Demo = false, string? Active = null, CustomProviderStatus? Custom = null)
+{
+    /// <summary>The provider every model request of this account goes to.</summary>
+    public string Provider => Active == "custom" ? "custom" : "deepseek";
+
+    /// <summary>True when the selected provider can actually generate.</summary>
+    public bool Usable => Provider == "custom"
+        ? Custom is { Configured: true, LoadError: false }
+        : Configured && !LoadError;
+}
+
+/// <summary>One model of a custom provider with the input modalities the user declared.</summary>
+internal record CustomModelInfo(string Id, string Name, string[]? Input = null);
+
+internal record CustomProviderStatus(bool Configured, bool LoadError, bool Stored, string? Name = null,
+    string? BaseUrl = null, string? Masked = null, string? Source = null, string? UpdatedAt = null,
+    CustomModelInfo[]? Models = null);
+
+internal record CustomModelList(bool Ok, string Message, CustomModelInfo[]? Models = null);
 internal record KeyTestResult(bool Ok, string Message, int Models = 0);
 internal record AuthState(bool Initialized, bool Authenticated, bool LoadError, string[]? Accounts = null);
 internal record AuthSession(string Token, string Username, string? Profile,
@@ -74,7 +92,7 @@ internal record JobUsage(long Steps = 0, long PromptTokens = 0, long CompletionT
 internal record JobInfo(string Id, string State, string Answer, string Error, string? Reasoning = null,
     WorkflowStep[]? Steps = null, ArchiveDraft[]? Drafts = null, string? Suggestion = null,
     InferenceProfile? LocalProfile = null, JobUsage? Usage = null, StudioJobMeta? Meta = null,
-    StudioJobStatus? Studio = null, string? StudioError = null);
+    StudioJobStatus? Studio = null, string? StudioError = null, StudioSubagent? Subagent = null);
 internal sealed record StudioJobMeta(string? Subject = null, string? Stage = null, string? Topic = null);
 internal sealed record StudioJobStatus(string SessionId, string TurnId, bool Saved = false);
 internal record StudyRound(int Number, double Score, DateTimeOffset Time, string[] Topics, string[] Mistakes, string Feedback);
@@ -304,6 +322,52 @@ internal sealed partial class Backend : IDisposable
         return Send<KeyTestResult>(HttpMethod.Post, "key/test", JsonBody(payload), ct);
     }
 
+    /// <summary>
+    /// Saves a custom provider. An empty key keeps the saved one, so the enabled models can be
+    /// edited without retyping the secret; the backend refuses that when the base URL changed.
+    /// </summary>
+    public Task<Status> SaveCustomProvider(SecureString password, string name, string baseUrl, SecureString? key,
+        IReadOnlyList<CustomModelInfo> models, CancellationToken ct) =>
+        Send<Status>(HttpMethod.Put, "provider/custom", JsonBody(new Dictionary<string, object>
+        {
+            ["password"] = Convert.ToBase64String(Protect(password)),
+            ["name"] = name,
+            ["baseUrl"] = baseUrl,
+            ["key"] = key is { Length: > 0 } ? Convert.ToBase64String(ProtectSecret(key, 1)) : "",
+            ["models"] = models.Select(model => new Dictionary<string, object>
+            {
+                ["id"] = model.Id, ["name"] = model.Name, ["input"] = model.Input ?? new[] { "text" }
+            }).ToArray()
+        }), ct);
+
+    public Task<Status> RemoveCustomProvider(SecureString password, CancellationToken ct) =>
+        Send<Status>(HttpMethod.Delete, "provider/custom", JsonBody(new Dictionary<string, object>
+        {
+            ["password"] = Convert.ToBase64String(Protect(password))
+        }), ct);
+
+    public Task<KeyTestResult> TestCustomProvider(CancellationToken ct) =>
+        Send<KeyTestResult>(HttpMethod.Post, "provider/custom/test", JsonBody(new Dictionary<string, object>()), ct);
+
+    /// <summary>Candidate models of a custom provider, from the typed credentials or the saved ones.</summary>
+    public Task<CustomModelList> CustomModels(string? baseUrl, SecureString? key, CancellationToken ct)
+    {
+        var payload = new Dictionary<string, object>();
+        if (key is { Length: > 0 })
+        {
+            payload["baseUrl"] = baseUrl ?? "";
+            payload["key"] = Convert.ToBase64String(ProtectSecret(key, 1));
+        }
+        else if (!string.IsNullOrWhiteSpace(baseUrl)) payload["baseUrl"] = baseUrl;
+        return Send<CustomModelList>(HttpMethod.Post, "provider/custom/models", JsonBody(payload), ct);
+    }
+
+    public Task<Status> SelectProvider(string provider, CancellationToken ct) =>
+        Send<Status>(HttpMethod.Post, "provider/select", JsonBody(new Dictionary<string, object>
+        {
+            ["provider"] = provider
+        }), ct);
+
     private static ByteArrayContent JsonBody(object payload) =>
         new(JsonSerializer.SerializeToUtf8Bytes(payload)) { Headers = { ContentType = new("application/json") } };
 
@@ -383,9 +447,15 @@ internal sealed partial class Backend : IDisposable
     /// to be 8–512 printable ASCII bytes, so the SecureString is narrowed character by character
     /// without ever creating a managed string. Intermediate buffers are wiped immediately.
     /// </summary>
-    internal static byte[] ProtectKey(SecureString key)
+    internal static byte[] ProtectKey(SecureString key) => ProtectSecret(key, 8);
+
+    /// <summary>
+    /// Same envelope as <see cref="ProtectKey"/>, with a caller-chosen minimum length: a custom
+    /// provider key may be shorter than a DeepSeek key.
+    /// </summary>
+    internal static byte[] ProtectSecret(SecureString key, int minLength)
     {
-        if (key.Length is < 8 or > 512) throw new ServiceError("密钥格式不正确，请检查后重试。");
+        if (key.Length < minLength || key.Length > 512) throw new ServiceError("密钥格式不正确，请检查后重试。");
         var raw = ToBytes(key);
         var ascii = new byte[key.Length];
         try
@@ -425,7 +495,8 @@ internal sealed partial class Backend : IDisposable
         {
             // Changing or removing a key re-checks the current password with 401. Only the
             // middleware's "not signed in" detail means the session itself was lost.
-            if (path == "key" && method != HttpMethod.Get)
+            if ((path == "key" || path.StartsWith("provider/", StringComparison.Ordinal))
+                && method != HttpMethod.Get)
             {
                 var keyDenied = await ReadDetail(response, ct).ConfigureAwait(false);
                 if (keyDenied is not null && keyDenied != "请先登录。") throw new ServiceError(keyDenied);

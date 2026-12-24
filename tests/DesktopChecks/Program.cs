@@ -133,7 +133,7 @@ internal static partial class Program
             owner = teacher ? "teacher" : "student";
             modeCode = teacher ? "tutor" : "coach";
             Service = Activator.CreateInstance(BackendType, true)!;
-            var status = Activator.CreateInstance(StatusType, new object?[] { false, false, false, null, null, null, false })!;
+            var status = Activator.CreateInstance(StatusType, new object?[] { false, false, false, null, null, null, false, null, null })!;
             SetProp(Service, "Username", owner);
             Main = (MainWindow)Activator.CreateInstance(typeof(MainWindow), AnyInstance, null, new[] { Service, status }, null)!;
             Main.Loaded -= (RoutedEventHandler)typeof(MainWindow).GetMethod("OnLoaded", AnyInstance | BindingFlags.DeclaredOnly)!
@@ -268,6 +268,15 @@ internal static partial class Program
         Pump(300);
         Assert(ReferenceEquals(((ListBox)s.Main.FindName("History")!).SelectedItem, second.Entry), "action detail must open its owning conversation");
         Assert((bool)GetProp(second.Messages[1], "IsLocated")!, "action detail must highlight the clicked message");
+        var tools = (FrameworkElement)s.Main.FindName("TaskSidebarTools")!;
+        Assert(tools.IsVisible, "sidebar filter/edit tools row visible while rail is expanded");
+        Invoke(s.Main, "ToggleSidebar", s.Main, new RoutedEventArgs());
+        Pump(120);
+        Assert(tools.Visibility == Visibility.Collapsed && tools.Opacity < 0.05 && !tools.IsEnabled,
+            "collapsing the rail hides the filter/edit tools and disables both buttons");
+        Invoke(s.Main, "ToggleSidebar", s.Main, new RoutedEventArgs());
+        Pump(120);
+        Assert(tools.IsVisible && tools.Opacity > 0.95 && tools.IsEnabled, "expanding the rail brings the tools row back");
     }
 
     private static void ExportPreviewAndRender()
@@ -281,7 +290,7 @@ internal static partial class Program
         var jobInfo = Product.GetType("FinEduApp.JobInfo", true)!;
         // JobInfo 在合并后同时保留 LocalProfile、Usage、Meta、Studio 与 StudioError。
         SetField(conv.Entry, "info", Activator.CreateInstance(jobInfo,
-            new object?[] { "turn-1", "completed", "复利是把利息计入本金。", "", null, null, null, null, null, null, null, null, null })!);
+            new object?[] { "turn-1", "completed", "复利是把利息计入本金。", "", null, null, null, null, null, null, null, null, null, null })!);
         var export = (Button)s.Main.FindName("ExportConversation")!;
         Assert(export.Visibility != Visibility.Visible && !export.IsEnabled, "unlinked conversation must not offer export");
 
@@ -980,7 +989,7 @@ internal static partial class Program
         var jobInfo = Product.GetType("FinEduApp.JobInfo", true)!;
         SetField(conv.Entry, "info", Activator.CreateInstance(jobInfo, new object?[] {
             "turn-merged-usage", "completed", "前文略。复利是把利息计入本金，再计算下一期。后文略。", "",
-            null, null, null, null, null, usage, null, null, null })!);
+            null, null, null, null, null, usage, null, null, null, null })!);
         s.Select(conv);
         Invoke(s.Main, "Render");
         Pump(180);
@@ -1126,7 +1135,7 @@ internal static partial class Program
                 new MsgSpec("assistant", "复利是把利息计入本金。", "coach", "学习教练", "turn-1"));
             var jobInfo = Product.GetType("FinEduApp.JobInfo", true)!;
             SetField(conv.Entry, "info", Activator.CreateInstance(jobInfo,
-                new object?[] { "turn-1", "completed", "复利是把利息计入本金。", "", null, null, null, null, null, null, null, null, null })!);
+                new object?[] { "turn-1", "completed", "复利是把利息计入本金。", "", null, null, null, null, null, null, null, null, null, null })!);
             var link = typeof(MainWindow).GetMethod("ChatLinkFor", AnyInstance)!.Invoke(s.Main, new[] { conv.Entry })!;
             SetField(link, "SessionId", "session-fixture-1");
             s.Select(conv);

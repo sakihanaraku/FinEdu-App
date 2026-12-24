@@ -189,7 +189,7 @@ class StudioIntegrationTests(unittest.IsolatedAsyncioTestCase):
         turn = (await teacher.post(f'/studio/sessions/{sid}/turns', json={'action': 'design', 'prompt': prompt})).json()['turn']
         tid = turn['id']
         self.reply = ('教学目标与活动。\nFINEDU_STUDIO_META: {"subject":"数学","stage":"小学三年级","topic":"分数初步认识"}\n'
-                      'FINEDU_SUGGESTION: {"text":"教师不应保存这条建议"}')
+                      'FINEDU_SUGGESTION: {"text":"要不要补充一个课堂练习环节？"}')
         self.thought = 'TEACHER-THOUGHT-SECRET'
         r = await teacher.post('/jobs', json={
             'mode': 'lesson', 'prompt': prompt, 'model': MODEL, 'effort': 'none',
@@ -198,13 +198,13 @@ class StudioIntegrationTests(unittest.IsolatedAsyncioTestCase):
         job = await self.wait_job('/jobs/' + r.json()['id'], teacher)
         self.assertEqual(job['state'], 'completed', job)
         self.assertEqual(job['answer'], '教学目标与活动。')
-        self.assertIsNone(job['suggestion'])
+        self.assertEqual(job['suggestion'], '要不要补充一个课堂练习环节？')
         self.assertEqual(job['reasoning'], '')
         t = (await teacher.get(f'/studio/turns/{tid}')).json()['turn']
-        self.assertIsNone(t['assistantMessage'].get('suggestion'))
+        self.assertEqual(t['assistantMessage'].get('suggestion'), '要不要补充一个课堂练习环节？')
         session = (await teacher.get(f'/studio/sessions/{sid}')).json()['session']
         self.assertEqual(session['title'], '数学 · 小学三年级 · 分数初步认识')
-        self.assertNotIn('教师不应保存这条建议', json.dumps(t, ensure_ascii=False))
+        self.assertNotIn('FINEDU', json.dumps(t, ensure_ascii=False))
 
         # 一次性产出后追问：必须携带目标结果并标来源。
         self.reply = '追问回答：补充板书设计。'
@@ -230,9 +230,9 @@ class StudioIntegrationTests(unittest.IsolatedAsyncioTestCase):
         # 教师请求不带学生学习档案/记忆/整理本内容。
         self.assertNotIn('学习档案摘要', flat)
         self.assertNotIn('学习记忆摘要', flat)
-        # 教师请求不发送建议协议。
-        self.assertNotIn('FINEDU_SUGGESTION', flat)
-        self.assertNotIn('智能输入建议规则', flat)
+        # 教师请求同样携带智能输入建议协议（仅学生才带学习档案/记忆/整理本）。
+        self.assertIn('FINEDU_SUGGESTION', flat)
+        self.assertIn('智能输入建议规则', flat)
         # 教师导出含一次性结果（可选 includeResults）。
         exp0 = (await teacher.get(f'/studio/sessions/{sid}/export')).json()
         self.assertEqual(exp0['dialogue'], [])
