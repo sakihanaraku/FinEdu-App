@@ -143,6 +143,7 @@ public partial class MainWindow
 
     private void TaskSidebarFilterToggleClick(object sender, RoutedEventArgs e)
     {
+        if (sidebarCollapsed) return;
         var showing = TaskSidebarFilterPanel.Visibility == Visibility.Visible;
         if (showing)
         {
@@ -219,6 +220,7 @@ public partial class MainWindow
 
     private void TaskSidebarEditMetaClick(object sender, RoutedEventArgs e)
     {
+        if (sidebarCollapsed) return;
         if (Selected is not { } entry || entry.Owner is not ("student" or "teacher")) return;
         var teacher = entry.Owner == "teacher";
         taskSidebarMetaEditingEntry = entry;

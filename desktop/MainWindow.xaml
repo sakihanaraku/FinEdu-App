@@ -827,7 +827,7 @@
             <!-- Mode options keep their original RadioButton identities and ModeChanged routing,
                  listed vertically inside the selector dropdown. -->
             <Popup x:Name="ModeDropdownPopup" Grid.ColumnSpan="2" Placement="Bottom" AllowsTransparency="True"
-                   PlacementTarget="{Binding ElementName=ModeSelectorButton}" StaysOpen="False" PopupAnimation="Fade">
+                   PlacementTarget="{Binding ElementName=ModeSelectorButton}" StaysOpen="True" PopupAnimation="None">
                 <Border Background="White" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="12"
                         Padding="6" MinWidth="212" Margin="0,3,0,6">
                     <Border.Effect><DropShadowEffect Color="#0B2B30" BlurRadius="20" ShadowDepth="4" Direction="270" Opacity="0.18"/></Border.Effect>
@@ -1336,6 +1336,96 @@
                                                     </Style>
                                                 </TextBlock.Style>
                                             </TextBlock>
+                                            <Border x:Name="SubagentCard" CornerRadius="10" Padding="11,9" Margin="0,9,0,2"
+                                                    Background="#F2F9F7" BorderBrush="#BFE2D9" BorderThickness="1"
+                                                    AutomationProperties.AutomationId="SubagentCard">
+                                                <Border.Style>
+                                                    <Style TargetType="Border">
+                                                        <Setter Property="Visibility" Value="Collapsed"/>
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding HasSubagent}" Value="True">
+                                                                <Setter Property="Visibility" Value="Visible"/>
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </Border.Style>
+                                                <StackPanel>
+                                                    <StackPanel Orientation="Horizontal">
+                                                        <Border Background="#0B6258" CornerRadius="5" Padding="6,2" VerticalAlignment="Center">
+                                                            <TextBlock Text="{Binding Subagent.Badge}" FontSize="10.5" FontWeight="SemiBold" Foreground="White"/>
+                                                        </Border>
+                                                        <TextBlock Text="{Binding Subagent.StatusText}" FontSize="11" Foreground="{StaticResource Muted}"
+                                                                   VerticalAlignment="Center" Margin="8,0,0,0"
+                                                                   AutomationProperties.AutomationId="SubagentStatus"/>
+                                                    </StackPanel>
+                                                    <TextBlock Text="{Binding Subagent.Title}" FontSize="13.5" FontWeight="SemiBold"
+                                                               Foreground="{StaticResource Ink}" TextWrapping="Wrap" Margin="0,6,0,0"
+                                                               AutomationProperties.AutomationId="SubagentTitle"/>
+                                                    <TextBlock Text="{Binding Subagent.Reason}" FontSize="12" Foreground="{StaticResource Muted}"
+                                                               TextWrapping="Wrap" Margin="0,3,0,0"
+                                                               Visibility="{Binding Subagent.ReasonVisibility}"/>
+                                                    <TextBlock Text="{Binding Subagent.ChangeLine}" FontSize="12" Foreground="#0B6258"
+                                                               TextWrapping="Wrap" Margin="0,5,0,0"
+                                                               AutomationProperties.AutomationId="SubagentChange"/>
+                                                    <ItemsControl ItemsSource="{Binding Subagent.Files}" Focusable="False" Margin="0,6,0,0"
+                                                                  Visibility="{Binding Subagent.FilesVisibility}">
+                                                        <ItemsControl.ItemsPanel>
+                                                            <ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate>
+                                                        </ItemsControl.ItemsPanel>
+                                                        <ItemsControl.ItemTemplate>
+                                                            <DataTemplate>
+                                                                <Button Click="SubagentFileClick" Tag="{Binding}" Margin="0,0,6,5" Padding="8,4"
+                                                                        Cursor="Hand" ToolTip="{Binding FileName}"
+                                                                        Background="White" BorderBrush="#BFE2D9" BorderThickness="1"
+                                                                        AutomationProperties.Name="{Binding OpenName}"
+                                                                        AutomationProperties.AutomationId="{Binding AutomationId}">
+                                                                    <Button.Template>
+                                                                        <ControlTemplate TargetType="Button">
+                                                                            <Border x:Name="Chip" Background="{TemplateBinding Background}"
+                                                                                    BorderBrush="{TemplateBinding BorderBrush}"
+                                                                                    BorderThickness="{TemplateBinding BorderThickness}"
+                                                                                    CornerRadius="7" Padding="{TemplateBinding Padding}">
+                                                                                <ContentPresenter/>
+                                                                            </Border>
+                                                                            <ControlTemplate.Triggers>
+                                                                                <Trigger Property="IsMouseOver" Value="True">
+                                                                                    <Setter TargetName="Chip" Property="BorderBrush" Value="#55A99D"/>
+                                                                                </Trigger>
+                                                                                <Trigger Property="IsPressed" Value="True">
+                                                                                    <Setter TargetName="Chip" Property="Background" Value="#E6F1EF"/>
+                                                                                </Trigger>
+                                                                            </ControlTemplate.Triggers>
+                                                                        </ControlTemplate>
+                                                                    </Button.Template>
+                                                                    <StackPanel Orientation="Horizontal">
+                                                                        <TextBlock Text="{Binding Glyph}" FontFamily="Segoe MDL2 Assets" FontSize="12"
+                                                                                   Foreground="{StaticResource Teal}" VerticalAlignment="Center" Margin="0,0,5,0"/>
+                                                                        <TextBlock Text="{Binding Label}" FontSize="11.5" Foreground="{StaticResource Ink}" VerticalAlignment="Center"/>
+                                                                    </StackPanel>
+                                                                </Button>
+                                                            </DataTemplate>
+                                                        </ItemsControl.ItemTemplate>
+                                                    </ItemsControl>
+                                                    <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
+                                                        <Button Style="{StaticResource SecondaryCompact}" Click="SubagentOpenClick"
+                                                                Content="打开生成器" Padding="10,4" FontSize="12" Margin="0,0,6,0"
+                                                                ToolTip="在对应的生成器中打开这条记录"
+                                                                AutomationProperties.Name="打开子智能体生成器"
+                                                                AutomationProperties.AutomationId="SubagentOpen"/>
+                                                        <Button Style="{StaticResource SecondaryCompact}" Click="SubagentRunClick"
+                                                                Content="{Binding Subagent.RunLabel}" Padding="10,4" FontSize="12" Margin="0,0,6,0"
+                                                                Visibility="{Binding Subagent.RunVisibility}"
+                                                                ToolTip="打开生成器并立即运行这次子智能体任务"
+                                                                AutomationProperties.Name="运行子智能体"
+                                                                AutomationProperties.AutomationId="SubagentRun"/>
+                                                        <Button Style="{StaticResource SecondaryCompact}" Click="SubagentFolderClick"
+                                                                Content="打开文件夹" Padding="10,4" FontSize="12"
+                                                                Visibility="{Binding Subagent.FolderVisibility}"
+                                                                AutomationProperties.Name="打开交付文件夹"
+                                                                AutomationProperties.AutomationId="SubagentFolder"/>
+                                                    </StackPanel>
+                                                </StackPanel>
+                                            </Border>
                                             <StackPanel Loaded="ActionsLoaded" x:Name="MessageActions" Orientation="Horizontal" Margin="-6,7,0,0">
                                                 <Button x:Name="FollowUpButton" Click="FollowUpMessageClick" ToolTip="{Binding FollowUpText}"
                                                         AutomationProperties.Name="{Binding FollowUpText}" AutomationProperties.AutomationId="FollowUpMessageButton">
@@ -1809,7 +1899,9 @@
         <local:SharingView x:Name="Sharing" Margin="30,22,30,20" Visibility="Collapsed"/>
         <local:TextbookView x:Name="Textbook" Margin="30,22,30,20" Visibility="Collapsed"/>
         <local:TeachingDeskView x:Name="TeachingDesk" Margin="30,22,30,20" Visibility="Collapsed"/>
-        <local:FileDrawer x:Name="FileDrawer" Panel.ZIndex="40"/>
+        <!-- Independent generators: 练习生成 / 作业点评 own pages, separate from the 备课设计 project flow. -->
+        <local:TeachingDeskView x:Name="ExerciseGenerator" Margin="30,22,30,20" Visibility="Collapsed"/>
+        <local:TeachingDeskView x:Name="ReviewGenerator" Margin="30,22,30,20" Visibility="Collapsed"/>
         <!-- Transient, selection-aware action pill shared by chat bubbles and workbench previews.
              Lives in WorkspaceHost (outside TaskArea) so it stays visible on stage pages; transparent
              Canvas background never blocks the page. -->
@@ -1853,6 +1945,9 @@
         <Grid x:Name="NotebookHost" Margin="30,22,30,20" Visibility="Collapsed"/>
         <Grid x:Name="ConversationExportHost" Visibility="Collapsed" Panel.ZIndex="60" Background="#990F2B28"/>
         </Grid>
+        <!-- Right drawer is docked to the window edge; the workspace yields its width via
+             WorkspaceHost.Margin.Right (see LayoutFileDrawer) so it never covers the chat. -->
+        <local:FileDrawer x:Name="FileDrawer" Grid.ColumnSpan="2" HorizontalAlignment="Right"/>
         <local:CaptionButtons x:Name="WindowCaptionButtons" Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Top"/>
         <Button x:Name="SidebarToggle" Grid.Column="1" HorizontalAlignment="Left" VerticalAlignment="Center"
                 Width="16" Height="104" Click="ToggleSidebar" Background="#D6D6D6"

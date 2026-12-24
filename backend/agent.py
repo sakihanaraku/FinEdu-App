@@ -14,6 +14,7 @@ import httpx
 from .memory import (MEMORY_POLICY, MemoryFailure, build_memory_prompt, record_model_memories,
                      record_weaknesses, strip_memory_markers)
 from .multimodal import (FILE_ID_RE, AttachmentDraft, model_capabilities)
+from .providers import MAX_MODEL_NAME, MAX_MODELS, MODEL_ID_RE, as_provider
 from .studio_core import StudioStreamSanitizer, safe_error_text
 from .study import build_coach_prompt, record_grade_mistakes, stage_study_ops, strip_study_markers
 from .suggestion import SUGGESTION_POLICY, strip_suggestion
@@ -153,22 +154,38 @@ class Usage:
                     lastPromptTokens=self.last_prompt_tokens, contextWindow=self.context_window)
 
 
-def check_response(response: httpx.Response):
-    if not response.is_success:
-        message = {401: '密钥无效，请检查环境变量后重启。', 402: 'DeepSeek 账户余额不足。',
-                   400: '请检查所选模型、思考等级和输出上限。', 422: '模型不支持当前参数，请调整后重试。',
-                   429: 'DeepSeek 请求频繁，请稍后再试。'}.get(response.status_code)
-        raise AgentError(message or 'DeepSeek 暂时无法处理该请求，请稍后重试。')
+CUSTOM_ERRORS = {
+    400: '请求被自定义服务拒绝，请检查模型名是否正确。',
+    401: '密钥无效，请检查自定义提供商配置。',
+    403: '自定义服务拒绝访问，请检查密钥和接口地址。',
+    404: '接口地址不正确，请检查 Base URL 是否包含版本前缀（例如 /v1）。',
+    422: '自定义服务不支持当前参数，请检查模型名。',
+    429: '自定义服务请求频繁，请稍后再试。',
+}
 
 
-async def list_models(client: httpx.AsyncClient, key: bytes) -> dict[str, Model]:
-    response = await client.get('https://api.deepseek.com/models',
-                                headers={b'Authorization': b'Bearer ' + key}, timeout=8)
+def check_response(response: httpx.Response, custom: bool = False):
+    if response.is_success:
+        return
+    if custom:
+        raise AgentError(CUSTOM_ERRORS.get(response.status_code)
+                         or '自定义服务暂时无法处理该请求，请稍后重试。')
+    message = {401: '密钥无效，请检查环境变量后重启。', 402: 'DeepSeek 账户余额不足。',
+               400: '请检查所选模型、思考等级和输出上限。', 422: '模型不支持当前参数，请调整后重试。',
+               429: 'DeepSeek 请求频繁，请稍后再试。'}.get(response.status_code)
+    raise AgentError(message or 'DeepSeek 暂时无法处理该请求，请稍后重试。')
+
+
+async def list_models(client: httpx.AsyncClient, key) -> dict[str, Model]:
+    provider = as_provider(key)
+    if provider.custom:
+        raise AgentError('自定义提供商请在设置中启用模型。')
+    response = await client.get(provider.url('/models'), headers=provider.headers(), timeout=8)
     check_response(response)
     payload = response.json()
     if not isinstance(payload, dict) or not isinstance(payload.get('data'), list):
         raise AgentError('模型列表格式异常，请刷新重试。')
-    secret = key.decode('ascii')
+    secret = provider.secret()
 
     def valid_id(value):
         return (isinstance(value, str) and secret not in value
@@ -225,11 +242,63 @@ FILE_UPLOAD_ERRORS = {
 }
 
 
-async def upload_file(client: httpx.AsyncClient, key: bytes, attachment: AttachmentDraft) -> str:
+async def list_remote_models(client: httpx.AsyncClient, key) -> list[dict]:
+    """Candidate models of a custom provider.
+
+    An OpenAI-compatible catalogue often carries ids only, so capabilities are never
+    inferred here: the user declares the input modalities of the models they enable.
+    """
+    provider = as_provider(key)
+    response = await client.get(provider.url('/models'), headers=provider.headers(),
+                                timeout=10, follow_redirects=False)
+    check_response(response, provider.custom)
+    try:
+        payload = response.json()
+    except ValueError:
+        raise AgentError('模型列表格式异常，请检查接口地址后重试。') from None
+    items = payload.get('data') if isinstance(payload, dict) else None
+    if not isinstance(items, list) or not items:
+        raise AgentError('未获取到模型列表，请确认接口地址与密钥。')
+    secret = provider.secret()
+    models: list[dict] = []
+    seen: set[str] = set()
+    for item in items:
+        if not isinstance(item, dict) or len(models) >= MAX_MODELS:
+            continue
+        model_id = item.get('id')
+        if (not isinstance(model_id, str) or not MODEL_ID_RE.fullmatch(model_id)
+                or secret in model_id or model_id in seen):
+            continue
+        name = item.get('name')
+        if (not isinstance(name, str) or not name.strip() or not name.isprintable()
+                or secret in name or len(name) > MAX_MODEL_NAME):
+            name = model_id
+        seen.add(model_id)
+        models.append({'id': model_id, 'name': name.strip()})
+    if not models:
+        raise AgentError('未获取到可用的模型，请确认接口地址与密钥。')
+    return models
+
+
+def custom_catalog(config: dict) -> dict[str, Model]:
+    """The enabled models of a custom provider with the capabilities the user declared."""
+    catalog: dict[str, Model] = {}
+    for item in config['models']:
+        modalities = item['input']
+        catalog.setdefault(item['id'], Model(item['id'], item['name'], (), None, None, None,
+                                              'image' in modalities, 'file' in modalities))
+    return catalog
+
+
+async def upload_file(client: httpx.AsyncClient, key, attachment: AttachmentDraft) -> str:
     """Upload a document/text file to the API Files API and return its file_id."""
+    provider = as_provider(key)
+    if provider.custom:
+        # Custom providers send files inline; this path is DeepSeek-only by construction.
+        raise AgentError('自定义提供商不支持文件上传接口。')
     # The provider requires the purpose field to appear before the file field.
-    response = await client.post('https://api.deepseek.com/files',
-                                 headers={b'Authorization': b'Bearer ' + key},
+    response = await client.post(provider.url('/files'),
+                                 headers=provider.headers(),
                                  files=[('purpose', (None, attachment.purpose)),
                                         ('file', (attachment.name, attachment.data, attachment.media_type))],
                                  timeout=httpx.Timeout(15.0, read=300.0))
@@ -245,12 +314,13 @@ async def upload_file(client: httpx.AsyncClient, key: bytes, attachment: Attachm
     return file_id
 
 
-async def generate(client: httpx.AsyncClient, key: bytes, mode: str, prompt: str, options: Generation,
+async def generate(client: httpx.AsyncClient, key, mode: str, prompt: str, options: Generation,
                    history: Sequence[Mapping[str, str]] = (), *, grading=False, memory='',
                    memory_capture=False, coach='', references='', delegate=False, lesson_discussion=False,
                    attachments: Sequence[AttachmentDraft] = (), on_delta=None,
                    system_override: str | None = None, append_suggestion: bool = True,
                    usage: Usage | None = None) -> tuple[str, str]:
+    provider = as_provider(key)
     if usage is not None:
         usage.begin(options.context_window)
     thinking = options.effort != 'none'
@@ -295,24 +365,31 @@ async def generate(client: httpx.AsyncClient, key: bytes, mode: str, prompt: str
         # or summary calls never re-send uploaded files.
         blocks: list[dict] = [{'type': 'text', 'text': prompt}]
         for attachment in attachments:
+            encoded = base64.b64encode(attachment.data).decode('ascii')
             if attachment.kind == 'image':
-                encoded = base64.b64encode(attachment.data).decode('ascii')
                 blocks.append({'type': 'image_url',
                                'image_url': {'url': f'data:{attachment.media_type};base64,{encoded}'}})
+            elif provider.custom:
+                # OpenAI-compatible inline file input; a model that cannot read it reports the error.
+                blocks.append({'type': 'file', 'file': {
+                    'filename': attachment.name,
+                    'file_data': f'data:{attachment.media_type};base64,{encoded}'}})
             else:
-                blocks.append({'type': 'file', 'file_id': await upload_file(client, key, attachment)})
+                blocks.append({'type': 'file', 'file_id': await upload_file(client, provider, attachment)})
         user_content: str | list[dict] = blocks
     else:
         user_content = prompt
     messages.append({'role': 'user', 'content': user_content})
-    body = {'model': options.model, 'thinking': {'type': 'enabled' if thinking else 'disabled'},
-            'messages': messages}
+    body = {'model': options.model, 'messages': messages}
     if options.max_tokens is not None:
         body['max_tokens'] = options.max_tokens
-    if thinking:
-        body['reasoning_effort'] = options.effort
     body['stream'] = True
-    body['stream_options'] = {'include_usage': True}
+    if not provider.custom:
+        # DeepSeek-specific fields; a compatible service may reject them outright.
+        body['thinking'] = {'type': 'enabled' if thinking else 'disabled'}
+        if thinking:
+            body['reasoning_effort'] = options.effort
+        body['stream_options'] = {'include_usage': True}
     answer_parts: list[str] = []
     reasoning_parts: list[str] = []
     finish_reason = 'stop'
@@ -324,12 +401,12 @@ async def generate(client: httpx.AsyncClient, key: bytes, mode: str, prompt: str
             usage.record(raw)
             usage_recorded = True
 
-    async with client.stream('POST', 'https://api.deepseek.com/chat/completions',
-                             headers={b'Authorization': b'Bearer ' + key,
-                                      b'Accept': b'text/event-stream'}, json=body) as response:
+    async with client.stream('POST', provider.url('/chat/completions'),
+                             headers=provider.headers({b'Accept': b'text/event-stream'}),
+                             json=body, follow_redirects=False) as response:
         if not response.is_success:
             await response.aread()
-            check_response(response)
+            check_response(response, provider.custom)
         if 'text/event-stream' not in response.headers.get('content-type', ''):
             payload = json.loads((await response.aread()).decode('utf-8'))
             choice = payload['choices'][0]
@@ -377,7 +454,7 @@ async def generate(client: httpx.AsyncClient, key: bytes, mode: str, prompt: str
                 if on_delta is not None and (text or thought):
                     on_delta(text, thought)
     answer = ''.join(answer_parts)
-    reasoning = thinking_chain({'reasoning_content': ''.join(reasoning_parts)}, key.decode('ascii'))
+    reasoning = thinking_chain({'reasoning_content': ''.join(reasoning_parts)}, provider.secret())
     if mode == 'progress' and finish_reason != 'stop':
         raise AgentError('阶段评价未完整生成。')
     if (mode == 'specialist' or (delegate and isinstance(answer, str) and DELEGATION_MARKER in answer)) and finish_reason != 'stop':
@@ -390,7 +467,7 @@ async def generate(client: httpx.AsyncClient, key: bytes, mode: str, prompt: str
         answer = answer.partition('\nFINEDU_GRADE:')[0]
     if finish_reason == 'length':
         answer += '\n\n（已达到模型输出上限，请缩小问题范围。）'
-    return answer.replace(key.decode('ascii'), '[已隐藏]'), reasoning
+    return answer.replace(provider.secret(), '[已隐藏]'), reasoning
 
 
 def _strip_suggestion_safely(answer):
@@ -462,6 +539,7 @@ class Job:
     steps: list[WorkflowStep] = field(default_factory=list)
     drafts: list[dict] = field(default_factory=list, repr=False)
     suggestion: str | None = None
+    subagent: dict[str, Any] | None = None
     studio: StudioJob | None = field(default=None, repr=False)
     on_job_done: Callable[['Job'], None] | None = field(default=None, repr=False)
     meta: dict[str, Any] | None = None
@@ -472,7 +550,8 @@ class Job:
     def view(self):
         view = dict(id=self.id, state=self.state, answer=self.answer,
                     reasoning=self.reasoning, error=self.error,
-                    suggestion=self.suggestion if self.state == 'completed' else None)
+                    suggestion=self.suggestion if self.state == 'completed' else None,
+                    subagent=self.subagent if self.state == 'completed' else None)
         if self.studio is not None:
             view['meta'] = self.meta
             view['studio'] = {'sessionId': self.studio.session_id, 'turnId': self.studio.turn_id,
@@ -529,10 +608,11 @@ def parse_delegation(answer: str) -> list[WorkflowStep]:
     return steps
 
 
-async def run_specialists(steps: list[WorkflowStep], client: httpx.AsyncClient, key: bytes,
+async def run_specialists(steps: list[WorkflowStep], client: httpx.AsyncClient, key,
                           prompt: str, options: Generation, history: Sequence[Mapping[str, str]],
                           requests: asyncio.Semaphore, usage: Usage | None = None) -> str:
     """Children share the parent's deadline, but never hold a request slot while waiting on a dependency."""
+    provider = as_provider(key)
     children = steps[1:-1]
     finished = {i: asyncio.Event() for i in range(1, len(children) + 1)}
     failed = False
@@ -553,7 +633,7 @@ async def run_specialists(steps: list[WorkflowStep], client: httpx.AsyncClient, 
                 return
             step.state = 'running'
             try:
-                text, _ = await generate(client, key, 'specialist', assigned, options, history,
+                text, _ = await generate(client, provider, 'specialist', assigned, options, history,
                                          references=json.dumps(notes, ensure_ascii=False) if notes else '',
                                          usage=usage)
                 # Suggestions from children are never adopted; discard the marker line too.
@@ -602,7 +682,7 @@ class Scheduler:
             if i < len(done) - 100 or monotonic() - j.finished > 1800:
                 self.jobs.pop(j.id)
 
-    def submit(self, key: bytes, mode: str, prompt: str, options: Generation,
+    def submit(self, key, mode: str, prompt: str, options: Generation,
                history: Sequence[Mapping[str, str]] = (), *, owner=None, workspace: Workspace | None = None,
                workflow: bool = False, attachments: Sequence[AttachmentDraft] = (),
                studio: StudioJob | None = None, on_job_done: Callable[[Job], None] | None = None) -> Job:
@@ -617,13 +697,14 @@ class Scheduler:
                                                  tuple(attachments)))
         return job
 
-    async def _run_studio(self, job: Job, key: bytes, options: Generation):
+    async def _run_studio(self, job: Job, key, options: Generation):
         """Studio 作业：只读计划里的 system/history；流式预览经安全清洗；结果落独立库。"""
+        provider = as_provider(key)
         studio = job.studio
         if studio is None:
             return
         sanitizer = StudioStreamSanitizer(role=studio.role)
-        state, error, suggestion, meta = 'failed', '', None, None
+        state, error, suggestion, meta, subagent = 'failed', '', None, None, None
         workspace = studio.workspace if studio.role == 'student' else None
         received = ''
 
@@ -639,7 +720,7 @@ class Scheduler:
         try:
             async with asyncio.timeout(self.timeout), self.requests:
                 raw_answer, _reasoning = await generate(
-                    self.client, key, 'studio', studio.prompt, options, studio.history,
+                    self.client, provider, 'studio', studio.prompt, options, studio.history,
                     attachments=tuple(studio.attachments), system_override=studio.system,
                     append_suggestion=False, on_delta=on_delta, usage=job.usage)
             # 防御：若 generate 未逐段回调 on_delta，仍以最终原文补齐清洗器输入（不重复喂入）。
@@ -654,6 +735,7 @@ class Scheduler:
             clean = details['clean']
             suggestion = details['suggestion']
             meta = details['meta']
+            subagent = details.get('subagent')
             study_ops = [op for op in (details.get('study_ops') or []) if isinstance(op, dict)]
             memories = list(details.get('memories') or [])
             grade_payload = details.get('grade')
@@ -690,7 +772,7 @@ class Scheduler:
                     if grade_payload is not None:
                         try:
                             rebuilt_grade = clean + '\nFINEDU_GRADE:' + json.dumps(grade_payload, ensure_ascii=False)
-                            _, grade = split_grade(rebuilt_grade, key.decode('ascii', 'ignore'))
+                            _, grade = split_grade(rebuilt_grade, provider.secret())
                         except Exception:
                             grade = None
                     if grade is None:
@@ -710,8 +792,9 @@ class Scheduler:
                             except Exception:
                                 pass
                 job.answer = final_answer
-                job.suggestion = suggestion if studio.role == 'student' else None
+                job.suggestion = suggestion
                 job.meta = meta
+                job.subagent = subagent if studio.role == 'teacher' and studio.action == 'discussion' else None
         except asyncio.CancelledError:
             state = 'cancelled'
         except AgentError as exc:
@@ -724,6 +807,7 @@ class Scheduler:
             if state != 'completed':
                 job.suggestion = None
                 job.meta = None
+                job.subagent = None
             job.error = error if state == 'failed' else ''
             # 先写入终态并同步落库，再让出事件循环：轮询不会看到 completed 但尚未保存。
             job.state = state
@@ -733,15 +817,16 @@ class Scheduler:
                 except Exception as exc:
                     job.studio_error = safe_error_text(exc, '保存失败，请稍后重试。')
 
-    async def _run(self, job: Job, key: bytes, mode: str, prompt: str, options: Generation,
+    async def _run(self, job: Job, key, mode: str, prompt: str, options: Generation,
                    history: Sequence[Mapping[str, str]], workspace: Workspace | None,
                    attachments: tuple[AttachmentDraft, ...] = ()):
+        provider = as_provider(key)
         try:
             async with self.slots:
                 job.state = 'running'
                 if job.studio is not None:
                     # Studio 完全绕开旧的学习记忆/教练档案/评分/学习档案自动读写与隐藏协议解析。
-                    await self._run_studio(job, key, options)
+                    await self._run_studio(job, provider, options)
                     return
                 memory = ''
                 if workspace and mode in ('tutor', 'quiz'):
@@ -767,7 +852,7 @@ class Scheduler:
                                     job.answer += text
                                 if thought:
                                     job.reasoning += thought
-                            return await generate(self.client, key, mode, prompt, options, history,
+                            return await generate(self.client, provider, mode, prompt, options, history,
                                                   lesson_discussion=job.owner == 'teacher' and mode == 'tutor',
                                                   grading=bool(workspace and mode == 'review'), memory=memory,
                                                   memory_capture=bool(workspace and mode in ('tutor', 'quiz')),
@@ -779,7 +864,7 @@ class Scheduler:
                         job.steps[0].state = 'completed'
                         job.steps.extend(assignments)
                         job.steps.append(WorkflowStep('summary'))
-                        references = await run_specialists(job.steps, self.client, key, prompt, options, history,
+                        references = await run_specialists(job.steps, self.client, provider, prompt, options, history,
                                                            self.requests, job.usage)
                         answer, reasoning = await respond(references=references)
                     if DELEGATION_MARKER in answer:
@@ -797,7 +882,7 @@ class Scheduler:
                 end = None
                 grade = None
                 if workspace and mode == 'review':
-                    answer, grade = split_grade(answer, key.decode('ascii'))
+                    answer, grade = split_grade(answer, provider.secret())
                     if grade is None:
                         answer += '\n\n未记录成绩：没有完整有效的评分，请核对原题和作答。'
                     else:
@@ -855,7 +940,7 @@ class Scheduler:
                         try:
                             batch = await asyncio.to_thread(workspace.batch_prompt, end)
                             async with asyncio.timeout(self.timeout), self.requests:
-                                report, _ = await generate(self.client, key, 'progress', batch, options,
+                                report, _ = await generate(self.client, provider, 'progress', batch, options,
                                                            usage=job.usage)
                             # Progress reports never carry suggestions; discard the marker line.
                             report, _ = _strip_suggestion_safely(report)

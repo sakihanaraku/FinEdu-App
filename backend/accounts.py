@@ -31,6 +31,10 @@ FAILURE_WINDOW = 60.0
 SECRET_CONTEXT = b'finedu-secret-v1'
 SCHEMA_VERSION = 3
 PROVIDER = 'deepseek'
+CUSTOM_PROVIDER = 'custom'
+PREFERENCE_PROVIDER = 'preference'
+CREDENTIAL_PROVIDERS = (PROVIDER, CUSTOM_PROVIDER, PREFERENCE_PROVIDER)
+MAX_CREDENTIAL_BLOB = 8192
 KEY_INVALID_MESSAGE = '密钥格式不正确，请检查后重试。'
 CREDENTIAL_TABLE_SQL = '''CREATE TABLE IF NOT EXISTS account_credentials (
     username TEXT NOT NULL,
@@ -108,6 +112,21 @@ def seal_credential(key: bytes, password: bytes, salt: bytes) -> bytes:
 def unseal_credential(encrypted: bytes, password: bytes, salt: bytes) -> bytes:
     value = dpapi(encrypted, decrypt=True, entropy=derive_secret_entropy(password, salt))
     if not valid_key(value):
+        raise ValueError('Invalid credential')
+    return value
+
+
+def seal_blob(blob: bytes, password: bytes, salt: bytes) -> bytes:
+    """Seal a whole provider configuration with the same account-bound entropy as a key."""
+    if not isinstance(blob, bytes) or not blob or len(blob) > MAX_CREDENTIAL_BLOB:
+        raise ValueError('Invalid credential blob')
+    return dpapi(blob, decrypt=False, entropy=derive_secret_entropy(password, salt))
+
+
+def unseal_blob(encrypted: bytes, password: bytes, salt: bytes) -> bytes:
+    """Unseal a provider configuration; DPAPI already proves authenticity, so only the size is checked."""
+    value = dpapi(encrypted, decrypt=True, entropy=derive_secret_entropy(password, salt))
+    if not value or len(value) > MAX_CREDENTIAL_BLOB:
         raise ValueError('Invalid credential')
     return value
 
@@ -293,15 +312,17 @@ class AccountStore:
                               (username, provider, encrypted_key, encryption_version, created_at, updated_at)
                               VALUES (?, ?, ?, 1, ?, ?)''', (username, PROVIDER, encrypted, now, now))
 
-    def get_credential(self, username: str) -> dict | None:
-        """Return the credential row, or None when the account has no row yet."""
+    def get_credential(self, username: str, provider: str = PROVIDER) -> dict | None:
+        """Return the credential row, or None when the account has no row for this provider yet."""
+        if provider not in CREDENTIAL_PROVIDERS:
+            raise ValueError('Unknown credential provider')
         with self._open() as db:
             exists = db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'account_credentials'").fetchone()
             if exists is None:
                 return None
             row = db.execute('''SELECT encrypted_key, encryption_version, created_at, updated_at
                                 FROM account_credentials WHERE username = ? AND provider = ?''',
-                             (username, PROVIDER)).fetchone()
+                             (username, provider)).fetchone()
         if row is None:
             return None
         encrypted, version, created, updated = row
@@ -311,12 +332,14 @@ class AccountStore:
             raise ValueError('Invalid credential record')
         return {'encrypted_key': encrypted, 'created_at': created, 'updated_at': updated}
 
-    def set_credential(self, username: str, encrypted_key: bytes) -> str:
+    def set_credential(self, username: str, encrypted_key: bytes, provider: str = PROVIDER) -> str:
         if not isinstance(encrypted_key, bytes) or not encrypted_key:
             raise ValueError('Invalid credential blob')
+        if provider not in CREDENTIAL_PROVIDERS:
+            raise ValueError('Unknown credential provider')
         with self._open(write=True) as db:
             row = db.execute('SELECT created_at, updated_at FROM account_credentials WHERE username = ? AND provider = ?',
-                             (username, PROVIDER)).fetchone()
+                             (username, provider)).fetchone()
             updated = _timestamp(row[1] if row else None)
             created = row[0] if row else updated
             db.execute('''INSERT INTO account_credentials
@@ -326,14 +349,16 @@ class AccountStore:
                               encrypted_key = excluded.encrypted_key,
                               encryption_version = 1,
                               updated_at = excluded.updated_at''',
-                       (username, PROVIDER, encrypted_key, created, updated))
+                       (username, provider, encrypted_key, created, updated))
         return updated
 
-    def remove_credential(self, username: str) -> str:
+    def remove_credential(self, username: str, provider: str = PROVIDER) -> str:
         """Write a tombstone (encrypted_key = NULL) so later logins never fall back."""
+        if provider not in CREDENTIAL_PROVIDERS:
+            raise ValueError('Unknown credential provider')
         with self._open(write=True) as db:
             row = db.execute('SELECT created_at, updated_at FROM account_credentials WHERE username = ? AND provider = ?',
-                             (username, PROVIDER)).fetchone()
+                             (username, provider)).fetchone()
             updated = _timestamp(row[1] if row else None)
             created = row[0] if row else updated
             db.execute('''INSERT INTO account_credentials
@@ -343,7 +368,7 @@ class AccountStore:
                               encrypted_key = NULL,
                               encryption_version = 1,
                               updated_at = excluded.updated_at''',
-                       (username, PROVIDER, created, updated))
+                       (username, provider, created, updated))
         return updated
 
 

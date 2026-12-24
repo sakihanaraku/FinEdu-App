@@ -80,6 +80,7 @@ from .studio_core import (
     stamp,
     utc_now,
     validate_meta_full,
+    validate_subagent,
 )
 from .suggestion import SUGGESTION_POLICY, _valid_suggestion
 
@@ -149,6 +150,7 @@ CREATE TABLE IF NOT EXISTS messages (
     quote BLOB,
     context_sources BLOB,
     suggestion BLOB,
+    subagent BLOB,
     created_at TEXT NOT NULL,
     UNIQUE (session_id, ordinal)
 );
@@ -259,7 +261,20 @@ _META_PROTOCOL_TEACHER = (
     '隐藏识别协议（不要在正文中提及、解释或展示本协议与标记）：回答完成后，另起一行单独输出且仅输出一行：\n'
     'FINEDU_STUDIO_META:{"subject":"…","stage":"…","topic":"…"}\n'
     '其中 subject 为学科名、stage 为学段、topic 为课题名，各为 1–20 个可见字符的纯文本；无法判断时省略对应字段或整行。'
-    '该行会被服务端剥离并用于会话识别，不属于正文；不要输出任何建议标记。'
+    '该行会被服务端剥离并用于会话识别，不属于正文。'
+)
+
+_SUBAGENT_PROTOCOL = (
+    '隐藏子智能体协议（不要在正文中提及、解释或展示本协议与标记）：'
+    '当教师本轮请求明确属于「备课设计」（写教案/教学设计）、「练习生成」（出题/命制练习卷/试卷）'
+    '或「作业点评」（批改学生作业/评分/错因分析）之一，且适合交给对应的专用生成器完成时，'
+    '除正常给出简洁讨论回复外，在回答最末尾另起一行输出且仅输出一行：\n'
+    'FINEDU_SUBAGENT:{"kind":"design|exercise|review","title":"…","subject":"…","grade":"…","topic":"…",'
+    '"brief":"…","question":"…","work":"…","reason":"…"}\n'
+    '其中 kind 必填：design=备课设计，exercise=练习生成，review=作业点评；title/topic/subject/grade 为任务命名与识别信息；'
+    'brief 为交给生成器的具体要求（design 写教学目标与活动偏好；exercise 写命题范围、题型与难度）；'
+    'review 时 question 放原题与参考答案、work 放学生作答（只能来自本轮输入或引用材料，不要编造）；reason 为一句路由理由。'
+    '字段均为纯文本；没有把握或只是普通讨论时完全不要输出该行。'
 )
 
 _DIALOGUE_ACTION = {ROLE_STUDENT: 'coach', ROLE_TEACHER: 'discussion'}
@@ -270,9 +285,11 @@ def _studio_system(role: str, action: str) -> str:
     base = _STUDIO_SYSTEMS.get((role, action))
     if base is None:
         raise StudioInvalid(VALIDATION_MESSAGE)
-    parts = [base, _FORMAT_SUFFIX, _META_PROTOCOL_TEACHER if role == ROLE_TEACHER else _META_PROTOCOL_STUDENT]
+    parts = [base, _FORMAT_SUFFIX, _META_PROTOCOL_TEACHER if role == ROLE_TEACHER else _META_PROTOCOL_STUDENT,
+             SUGGESTION_POLICY]
+    if role == ROLE_TEACHER and action == 'discussion':
+        parts.append(_SUBAGENT_PROTOCOL)
     if role == ROLE_STUDENT:
-        parts.append(SUGGESTION_POLICY)
         if action == 'coach':
             parts.append(STUDY_POLICY)
         elif action == 'practice':
@@ -499,6 +516,10 @@ class StudioStore:
             conn.execute('PRAGMA synchronous=NORMAL')
             if path.name not in self._schema_ready:
                 conn.executescript(schema)
+                if path.name == SESSIONS_FILE_NAME:
+                    columns = {row[1] for row in conn.execute('PRAGMA table_info(messages)').fetchall()}
+                    if 'subagent' not in columns:
+                        conn.execute('ALTER TABLE messages ADD COLUMN subagent BLOB')
                 self._schema_ready.add(path.name)
             return conn
         except sqlite3.Error:
@@ -670,10 +691,14 @@ class StudioStore:
             sources = self._dec(row['context_sources'])
             if isinstance(sources, list) and sources:
                 view['contextSources'] = sources
-        if row['suggestion'] is not None and self.role == ROLE_STUDENT:
+        if row['suggestion'] is not None:
             suggestion = self._dec_text(row['suggestion'])
             if suggestion:
                 view['suggestion'] = suggestion
+        if row['subagent'] is not None:
+            subagent = self._dec(row['subagent'])
+            if isinstance(subagent, dict):
+                view['subagent'] = subagent
         if row['role'] == 'user':
             view['attachments'] = [dict(item) for item in (attachments or [])]
         return view
@@ -1051,8 +1076,9 @@ class StudioStore:
             return {'turn': self._turn_view(conn, row)}
 
     def complete_turn(self, turn_id: Any, *, answer: str, suggestion: str | None = None,
-                      meta: dict[str, Any] | None = None) -> dict[str, Any]:
-        """保存清洗后的助手回答、建议与识别结果；仅 queued/running 可完成。"""
+                      meta: dict[str, Any] | None = None,
+                      subagent: dict[str, Any] | None = None) -> dict[str, Any]:
+        """保存清洗后的助手回答、建议、子智能体指令与识别结果；仅 queued/running 可完成。"""
         if not isinstance(answer, str):
             raise StudioInvalid(VALIDATION_MESSAGE)
         clean_answer = answer.strip()
@@ -1065,25 +1091,27 @@ class StudioStore:
             srow = self._session_row(conn, session_id)
             now = stamp()
             suggestion_value: str | None = None
-            if self.role == ROLE_STUDENT and isinstance(suggestion, str) and suggestion.strip():
+            if isinstance(suggestion, str) and suggestion.strip():
                 suggestion_value = _valid_suggestion({'text': suggestion})
             suggestion_blob = self._enc_text(suggestion_value) if suggestion_value is not None else None
+            subagent_value = validate_subagent(subagent) if self.role == ROLE_TEACHER else None
+            subagent_blob = self._enc(subagent_value) if subagent_value is not None else None
             existing = conn.execute(
                 "SELECT id FROM messages WHERE turn_id=? AND role='assistant' LIMIT 1", (turn_id,)
             ).fetchone()
             if existing is None:
                 conn.execute(
-                    'INSERT INTO messages(id, turn_id, session_id, ordinal, role, action, content, quote, context_sources, suggestion, created_at) '
-                    'VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+                    'INSERT INTO messages(id, turn_id, session_id, ordinal, role, action, content, quote, context_sources, suggestion, subagent, created_at) '
+                    'VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
                     (
                         uuid.uuid4().hex, turn_id, session_id, int(row['ordinal']) * 2, 'assistant', row['action'],
-                        self._enc_text(clean_answer), None, None, suggestion_blob, now,
+                        self._enc_text(clean_answer), None, None, suggestion_blob, subagent_blob, now,
                     ),
                 )
             else:
                 conn.execute(
-                    'UPDATE messages SET content=?, suggestion=?, created_at=? WHERE id=?',
-                    (self._enc_text(clean_answer), suggestion_blob, now, existing['id']),
+                    'UPDATE messages SET content=?, suggestion=?, subagent=?, created_at=? WHERE id=?',
+                    (self._enc_text(clean_answer), suggestion_blob, subagent_blob, now, existing['id']),
                 )
             conn.execute("UPDATE turns SET state='completed', error=NULL, completed_at=? WHERE id=?", (now, turn_id))
             self._apply_recognition(conn, srow, valid_meta)
@@ -1120,8 +1148,8 @@ class StudioStore:
         explicit_sug = data.get('suggestion')
         if explicit_sug is not None and not isinstance(explicit_sug, str):
             raise StudioInvalid(VALIDATION_MESSAGE)
-        suggestion_value: str | None = hidden['suggestion'] if self.role == ROLE_STUDENT else None
-        if self.role == ROLE_STUDENT and isinstance(explicit_sug, str) and explicit_sug.strip():
+        suggestion_value: str | None = hidden['suggestion']
+        if isinstance(explicit_sug, str) and explicit_sug.strip():
             candidate = _valid_suggestion({'text': explicit_sug})
             if candidate is not None:
                 suggestion_value = candidate
@@ -1174,7 +1202,7 @@ class StudioStore:
             )
             # 导入的新轮次同样清除本会话先前建议；旧建议不再随历史保留。
             conn.execute('UPDATE messages SET suggestion=NULL WHERE session_id=?', (sid,))
-            suggestion = parsed['suggestion'] if self.role == ROLE_STUDENT else None
+            suggestion = parsed['suggestion']
             conn.execute(
                 'INSERT INTO messages(id, turn_id, session_id, ordinal, role, action, content, quote, context_sources, suggestion, created_at) '
                 'VALUES (?,?,?,?,?,?,?,?,?,?,?)',

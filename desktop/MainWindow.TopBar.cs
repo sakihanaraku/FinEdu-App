@@ -1,6 +1,7 @@
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Input;
 
 namespace FinEduApp;
 
@@ -19,10 +20,47 @@ public partial class MainWindow
 
     private void EditMenuClick(object sender, RoutedEventArgs e) => ToggleTopMenu(EditMenuButton);
 
+    private void InitModeDropdown()
+    {
+        PreviewMouseDown += ModeDropdownWindowPreviewMouseDown;
+        Deactivated += (_, _) => CloseModeDropdown();
+        ModeSelectorButton.PreviewKeyDown += ModeDropdownKeyDown;
+        ModeDropdownPopup.Child.PreviewKeyDown += ModeDropdownKeyDown;
+    }
+
+    private void ModeDropdownKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Escape || !ModeDropdownPopup.IsOpen) return;
+        CloseModeDropdown();
+        ModeSelectorButton.Focus();
+        e.Handled = true;
+    }
+
+    private void ModeDropdownWindowPreviewMouseDown(object sender, MouseButtonEventArgs e)
+    {
+        if (!ModeDropdownPopup.IsOpen) return;
+        // Presses on the selector itself are handled by its Click toggle; presses inside the
+        // dropdown keep it open so rows can be picked. Anything else closes it immediately.
+        if (IsInsideElement(e.OriginalSource, ModeSelectorButton) ||
+            IsInsideElement(e.OriginalSource, ModeDropdownPopup.Child)) return;
+        CloseModeDropdown();
+    }
+
     private void ModeSelectorButtonClick(object sender, RoutedEventArgs e)
     {
-        if (Modes.Visibility != Visibility.Visible || ModeSelectorButton.Visibility != Visibility.Visible) return;
-        ModeDropdownPopup.IsOpen = !ModeDropdownPopup.IsOpen;
+        if (Modes.Visibility != Visibility.Visible || ModeSelectorButton.Visibility != Visibility.Visible)
+        {
+            CloseModeDropdown();
+            return;
+        }
+        if (ModeDropdownPopup.IsOpen)
+        {
+            CloseModeDropdown();
+            return;
+        }
+        if (AppMenuButton.ContextMenu != null) AppMenuButton.ContextMenu.IsOpen = false;
+        if (EditMenuButton.ContextMenu != null) EditMenuButton.ContextMenu.IsOpen = false;
+        ModeDropdownPopup.IsOpen = true;
     }
 
     private void CloseModeDropdown()

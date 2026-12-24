@@ -32,6 +32,17 @@ def mask(key: str) -> str:
     return key[:6] + '•' * MASK_CHARS
 
 
+def expected_status(**overrides):
+    """The full /status contract: the DeepSeek fields plus the provider selection."""
+    status = {'configured': False, 'loadError': False, 'stored': False, 'masked': None,
+              'source': 'none', 'updatedAt': None, 'demo': False, 'active': 'deepseek',
+              'custom': {'configured': False, 'loadError': False, 'stored': False, 'name': None,
+                         'baseUrl': None, 'masked': None, 'source': 'none', 'updatedAt': None,
+                         'models': []}}
+    status.update(overrides)
+    return status
+
+
 def envelope(value: bytes) -> bytes:
     return dpapi(value, decrypt=False)
 
@@ -161,9 +172,7 @@ class CredentialTests(unittest.IsolatedAsyncioTestCase):
         r = await self.register('plain_one', 'plain@example.org')
         self.assertEqual((r.status_code, r.json()), (201, {'username': 'plain_one'}))
         await self.login('plain_one', '课本-Pass!')
-        self.assertEqual(await self.get_status(), {
-            'configured': False, 'loadError': False, 'stored': False, 'masked': None,
-            'source': 'none', 'updatedAt': None, 'demo': False})
+        self.assertEqual(await self.get_status(), expected_status())
 
         r = await self.register('keyed_one', 'keyed@example.org', key=KEY_A)
         self.assertEqual((r.status_code, r.json()), (201, {'username': 'keyed_one'}))

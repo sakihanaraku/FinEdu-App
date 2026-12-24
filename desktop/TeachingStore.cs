@@ -20,6 +20,11 @@ internal sealed class TeachingProject
     public string Duration { get; set; } = "45 分钟";
     public string LearnerNote { get; set; } = "";
     public string UpdatedAt { get; set; } = "";
+    /// <summary>"exercise"/"review" for standalone generator records; empty for 备课设计 workbench projects.</summary>
+    public string GeneratorKind { get; set; } = "";
+    /// <summary>备课讨论 turn that routed this record (empty for manually created records).</summary>
+    public string SourceTurnId { get; set; } = "";
+    public string SourceSessionId { get; set; } = "";
 
     // Stage 1 — 备课设计 (lesson plan)
     public string DesignLessonType { get; set; } = "新授课";
@@ -62,6 +67,8 @@ internal sealed class TeachingProject
 
     public int ConfirmedCount => (DesignConfirmed ? 1 : 0) + (ExerciseConfirmed ? 1 : 0) + (ReviewConfirmed ? 1 : 0);
     public string StageSummary => $"{ConfirmedCount}/3 阶段已确认";
+    /// <summary>Row subtitle in the history list: standalone generators show their own stage state.</summary>
+    public string ListSummary => GeneratorKind.Length > 0 ? StateLabel(GeneratorKind, false) : StageSummary;
 
     public string StateLabel(string stageKey, bool running) => stageKey switch
     {
@@ -178,9 +185,9 @@ internal sealed class TeachingStore
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
     private readonly string path;
 
-    public TeachingStore(string accountRoot)
+    public TeachingStore(string accountRoot, string fileName = "teaching-projects.json")
     {
-        path = Path.Combine(accountRoot, "teaching-projects.json");
+        path = Path.Combine(accountRoot, fileName);
     }
 
     public List<TeachingProject> Load()

@@ -25,6 +25,17 @@ PASSWORD = 'teacher'
 def masked(key: bytes) -> str:
     return key[:6].decode() + '•' * 8
 SESSION = {'X-FinEdu-Session': 'test-session'}
+
+
+def expected_status(**overrides):
+    """The full /status contract: the DeepSeek fields plus the provider selection."""
+    status = {'configured': False, 'loadError': False, 'stored': False, 'masked': None,
+              'source': 'none', 'updatedAt': None, 'demo': True, 'active': 'deepseek',
+              'custom': {'configured': False, 'loadError': False, 'stored': False, 'name': None,
+                         'baseUrl': None, 'masked': None, 'source': 'none', 'updatedAt': None,
+                         'models': []}}
+    status.update(overrides)
+    return status
 PROMPT = {'mode': 'quiz', 'prompt': '生成一道小学算术题', 'model': 'test-text-model', 'effort': 'none'}
 SYSTEM_SUFFIX = '优先用清晰的中文 Markdown（小标题、列表、表格、代码块）作答，数学公式使用 LaTeX（行内用 $...$，独立公式用 $$...$$）。对不确定的信息明确说明。'
 MULTI_TURN_NOTE = '这是多轮对话：请结合上文回答当前问题，不要重复已经讲过的内容。'
@@ -161,9 +172,7 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.client.delete('/auth/logout')).json(), {'authenticated': False})
         self.assertEqual((await self.client.get('/status')).status_code, 401)
         await self.sign_in(None)
-        self.assertEqual((await self.client.get('/status')).json(),
-                         {'configured': False, 'loadError': False, 'stored': False, 'masked': None,
-                          'source': 'none', 'updatedAt': None, 'demo': True})
+        self.assertEqual((await self.client.get('/status')).json(), expected_status())
 
     async def test_model_catalog_and_generation_options(self):
         await self.configure()
@@ -477,9 +486,8 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
         await self.sign_in(b'new-testing-key')
         # The session keeps working, but the UI must not claim the key was sealed.
         self.assertEqual((await self.client.get('/status')).json(),
-                         {'configured': True, 'loadError': False, 'stored': False,
-                          'masked': masked(b'new-testing-key'), 'source': 'environment',
-                          'updatedAt': None, 'demo': True})
+                         expected_status(configured=True, masked=masked(b'new-testing-key'),
+                                         source='environment'))
         self.assertEqual((await self.client.get('/models')).status_code, 200)
         second = await self.submit()
         self.assertEqual((await self.client.get(second)).json()['state'], 'completed')
@@ -490,22 +498,17 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
         # Environment keys are session-only: they are never sealed to the vault or database.
         self.assertIsNone(self.vault.saved)
         self.assertEqual((await self.client.get('/status')).json(),
-                         {'configured': True, 'loadError': False, 'stored': False,
-                          'masked': masked(KEY), 'source': 'environment', 'updatedAt': None, 'demo': True})
+                         expected_status(configured=True, masked=masked(KEY), source='environment'))
         # Without the variable there is no stored key to unseal.
         await self.sign_in(None)
-        self.assertEqual((await self.client.get('/status')).json(),
-                         {'configured': False, 'loadError': False, 'stored': False, 'masked': None,
-                          'source': 'none', 'updatedAt': None, 'demo': True})
+        self.assertEqual((await self.client.get('/status')).json(), expected_status())
         # An unusable environment value is refused instead of being stored.
         with mock.patch.dict(os.environ, {SECRET_ENV: 'short'}):
             r = await self.client.post('/auth/login?username=teacher',
                                        content=dpapi(PASSWORD.encode('utf-16-le'), decrypt=False))
         self.assertEqual(r.status_code, 200)
         self.client.headers['X-FinEdu-Auth'] = r.json()['token']
-        self.assertEqual((await self.client.get('/status')).json(),
-                         {'configured': False, 'loadError': True, 'stored': False, 'masked': None,
-                          'source': 'none', 'updatedAt': None, 'demo': True})
+        self.assertEqual((await self.client.get('/status')).json(), expected_status(loadError=True))
         self.assertIsNone(self.vault.saved)
 
     async def test_unsealable_secret_reports_load_error(self):
@@ -523,8 +526,7 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
                                          headers=SESSION) as client:
                 await sign_in(client, None)
                 status = (await client.get('/status')).json()
-                self.assertEqual(status, {'configured': False, 'loadError': True, 'stored': False,
-                                          'masked': None, 'source': 'none', 'updatedAt': None, 'demo': True})
+                self.assertEqual(status, expected_status(loadError=True))
 
 
 @unittest.skipUnless(sys.platform == 'win32', 'Windows DPAPI only')

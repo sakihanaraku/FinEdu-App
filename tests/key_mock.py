@@ -37,6 +37,14 @@ from backend.vault import dpapi, valid_key
 AUTH_FREE = ('/auth/state', '/auth/login', '/auth/register')
 PASSWORD_RULE = '密码长度需为 1–128 位，且不含控制字符。'
 FAKE_KEY = re.compile(r'sk-[a-z0-9]{3}-unit-test-only-[a-z0-9-]+')
+FAKE_CUSTOM_KEY = re.compile(r'[A-Za-z0-9._-]*unit-test-only[A-Za-z0-9._-]*')
+CUSTOM_KEY_MESSAGE = '密钥格式不正确，请检查后重试。'
+BASE_URL_MESSAGE = '接口地址不正确：请填写以 http:// 或 https:// 开头的服务地址，非本机地址必须使用 https。'
+NAME_MESSAGE = '显示名称不正确：需为 1–40 个可打印字符。'
+MODELS_MESSAGE = '请至少启用一个模型，且每个模型都需要支持文本输入。'
+MOCK_CUSTOM_MODELS = [{'id': 'mock-text-1', 'name': '模拟文本模型'},
+                      {'id': 'mock-vision-1', 'name': '模拟视觉模型'},
+                      {'id': 'mock-doc-1', 'name': '模拟文档模型'}]
 MASK_CHAR = '\u2022'
 MASK_LENGTH = 8
 VISIBLE_PREFIX = 6
@@ -81,6 +89,46 @@ def _fake_key(value: bytes) -> str | None:
 
 def _mask(key: str) -> str:
     return key[:VISIBLE_PREFIX] + MASK_CHAR * MASK_LENGTH
+
+
+def _mask_custom(key: str) -> str:
+    """A short custom key must never be revealed by its own mask: at most half of it is shown."""
+    return key[:min(6, len(key) // 2)] + MASK_CHAR * MASK_LENGTH
+
+
+def _fake_custom_key(value: bytes) -> str | None:
+    """Custom keys may be short, but only clearly fake ones are ever accepted or stored."""
+    if not 1 <= len(value) <= 512 or not all(33 <= ch <= 126 for ch in value):
+        return None
+    try:
+        text = value.decode('ascii')
+    except UnicodeDecodeError:
+        return None
+    return text if FAKE_CUSTOM_KEY.fullmatch(text) else None
+
+
+def _normalize_base_url(text: object) -> str | None:
+    if not isinstance(text, str):
+        return None
+    value = text.strip()
+    if not value or len(value) > 256 or not value.startswith(('http://', 'https://')):
+        return None
+    for suffix in ('/chat/completions', '/models'):
+        if value.endswith(suffix):
+            value = value[:-len(suffix)]
+    return value.rstrip('/')
+
+
+def _unprotect_custom_key(text: str) -> str:
+    raw = _decode_envelope(text, CUSTOM_KEY_MESSAGE)
+    try:
+        value = dpapi(raw, decrypt=True)
+    except OSError:
+        raise HTTPException(400, CUSTOM_KEY_MESSAGE) from None
+    key = _fake_custom_key(value)
+    if key is None:
+        raise HTTPException(400, CUSTOM_KEY_MESSAGE)
+    return key
 
 
 def _decode_envelope(text: object, message: str) -> bytes:
@@ -142,20 +190,41 @@ def create_app(token: str) -> FastAPI:
 
     def _load_context(username: str) -> dict:
         record = _read_store().get(username)
-        if not isinstance(record, dict) or not isinstance(record.get('blob'), str):
-            return {'key': None, 'load_error': False, 'source': 'none', 'updated_at': None}
+        ctx = {'key': None, 'load_error': False, 'source': 'none', 'updated_at': None,
+               'custom': None, 'custom_error': False, 'custom_updated_at': None, 'active': 'deepseek'}
+        if not isinstance(record, dict):
+            return ctx
+        if record.get('active') in ('deepseek', 'custom'):
+            ctx['active'] = record['active']
+        custom = record.get('custom')
+        if isinstance(custom, dict):
+            try:
+                key = _fake_custom_key(dpapi(base64.b64decode(custom['key'], validate=True), decrypt=True))
+                if key is None or not isinstance(custom.get('models'), list):
+                    raise ValueError('invalid custom configuration')
+                ctx['custom'] = {'name': custom['name'], 'baseUrl': custom['baseUrl'], 'key': key,
+                                 'models': custom['models']}
+                ctx['custom_updated_at'] = custom.get('updatedAt')
+            except Exception:
+                ctx['custom_error'] = True
+        blob = record.get('blob')
+        if not isinstance(blob, str):
+            return ctx
         try:
-            blob = base64.b64decode(record['blob'], validate=True)
-            key = _fake_key(dpapi(blob, decrypt=True))
+            key = _fake_key(dpapi(base64.b64decode(blob, validate=True), decrypt=True))
             if key is None:
                 raise ValueError('invalid key')
-            return {'key': key, 'load_error': False, 'source': 'database', 'updated_at': record.get('updatedAt')}
+            ctx.update({'key': key, 'load_error': False, 'source': 'database',
+                        'updated_at': record.get('updatedAt')})
         except Exception:
-            return {'key': None, 'load_error': True, 'source': 'none', 'updated_at': record.get('updatedAt')}
+            ctx.update({'key': None, 'load_error': True, 'source': 'none',
+                        'updated_at': record.get('updatedAt')})
+        return ctx
 
     def status_payload(username: str) -> dict:
         ctx = context_of(username)
         key = ctx['key']
+        custom = ctx['custom']
         return {
             'configured': key is not None,
             'loadError': ctx['load_error'],
@@ -164,6 +233,19 @@ def create_app(token: str) -> FastAPI:
             'source': ctx['source'],
             'updatedAt': ctx['updated_at'],
             'demo': username in DEMO_ACCOUNTS,
+            'active': ctx['active'],
+            'custom': {
+                'configured': custom is not None,
+                'loadError': ctx['custom_error'],
+                'stored': custom is not None,
+                'name': custom['name'] if custom else None,
+                'baseUrl': custom['baseUrl'] if custom else None,
+                'masked': _mask_custom(custom['key']) if custom else None,
+                'source': 'database' if custom else 'none',
+                'updatedAt': ctx['custom_updated_at'],
+                'models': [{'id': item['id'], 'name': item['name'], 'input': list(item['input'])}
+                           for item in custom['models']] if custom else [],
+            },
         }
 
     async def read_password(envelope: bytes) -> bytes:
@@ -217,8 +299,9 @@ def create_app(token: str) -> FastAPI:
             raise HTTPException(503, '账户数据不可用，请检查本地账户数据库。') from None
         if key is not None:
             store = _read_store()
-            store[username] = {'blob': base64.b64encode(dpapi(key.encode('ascii'), decrypt=False)).decode('ascii'),
-                               'updatedAt': _now()}
+            record = store.setdefault(username, {})
+            record['blob'] = base64.b64encode(dpapi(key.encode('ascii'), decrypt=False)).decode('ascii')
+            record['updatedAt'] = _now()
             _write_store(store)
         return {'username': username}
 
@@ -236,7 +319,11 @@ def create_app(token: str) -> FastAPI:
             raise HTTPException(503, '账户数据不可用，请检查本地账户数据库。') from None
         contexts[username] = _load_context(username)
         profile = None if username in DEMO_ACCOUNTS else hashlib.sha256(salt).hexdigest()[:32]
-        return {'token': issued, 'username': username, 'profile': profile}
+        # The login window signs in with mode=auto, which requires an offline lease timestamp
+        # even for an online session; without it the client answers "本地服务未确认登录方式".
+        return {'token': issued, 'username': username, 'profile': profile, 'offline': False,
+                'offlineExpiresAt': int(datetime.now(timezone.utc).timestamp()) + 3600,
+                'remoteSharing': False}
 
     @api.delete('/auth/logout')
     async def logout(request: Request):
@@ -250,7 +337,16 @@ def create_app(token: str) -> FastAPI:
     @api.get('/models')
     async def models(request: Request):
         username = username_of(request)
-        if context_of(username)['key'] is None:
+        ctx = context_of(username)
+        if ctx['active'] == 'custom':
+            if ctx['custom'] is None:
+                raise HTTPException(409, '请先配置自定义提供商。')
+            return {'models': [{'id': item['id'], 'name': item['name'], 'levels': ['none'],
+                                'defaultLevel': 'none', 'limit': 8192, 'contextWindow': 65536,
+                                'capabilities': {'images': 'image' in item['input'],
+                                                 'files': 'file' in item['input']}}
+                               for item in ctx['custom']['models']]}
+        if ctx['key'] is None:
             raise HTTPException(409, '请先配置 DeepSeek 密钥。')
         return {'models': MOCK_MODELS}
 
@@ -268,10 +364,11 @@ def create_app(token: str) -> FastAPI:
         key = _unprotect_key(_decode_envelope(data['key'], '密钥格式不正确，请检查后重试。'))
         store = _read_store()
         updated = _now()
-        store[username] = {'blob': base64.b64encode(dpapi(key.encode('ascii'), decrypt=False)).decode('ascii'),
-                           'updatedAt': updated}
+        record = store.setdefault(username, {})
+        record['blob'] = base64.b64encode(dpapi(key.encode('ascii'), decrypt=False)).decode('ascii')
+        record['updatedAt'] = updated
         _write_store(store)
-        contexts[username] = {'key': key, 'load_error': False, 'source': 'database', 'updated_at': updated}
+        contexts[username] = _load_context(username)
         return status_payload(username)
 
     @api.delete('/key')
@@ -286,10 +383,13 @@ def create_app(token: str) -> FastAPI:
         password = await read_password(_decode_envelope(data['password'], '请检查请求内容。'))
         verify_current_password(username, password)
         store = _read_store()
-        if username in store:
-            del store[username]
+        record = store.get(username)
+        if isinstance(record, dict):
+            # Only the DeepSeek key goes away; a saved custom provider must survive.
+            record.pop('blob', None)
+            record.pop('updatedAt', None)
             _write_store(store)
-        contexts[username] = {'key': None, 'load_error': False, 'source': 'none', 'updated_at': None}
+        contexts[username] = _load_context(username)
         return status_payload(username)
 
     @api.post('/key/test')
@@ -309,6 +409,138 @@ def create_app(token: str) -> FastAPI:
                 raise HTTPException(400, '尚未配置密钥。')
         # Simulated result only: never contacts DeepSeek.
         return {'ok': True, 'message': '连接成功：模拟 DeepSeek 服务返回 1 个可用模型。', 'models': 1}
+
+    @api.post('/provider/custom/models')
+    async def custom_models(request: Request):
+        username = username_of(request)
+        try:
+            data = await request.json()
+        except ValueError:
+            raise HTTPException(400, '请检查请求内容。') from None
+        if not isinstance(data, dict) or set(data) - {'baseUrl', 'key'}:
+            raise HTTPException(400, '请检查请求内容。')
+        ctx = context_of(username)
+        text = data.get('key')
+        base_url = data.get('baseUrl')
+        if isinstance(text, str) and text.strip():
+            if not isinstance(base_url, str) or not base_url.strip():
+                raise HTTPException(400, BASE_URL_MESSAGE)
+            _unprotect_custom_key(text)
+            if _normalize_base_url(base_url) is None:
+                raise HTTPException(400, BASE_URL_MESSAGE)
+        elif ctx['custom'] is not None:
+            stored = ctx['custom']
+            if isinstance(base_url, str) and base_url.strip():
+                url = _normalize_base_url(base_url)
+                # The saved key must never be sent to a host the user has just changed.
+                if url is None or url != stored['baseUrl']:
+                    raise HTTPException(400, '接口地址已更改，请重新输入密钥。')
+        else:
+            raise HTTPException(400, '请先填写接口地址和密钥。')
+        # Simulated catalogue only: never contacts any service.
+        return {'ok': True, 'message': f'获取到 {len(MOCK_CUSTOM_MODELS)} 个模型。', 'models': MOCK_CUSTOM_MODELS}
+
+    @api.put('/provider/custom')
+    async def save_custom(request: Request):
+        username = username_of(request)
+        try:
+            data = await request.json()
+        except ValueError:
+            raise HTTPException(400, '请检查请求内容。') from None
+        if (not isinstance(data, dict) or set(data) != {'password', 'name', 'baseUrl', 'key', 'models'}
+                or not all(isinstance(data[field], str) for field in ('password', 'name', 'baseUrl', 'key'))
+                or not isinstance(data['models'], list)):
+            raise HTTPException(400, '请检查请求内容。')
+        password = await read_password(_decode_envelope(data['password'], '请检查请求内容。'))
+        verify_current_password(username, password)
+        ctx = context_of(username)
+        url = _normalize_base_url(data['baseUrl'])
+        if url is None:
+            raise HTTPException(400, BASE_URL_MESSAGE)
+        name = data['name'].strip()
+        if not 1 <= len(name) <= 40 or not name.isprintable():
+            raise HTTPException(400, NAME_MESSAGE)
+        if data['key'].strip():
+            key = _unprotect_custom_key(data['key'])
+        else:
+            stored = ctx['custom']
+            if stored is None:
+                raise HTTPException(400, CUSTOM_KEY_MESSAGE)
+            if url != stored['baseUrl']:
+                raise HTTPException(400, '接口地址已更改，请重新输入密钥。')
+            key = stored['key']
+        models: list[dict] = []
+        for item in data['models']:
+            if not isinstance(item, dict) or not isinstance(item.get('id'), str) or not item['id']:
+                raise HTTPException(400, MODELS_MESSAGE)
+            raw = item.get('input') or []
+            inputs = [x for x in ('text', 'image', 'file') if x in raw] if isinstance(raw, list) else []
+            if 'text' not in inputs:
+                raise HTTPException(400, MODELS_MESSAGE)
+            label = item.get('name')
+            models.append({'id': item['id'], 'name': label if isinstance(label, str) and label.strip() else item['id'],
+                           'input': inputs})
+        if not models or len(models) > 200:
+            raise HTTPException(400, MODELS_MESSAGE)
+        store = _read_store()
+        record = store.setdefault(username, {})
+        record['custom'] = {'name': name, 'baseUrl': url,
+                            'key': base64.b64encode(dpapi(key.encode('ascii'), decrypt=False)).decode('ascii'),
+                            'models': models, 'updatedAt': _now()}
+        _write_store(store)
+        contexts[username] = _load_context(username)
+        return status_payload(username)
+
+    @api.delete('/provider/custom')
+    async def remove_custom(request: Request):
+        username = username_of(request)
+        try:
+            data = await request.json()
+        except ValueError:
+            raise HTTPException(400, '请检查请求内容。') from None
+        if not isinstance(data, dict) or set(data) != {'password'}:
+            raise HTTPException(400, '请检查请求内容。')
+        password = await read_password(_decode_envelope(data['password'], '请检查请求内容。'))
+        verify_current_password(username, password)
+        store = _read_store()
+        record = store.get(username)
+        if isinstance(record, dict):
+            record.pop('custom', None)
+            if record.get('active') == 'custom':
+                record['active'] = 'deepseek'
+            _write_store(store)
+        contexts[username] = _load_context(username)
+        return status_payload(username)
+
+    @api.post('/provider/custom/test')
+    async def test_custom(request: Request):
+        username = username_of(request)
+        if context_of(username)['custom'] is None:
+            raise HTTPException(400, '请先配置自定义提供商。')
+        return {'ok': True, 'message': f'连接正常，服务提供 {len(MOCK_CUSTOM_MODELS)} 个模型。',
+                'models': len(MOCK_CUSTOM_MODELS)}
+
+    @api.post('/provider/select')
+    async def select_provider(request: Request):
+        username = username_of(request)
+        try:
+            data = await request.json()
+        except ValueError:
+            raise HTTPException(400, '请检查请求内容。') from None
+        target = data.get('provider') if isinstance(data, dict) else None
+        if target not in ('deepseek', 'custom'):
+            raise HTTPException(400, '请选择有效的提供商。')
+        ctx = context_of(username)
+        if target == 'custom' and ctx['custom'] is None:
+            raise HTTPException(409, '请先配置自定义提供商。')
+        if target == 'deepseek' and ctx['key'] is None:
+            raise HTTPException(409, '请先配置 DeepSeek 密钥。')
+        store = _read_store()
+        record = store.setdefault(username, {})
+        record['active'] = target
+        _write_store(store)
+        contexts[username] = _load_context(username)
+        return status_payload(username)
 
     return api
 

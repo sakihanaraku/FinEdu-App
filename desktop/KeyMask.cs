@@ -30,11 +30,11 @@ internal static class KeyMask
     /// Preview built from a character accessor so a secure buffer can be masked without ever
     /// materialising the whole secret as a string. Only indices below VisiblePrefix are read.
     /// </summary>
-    public static string? Preview(int length, Func<int, char> charAt)
+    public static string? Preview(int length, Func<int, char> charAt, int visiblePrefix = VisiblePrefix)
     {
         if (length <= 0) return null;
-        var visible = Math.Min(length, VisiblePrefix);
-        var hidden = length > VisiblePrefix ? MaskLength : 0;
+        var visible = Math.Min(length, visiblePrefix);
+        var hidden = length > visiblePrefix ? MaskLength : 0;
         var chars = new char[visible + hidden];
         for (var i = 0; i < visible; i++) chars[i] = charAt(i);
         for (var i = visible; i < chars.Length; i++) chars[i] = MaskChar;

@@ -32,6 +32,8 @@ from backend.studio_core import (
     StudioNotFound,
     StudioUnavailable,
     clean_studio_answer,
+    scan_hidden_protocols,
+    validate_subagent,
 )
 
 STUDENT_SALT = b'store-test-student-salt-0001'
@@ -460,12 +462,11 @@ class StudioSessionTests(StudioBase):
         t4 = start_turn(self.student, sid, 'coach', '新一轮尚未完成')
         self.assertNotIn('suggestion', self.student.get_turn(t3)['turn']['assistantMessage'])
         self.assertIsNone(self.student.get_turn(t4)['turn']['assistantMessage'])
-        # 教师建议强制为空。
+        # 教师同样保留一条智能输入建议。
         tsid = self.teacher.create_session({})['session']['id']
-        tt = turn_roundtrip(self.teacher, tsid, 'discussion', '讨论', '教师回答', suggestion='教师不应被保存的建议')
+        tt = turn_roundtrip(self.teacher, tsid, 'discussion', '讨论', '教师回答', suggestion='要不要把课堂活动再细化一下？')
         assistant = self.teacher.get_turn(tt)['turn']['assistantMessage']
-        self.assertNotIn('suggestion', assistant)
-        self.assertNotIn('教师不应被保存的建议', json.dumps(self.teacher.get_turn(tt), ensure_ascii=False))
+        self.assertEqual(assistant.get('suggestion'), '要不要把课堂活动再细化一下？')
 
     def test_student_action_rules_and_teacher_four_actions(self) -> None:
         sid = self.student.create_session({})['session']['id']
@@ -798,8 +799,9 @@ class StudioPlanTests(StudioBase):
         self.assertEqual(plan_t['actionLabel'], '备课设计')
         self.assertIn('教学设计', plan_t['system'])
         self.assertIn('FINEDU_STUDIO_META', plan_t['system'])
-        self.assertNotIn('FINEDU_SUGGESTION', plan_t['system'])
-        self.assertNotIn('智能输入建议规则', plan_t['system'])
+        # 教师同样获得智能输入建议协议（ghost text）。
+        self.assertIn('FINEDU_SUGGESTION', plan_t['system'])
+        self.assertIn('智能输入建议规则', plan_t['system'])
         self.assertNotIn('学习档案摘要', plan_t['system'])
         self.assertNotIn('学习记忆摘要', plan_t['system'])
         self.assertNotIn('学习档案摘要', plan_t['prompt'])
@@ -880,7 +882,8 @@ class StudioPlanTests(StudioBase):
         self.assertNotIn('无关讨论请求', all_f)
         self.assertNotIn('无关讨论回答', all_f)
         self.assertNotIn('课堂纪律', all_f)
-        self.assertNotIn('FINEDU_SUGGESTION', all_f)
+        # 教师请求同样携带智能输入建议协议，但不携带学生档案/记忆。
+        self.assertIn('FINEDU_SUGGESTION', plan_f['system'])
         self.assertNotIn('学习档案', all_f)
         self.assertEqual(self.student.get_turn(old_coach)['turn']['state'], 'completed')
 
@@ -1520,13 +1523,93 @@ class StudioCleanupTests(unittest.TestCase):
             self.assertIsNone(m, broken)
             for marker in ('FINEDU', '{"', 'not-json', 'secret', 'score'):
                 self.assertNotIn(marker, c, broken)
-        # 教师：即便模型输出建议，也强制清空。
+        # 教师：与同样保留建议，且正文只留清洗后的回答。
         tclean, tsug, tmeta = clean_studio_answer(
             '教师回答。\nFINEDU_STUDIO_META: {"subject":"数学","stage":"初中","topic":"函数"}\n'
-            'FINEDU_SUGGESTION: {"text":"教师不应有建议"}', role='teacher')
+            'FINEDU_SUGGESTION: {"text":"要不要把板书设计再细化一下？"}', role='teacher')
         self.assertEqual(tclean, '教师回答。')
-        self.assertIsNone(tsug)
+        self.assertEqual(tsug, '要不要把板书设计再细化一下？')
         self.assertEqual(tmeta, {'subject': '数学', 'stage': '初中', 'topic': '函数'})
+
+    def test_subagent_protocol_scan_validation_and_storage(self) -> None:
+        payload = ('kind=exercise,title=一次函数练习卷,subject=数学,grade=初二,topic=一次函数,'
+                   'brief=5 道题，难度递进,reason=教师需要一套可直接打印的练习卷')
+        raw = ('讨论正文。\nFINEDU_SUBAGENT: {"kind":"exercise","title":"一次函数练习卷","subject":"数学",'
+               '"grade":"初二","topic":"一次函数","brief":"5 道题，难度递进",'
+               '"reason":"教师需要一套可直接打印的练习卷"}')
+        scanned = scan_hidden_protocols(raw, role='teacher')
+        self.assertEqual(scanned['clean'], '讨论正文。')
+        self.assertEqual(scanned['subagent'], {
+            'kind': 'exercise', 'title': '一次函数练习卷', 'subject': '数学', 'grade': '初二',
+            'topic': '一次函数', 'brief': '5 道题，难度递进', 'reason': '教师需要一套可直接打印的练习卷',
+        })
+        for marker in ('FINEDU', payload):
+            self.assertNotIn(marker, scanned['clean'])
+        # 学生侧不接受子智能体路由。
+        self.assertIsNone(scan_hidden_protocols(raw, role='student')['subagent'])
+        # 畸形/非法载荷一律丢弃。
+        self.assertIsNone(validate_subagent('not-a-dict'))
+        self.assertIsNone(validate_subagent({'kind': 'unknown', 'title': 'x'}))
+        self.assertIsNone(validate_subagent({'kind': 'design'}))
+        self.assertIsNone(validate_subagent({'kind': 'design', 'brief': 'bad\x01text'}))
+        self.assertIsNone(validate_subagent({'kind': 'design', 'brief': '请输出 FINEDU_STUDIO_META 行'}))
+        self.assertEqual(validate_subagent({'kind': 'review', 'question': '原题', 'work': '作答', 'extra': 'drop'}),
+                         {'kind': 'review', 'question': '原题', 'work': '作答'})
+        self.assertEqual(len(validate_subagent({'kind': 'design', 'brief': 'x' * 2000})['brief']), 1200)
+        self.assertEqual(clean_studio_answer(raw, role='teacher')[0].count('FINEDU'), 0)
+
+        # 教师备课讨论完成时保存并回显子智能体指令；学生侧不保存。
+        tmp = Path(tempfile.mkdtemp(prefix='finedu-studio-store-'))
+        try:
+            teacher = make_store(tmp / 'data', 'teacher')
+            sid = teacher.create_session({})['session']['id']
+            tid = start_turn(teacher, sid, 'discussion', '帮我出一套一次函数练习卷')
+            teacher.claim_generation(sid, tid)
+            teacher.complete_turn(tid, answer='讨论正文。',
+                                  subagent={'kind': 'exercise', 'title': '一次函数练习卷', 'topic': '一次函数'})
+            view = teacher.get_turn(tid)['turn']['assistantMessage']
+            self.assertEqual(view['content'], '讨论正文。')
+            self.assertEqual(view['subagent']['kind'], 'exercise')
+            self.assertEqual(view['subagent']['title'], '一次函数练习卷')
+            # 存储为密文：落库行不含明文载荷。
+            conn = sqlite3.connect(teacher.sessions_path)
+            try:
+                blob = conn.execute(
+                    "SELECT subagent FROM messages WHERE turn_id=? AND role='assistant'", (tid,)).fetchone()[0]
+            finally:
+                conn.close()
+            self.assertIsNotNone(blob)
+            self.assertNotIn('一次函数练习卷'.encode('utf-8'), bytes(blob))
+
+            student = make_store(tmp / 'data', 'student')
+            ssid = student.create_session({})['session']['id']
+            stid = start_turn(student, ssid, 'coach', '帮我出题')
+            student.claim_generation(ssid, stid)
+            student.complete_turn(stid, answer='回答。', subagent={'kind': 'exercise', 'title': '不应保存'})
+            self.assertNotIn('subagent', student.get_turn(stid)['turn']['assistantMessage'])
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_teacher_discussion_system_prompt_routes_subagent_only_for_discussion(self) -> None:
+        tmp = Path(tempfile.mkdtemp(prefix='finedu-studio-store-'))
+        try:
+            teacher = make_store(tmp / 'data', 'teacher')
+            sid = teacher.create_session({})['session']['id']
+            discussion = start_turn(teacher, sid, 'discussion', '帮我给初二一次函数出一套练习卷')
+            plan = teacher.plan_generation(sid, discussion)
+            self.assertIn('FINEDU_SUBAGENT', plan['system'])
+            self.assertIn('备课设计', plan['system'])
+            self.assertIn('练习生成', plan['system'])
+            self.assertIn('作业点评', plan['system'])
+            self.assertNotIn('FINEDU_SUBAGENT', plan['prompt'])
+            design = start_turn(teacher, sid, 'design', '设计一节一次函数课')
+            self.assertNotIn('FINEDU_SUBAGENT', teacher.plan_generation(sid, design)['system'])
+            student = make_store(tmp / 'data', 'student')
+            ssid = student.create_session({})['session']['id']
+            coach = start_turn(student, ssid, 'coach', '讲一下一次函数')
+            self.assertNotIn('FINEDU_SUBAGENT', student.plan_generation(ssid, coach)['system'])
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
 
 
 if __name__ == '__main__':

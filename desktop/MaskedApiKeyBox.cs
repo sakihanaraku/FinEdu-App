@@ -18,6 +18,33 @@ public partial class MaskedApiKeyBox : UserControl
 
     private readonly SecureString secret = new();
 
+    private int visiblePrefix = KeyMask.VisiblePrefix;
+    private bool clampPrefixToHalf;
+
+    /// <summary>How many leading characters stay readable; a short custom key shows fewer.</summary>
+    public int VisiblePrefix
+    {
+        get => visiblePrefix;
+        set { visiblePrefix = Math.Max(0, value); Render(); }
+    }
+
+    /// <summary>
+    /// Never reveal more than half of a short secret: a one- or two-character key would otherwise
+    /// be shown in full by its own mask. DeepSeek keys keep the fixed prefix.
+    /// </summary>
+    public bool ClampPrefixToHalf
+    {
+        get => clampPrefixToHalf;
+        set { clampPrefixToHalf = value; Render(); }
+    }
+
+    /// <summary>Readable characters for the current secret length.</summary>
+    private int VisibleCount()
+    {
+        var visible = Math.Min(secret.Length, visiblePrefix);
+        return clampPrefixToHalf ? Math.Min(visible, secret.Length / 2) : visible;
+    }
+
     public MaskedApiKeyBox()
     {
         InitializeComponent();
@@ -151,7 +178,7 @@ public partial class MaskedApiKeyBox : UserControl
     private (int Start, int End) SelectionRange()
     {
         var length = secret.Length;
-        var visible = Math.Min(length, KeyMask.VisiblePrefix);
+        var visible = VisibleCount();
         var start = Display.SelectionStart;
         var end = start + Display.SelectionLength;
         if (end <= visible) return (Math.Min(start, length), Math.Min(end, length));
@@ -197,8 +224,9 @@ public partial class MaskedApiKeyBox : UserControl
 
     private void Render()
     {
-        var prefix = ReadPrefix(Math.Min(secret.Length, KeyMask.VisiblePrefix));
-        var preview = KeyMask.Preview(secret.Length, i => prefix[i]) ?? "";
+        var visible = VisibleCount();
+        var prefix = ReadPrefix(visible);
+        var preview = KeyMask.Preview(secret.Length, i => prefix[i], visible) ?? "";
         Display.Text = preview;
         PlaceholderText.Visibility = secret.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
         Display.CaretIndex = preview.Length;

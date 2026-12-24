@@ -28,6 +28,8 @@ internal sealed class FileTab
     public string? SelectedPath { get; set; }
     public string? PreviewPath { get; set; }
     public List<string> BackStack { get; } = new();
+    /// <summary>Dedicated hand-off tab reused by delivery previews so they never pile up.</summary>
+    public bool DeliveryPreview { get; set; }
 }
 
 /// <summary>
@@ -52,6 +54,9 @@ public partial class FileDrawer : UserControl
     private bool showingSource;
     private Action<string>? inputConfirm;
     private Brush mutedBrush = Brushes.Gray;
+    private readonly DispatcherTimer searchDebounceTimer;
+    private CancellationTokenSource? listLoadCancellation;
+    private int listLoadVersion;
 
     // Test seams: production uses the real Windows shell launchers.
     internal static Action<string>? TerminalLauncherOverride;
@@ -59,7 +64,6 @@ public partial class FileDrawer : UserControl
     internal static Action<string>? ExternalLauncherOverride;
     internal Func<string, string, bool>? ConfirmDeleteOverride;
 
-    internal event Action? CollapseRequested;
     internal bool IsConnected => connected;
     internal string AccountRoot => root;
     internal IReadOnlyList<FileTab> Tabs => tabs;
@@ -76,6 +80,12 @@ public partial class FileDrawer : UserControl
         mutedBrush = (Brush)FindResource("Muted");
         FileList.ContextMenu = BuildContextMenu();
         FileList.ContextMenuOpening += OnListContextMenuOpening;
+        searchDebounceTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(220) };
+        searchDebounceTimer.Tick += (_, _) =>
+        {
+            searchDebounceTimer.Stop();
+            if (Active is { } tab) StartAsyncListLoad(tab, listLoadVersion);
+        };
         PreviewKeyDown += OnDrawerPreviewKeyDown;
     }
 
@@ -124,6 +134,7 @@ public partial class FileDrawer : UserControl
 
     internal void Disconnect()
     {
+        CancelPendingListLoad();
         connected = false;
         root = "";
         tabs = [];
@@ -157,6 +168,7 @@ public partial class FileDrawer : UserControl
             }
             else
             {
+                CancelPendingListLoad();
                 ResetPreviewState();
                 updatingUi = true;
                 FileList.ItemsSource = null;
@@ -503,8 +515,12 @@ public partial class FileDrawer : UserControl
     {
         var recent = Active?.ShowingRecent == true;
         ViewBadge.Visibility = recent ? Visibility.Visible : Visibility.Collapsed;
-        ChangesLabel.Text = recent ? "返回文件" : "检视变更";
-        SearchPlaceholder.Text = recent ? "搜索最近变更（名称或相对路径）" : "搜索名称或路径（递归当前文件夹）";
+        ChangesLabel.Text = recent ? "返回文件" : "最近";
+        AutomationProperties.SetName(ChangesButton, recent ? "返回文件列表" : "最近变更");
+        SearchPlaceholder.Text = recent ? "搜索最近变更" : "搜索文件名或路径";
+        ToolTipService.SetToolTip(SearchBox, recent
+            ? "按文件名或相对路径筛选近 30 天变更 · Ctrl+F 快速定位"
+            : "递归搜索当前文件夹，最多显示 300 项 · Ctrl+F 快速定位");
         var button = ChangesButton;
         ToolTipService.SetToolTip(button, recent ? "返回当前文件夹列表" : "查看账户目录内近 30 天修改过的文件");
     }
@@ -599,32 +615,95 @@ public partial class FileDrawer : UserControl
 
     // ---------------------------------------------------------------- list & search
 
+    private int CancelPendingListLoad()
+    {
+        searchDebounceTimer.Stop();
+        listLoadCancellation?.Cancel();
+        listLoadCancellation?.Dispose();
+        listLoadCancellation = null;
+        return ++listLoadVersion;
+    }
+
     private void RefreshList()
     {
         if (!connected || Active is not { } tab) return;
-        List<FileEntry> entries;
-        string? error = null;
-        try
+        var version = CancelPendingListLoad();
+        var query = tab.Search.Trim();
+
+        if (tab.ShowingRecent || query.Length > 0)
         {
-            if (tab.ShowingRecent)
+            if (query.Length > 0)
             {
-                entries = FileBrowser.RecentFiles(tab.RootFolder, 30, 200);
-                var query = tab.Search.Trim();
-                if (query.Length > 0)
-                    entries = entries.Where(e => e.Name.Contains(query, StringComparison.OrdinalIgnoreCase) ||
-                                                 e.RelativeFolder.Contains(query, StringComparison.OrdinalIgnoreCase)).ToList();
+                SetStatus(tab.ShowingRecent ? "输入完成后筛选…" : "输入完成后搜索…");
+                searchDebounceTimer.Start();
             }
             else
             {
-                entries = FileBrowser.ListFolder(tab.Folder, tab.Search);
+                StartAsyncListLoad(tab, version);
             }
+            return;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or DirectoryNotFoundException or ArgumentException)
+
+        List<FileEntry> entries;
+        string? error = null;
+        try { entries = FileBrowser.ListFolder(tab.Folder); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
         {
             entries = [];
             error = ex.Message;
         }
+        ApplyListEntries(tab, query, recent: false, entries, error);
+    }
 
+    private async void StartAsyncListLoad(FileTab tab, int version)
+    {
+        if (!connected || !ReferenceEquals(Active, tab) || version != listLoadVersion) return;
+        var folder = tab.Folder;
+        var rootFolder = tab.RootFolder;
+        var query = tab.Search.Trim();
+        var recent = tab.ShowingRecent;
+        var cancellation = new CancellationTokenSource();
+        listLoadCancellation = cancellation;
+        var token = cancellation.Token;
+        SetStatus(recent ? "正在读取最近变更…" : $"正在搜索「{query}」…");
+        CountText.Text = recent ? "读取中…" : "搜索中…";
+
+        try
+        {
+            var entries = await Task.Run(() =>
+            {
+                if (recent)
+                {
+                    var results = FileBrowser.RecentFiles(rootFolder, 30, 200, cancellationToken: token);
+                    return query.Length == 0 ? results : results.Where(e =>
+                        e.Name.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+                        e.RelativeFolder.Contains(query, StringComparison.OrdinalIgnoreCase)).ToList();
+                }
+                return FileBrowser.ListFolder(folder, query, cancellationToken: token);
+            }, token);
+
+            if (version != listLoadVersion || !connected || !ReferenceEquals(Active, tab) ||
+                !string.Equals(tab.Folder, folder, StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(tab.RootFolder, rootFolder, StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(tab.Search.Trim(), query, StringComparison.Ordinal) || tab.ShowingRecent != recent)
+                return;
+            ApplyListEntries(tab, query, recent, entries, error: null);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            if (version == listLoadVersion && connected && ReferenceEquals(Active, tab))
+                ApplyListEntries(tab, query, recent, [], ex.Message);
+        }
+        finally
+        {
+            if (ReferenceEquals(listLoadCancellation, cancellation)) listLoadCancellation = null;
+            cancellation.Dispose();
+        }
+    }
+
+    private void ApplyListEntries(FileTab tab, string query, bool recent, List<FileEntry> entries, string? error)
+    {
         updatingUi = true;
         try
         {
@@ -636,14 +715,14 @@ public partial class FileDrawer : UserControl
         }
         finally { updatingUi = false; }
 
-        var searching = tab.Search.Trim().Length > 0;
+        var searching = query.Length > 0;
         EmptyText.Text = error != null ? "无法读取：" + error
-            : tab.ShowingRecent
-                ? (searching ? $"最近变更中没有匹配「{tab.Search.Trim()}」的文件" : "近 30 天没有文件变更")
-                : searching ? $"没有匹配「{tab.Search.Trim()}」的文件或文件夹" : "这个文件夹是空的";
+            : recent
+                ? (searching ? $"最近变更中没有匹配「{query}」的文件" : "近 30 天没有文件变更")
+                : searching ? $"没有匹配「{query}」的文件或文件夹" : "这个文件夹是空的";
         EmptyPanel.Visibility = entries.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         FileList.Visibility = entries.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
-        CountText.Text = tab.ShowingRecent ? $"{entries.Count} 项变更" : $"{entries.Count} 项";
+        CountText.Text = recent ? $"{entries.Count} 项变更" : $"{entries.Count} 项";
         if (error != null) SetStatus(error, true);
     }
 
@@ -964,14 +1043,78 @@ public partial class FileDrawer : UserControl
     {
         try
         {
-            if (RevealLauncherOverride != null) RevealLauncherOverride(path);
-            else Process.Start(new ProcessStartInfo("explorer.exe", FileBrowser.RevealArguments(path)) { UseShellExecute = true });
-            SetStatus("已在资源管理器中显示：" + Path.GetFileName(path.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)));
+            if (RevealLauncherOverride != null)
+            {
+                RevealLauncherOverride(path);
+                SetStatus("已在资源管理器中显示：" + Path.GetFileName(path.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)));
+                return;
+            }
+            RevealWithShellAsync(path);
         }
         catch (Exception ex) when (ex is IOException or Win32Exception or UnauthorizedAccessException)
         {
             SetStatus("无法打开资源管理器：" + ex.Message, true);
         }
+    }
+
+    private async void RevealWithShellAsync(string path)
+    {
+        string full;
+        try { full = Path.GetFullPath(path); }
+        catch (Exception ex) when (ex is ArgumentException or IOException)
+        {
+            SetStatus("路径无效：" + ex.Message, true);
+            return;
+        }
+
+        if (FileBrowser.IsLowIntegrityProcess())
+        {
+            TryCopyToClipboard(full);
+            SetStatus("当前程序处于受限沙箱环境（低完整性级别），系统阻止打开资源管理器；已复制完整路径，可在普通资源管理器地址栏粘贴打开", true);
+            return;
+        }
+
+        const string openingText = "正在打开资源管理器…";
+        SetStatus(openingText);
+        Process? proc;
+        try { proc = Process.Start(FileBrowser.ExplorerRevealStart(full)); }
+        catch (Exception ex) when (ex is IOException or Win32Exception or UnauthorizedAccessException or InvalidOperationException)
+        {
+            SetStatus("无法打开资源管理器：" + ex.Message, true);
+            return;
+        }
+        if (proc == null) { SetStatus("无法打开资源管理器：系统未返回进程。", true); return; }
+
+        await Task.Delay(1600);
+        if (StatusText.Text != openingText) return;
+        try
+        {
+            proc.Refresh();
+            if (proc.HasExited)
+            {
+                var code = unchecked((uint)proc.ExitCode);
+                // Explorer commonly returns 0 or 1 when it delegates the window to the running shell.
+                if (code is 0 or 1)
+                {
+                    SetStatus("已在资源管理器中显示：" + Path.GetFileName(full.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)));
+                }
+                else
+                {
+                    TryCopyToClipboard(full);
+                    SetStatus($"资源管理器启动失败（退出码 0x{code:X8}，{FileBrowser.ProcessIntegrityLabel()}）；已复制路径，可手动粘贴打开", true);
+                }
+            }
+            else
+            {
+                SetStatus("已在资源管理器中显示：" + Path.GetFileName(full.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)));
+            }
+        }
+        catch (InvalidOperationException) { }
+    }
+
+    private static void TryCopyToClipboard(string text)
+    {
+        try { Clipboard.SetText(text); } catch (Exception ex) when (ex is ExternalException or InvalidOperationException) { }
     }
 
     private void TerminalClick(object sender, RoutedEventArgs e)
@@ -983,7 +1126,7 @@ public partial class FileDrawer : UserControl
             else
             {
                 var spec = FileBrowser.TerminalSpec(tab.Folder);
-                Process.Start(new ProcessStartInfo(spec.FileName, spec.Arguments) { UseShellExecute = true });
+                Process.Start(FileBrowser.ShellLaunch(spec.FileName, spec.Arguments, tab.Folder));
             }
             SetStatus("已在新终端打开：" + ShortPath(tab.Folder));
         }
@@ -1046,6 +1189,61 @@ public partial class FileDrawer : UserControl
         var dialog = new OpenFolderDialog { Title = "选择要浏览的文件夹", Multiselect = false };
         if (dialog.ShowDialog(Window.GetWindow(this)) != true) return;
         SetTabRoot(dialog.FolderName);
+    }
+
+    /// <summary>
+    /// Navigates to the folder containing <paramref name="path"/> and opens the inline preview for it.
+    /// With <paramref name="dedicatedTab"/> the preview reuses one hand-off tab (delivery previews)
+    /// instead of retargeting whatever the user was browsing.
+    /// </summary>
+    internal bool PreviewFile(string path, string? title = null, bool dedicatedTab = false)
+    {
+        if (!connected) return false;
+        string full;
+        try { full = Path.GetFullPath(path); }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { return false; }
+        if (!File.Exists(full)) return false;
+        var folder = Path.GetDirectoryName(full);
+        if (string.IsNullOrEmpty(folder) || !Directory.Exists(folder)) return false;
+
+        var index = dedicatedTab
+            ? tabs.FindIndex(t => t.DeliveryPreview)
+            : tabs.FindIndex(t => !t.ShowingRecent && !t.DeliveryPreview &&
+                                  string.Equals(t.Folder, folder, StringComparison.OrdinalIgnoreCase));
+        if (index < 0 && dedicatedTab)
+        {
+            tabs.Add(new FileTab { Folder = folder, RootFolder = root, Title = title ?? "交付预览", DeliveryPreview = true });
+            index = tabs.Count - 1;
+        }
+        if (index < 0) index = activeIndex;
+        if (index < 0 || index >= tabs.Count) return false;
+        activeIndex = index;
+
+        var tab = tabs[activeIndex];
+        tab.Folder = folder;
+        if (tab.RootFolder.Length == 0 || !IsInsideOrEqual(folder, tab.RootFolder)) tab.RootFolder = folder;
+        tab.Title = title ?? FolderLabel(folder);
+        tab.Fresh = false;
+        tab.ShowingRecent = false;
+        tab.Search = "";
+        tab.SelectedPath = full;
+        tab.PreviewPath = full;
+        tab.BackStack.Clear();
+        ResetPreviewState();
+        HideInput();
+        updatingUi = true;
+        SearchBox.Text = "";
+        updatingUi = false;
+        UpdateSearchVisual();
+        RenderTabs();
+        RenderQuickChips();
+        RenderBreadcrumb();
+        UpdateViewBadge();
+        UpdateNavState();
+        RefreshList();
+        var entry = Entries().FirstOrDefault(e => string.Equals(e.FullPath, full, StringComparison.OrdinalIgnoreCase)) ?? BuildEntry(full);
+        ShowPreview(entry);
+        return IsPreviewOpen;
     }
 
     /// <summary>Opens or focuses a tab scoped to a workspace folder, keeping other tabs intact.</summary>
@@ -1307,10 +1505,23 @@ public partial class FileDrawer : UserControl
 
     private void OnDrawerPreviewKeyDown(object sender, KeyEventArgs e)
     {
+        if (!IsInputOpen && e.Key == Key.F && Keyboard.Modifiers.HasFlag(ModifierKeys.Control))
+        {
+            SearchBox.Focus();
+            SearchBox.SelectAll();
+            e.Handled = true;
+            return;
+        }
         if (e.Key != Key.Escape) return;
         if (IsInputOpen)
         {
             HideInput();
+            e.Handled = true;
+        }
+        else if (SearchBox.Text.Length > 0)
+        {
+            SearchBox.Clear();
+            SearchBox.Focus();
             e.Handled = true;
         }
         else if (IsPreviewOpen)
@@ -1320,7 +1531,6 @@ public partial class FileDrawer : UserControl
         }
     }
 
-    private void CollapseClick(object sender, RoutedEventArgs e) => CollapseRequested?.Invoke();
 
     // ---------------------------------------------------------------- helpers
 

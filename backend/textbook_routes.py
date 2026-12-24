@@ -16,7 +16,7 @@ from .textbook import MAX_NOTE, TEXTBOOK_BODY_LIMIT, TextbookError, TextbookServ
 SMALL_BODY = 32_768
 
 
-def add_textbook_routes(api, auth, bearer, current, textbook: TextbookService) -> None:
+def add_textbook_routes(api, auth, bearer, current, textbook: TextbookService, provider_for=None) -> None:
     @api.exception_handler(TextbookError)
     async def textbook_error(request: Request, exc: TextbookError):
         return JSONResponse({'detail': str(exc)}, status_code=exc.status)
@@ -42,10 +42,17 @@ def add_textbook_routes(api, auth, bearer, current, textbook: TextbookService) -
             raise HTTPException(400, '请求内容格式不正确。')
         return data
 
-    def generation_for(request: Request, data: dict) -> tuple:
-        ctx = require_teacher(request)
+    def resolve(ctx):
+        """The credential this account generates with; older callers pass the raw key."""
+        if provider_for is not None:
+            return provider_for(ctx)
         if not ctx.key:
             raise HTTPException(409, '请先配置 DeepSeek 密钥。')
+        return ctx.key
+
+    def generation_for(request: Request, data: dict) -> tuple:
+        ctx = require_teacher(request)
+        provider = resolve(ctx)
         model_id = data.get('model')
         effort = data.get('effort')
         if not isinstance(model_id, str) or not isinstance(effort, str):
@@ -55,7 +62,7 @@ def add_textbook_routes(api, auth, bearer, current, textbook: TextbookService) -
             raise HTTPException(409, '所选模型不可用，请刷新模型列表。')
         if effort not in (model.levels or ('none',)):
             raise HTTPException(422, '所选模型不支持该思考等级。')
-        return ctx, Generation(model.id, effort, model.limit, model.context_window)
+        return ctx, provider, Generation(model.id, effort, model.limit, model.context_window)
 
     @api.get('/textbook/projects')
     async def list_textbook_projects(request: Request):
@@ -98,8 +105,8 @@ def add_textbook_routes(api, auth, bearer, current, textbook: TextbookService) -
     @api.post('/textbook/projects/{project_id}/stages/{stage}/start')
     async def start_textbook_stage(request: Request, project_id: str, stage: str):
         data = await json_body(request)
-        ctx, generation = generation_for(request, data)
-        return await textbook.start_stage(project_id, stage, ctx.key, generation)
+        ctx, provider, generation = generation_for(request, data)
+        return await textbook.start_stage(project_id, stage, provider, generation)
 
     @api.post('/textbook/projects/{project_id}/stages/{stage}/decision')
     async def decide_textbook_stage(request: Request, project_id: str, stage: str):
@@ -111,20 +118,20 @@ def add_textbook_routes(api, auth, bearer, current, textbook: TextbookService) -
     @api.post('/textbook/projects/{project_id}/chapters/start')
     async def start_textbook_chapters(request: Request, project_id: str):
         data = await json_body(request)
-        ctx, generation = generation_for(request, data)
-        return await textbook.start_chapters(project_id, ctx.key, generation)
+        ctx, provider, generation = generation_for(request, data)
+        return await textbook.start_chapters(project_id, provider, generation)
 
     @api.post('/textbook/projects/{project_id}/chapters/{chapter_id}/start')
     async def start_textbook_chapter(request: Request, project_id: str, chapter_id: str):
         data = await json_body(request)
-        ctx, generation = generation_for(request, data)
+        ctx, provider, generation = generation_for(request, data)
         feedback = data.get('feedback')
         if feedback is not None and not isinstance(feedback, str):
             raise HTTPException(400, '修改意见格式不正确。')
         if isinstance(feedback, str) and len(feedback) > MAX_NOTE:
             raise HTTPException(422, f'修改意见不能超过 {MAX_NOTE} 字。')
         return await textbook.start_chapter(
-            project_id, chapter_id, ctx.key, generation, feedback=feedback)
+            project_id, chapter_id, provider, generation, feedback=feedback)
 
     @api.post('/textbook/projects/{project_id}/chapters/{chapter_id}/decision')
     async def decide_textbook_chapter(request: Request, project_id: str, chapter_id: str):
