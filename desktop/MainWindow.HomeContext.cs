@@ -173,8 +173,9 @@ public partial class MainWindow
 
     private void SetHomeStatus(string text, bool isError = false)
     {
+        // No tooltip here: this text fills the rest of the bar and the 10 s timer clears the text
+        // only, so a tooltip would pop up over empty space with a stale message.
         HomeContextStatus.Text = text;
-        HomeContextStatus.ToolTip = text;
         HomeContextStatus.Foreground = isError ? HomeErrorBrush : (Brush)FindResource("Teal");
         if (homeStatusTimer == null)
         {
@@ -405,7 +406,6 @@ public partial class MainWindow
         try { Directory.CreateDirectory(selected.Path); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
         OpenFileDrawer();
         FileDrawer.ShowWorkspaceFolder(selected.Path, selected.Name);
-        SetHomeStatus("已在右侧文件栏打开：" + selected.Name);
     }
 
     // ---------------------------------------------------------------- permission popup

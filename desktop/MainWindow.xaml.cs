@@ -424,6 +424,8 @@ public partial class MainWindow : Window
         Study.PreviewChanged += text => StudyPreview.Text = text;
         Study.Back += ShowTasks;
         Archive.Back += ShowTasks;
+        CoachHome.Back += ShowTasks;
+        CoachHome.AskRequested += OpenCoachFromToday;
         Sharing.Back += ShowTasks;
         Textbook.Back += ShowTasks;
         TeachingDesk.Back += ShowTasks;
@@ -441,6 +443,9 @@ public partial class MainWindow : Window
         TeachingDesk.RecordProgress += (stage, id, status, pkg) => OnSubagentProgress(stage, id, status, pkg);
         ExerciseGenerator.RecordProgress += (stage, id, status, pkg) => OnSubagentProgress(stage, id, status, pkg);
         ReviewGenerator.RecordProgress += (stage, id, status, pkg) => OnSubagentProgress(stage, id, status, pkg);
+        PracticeLoop.Back += ShowTasks;
+        PracticeLoop.CoachRequested += OpenCoachFromPractice;
+        PracticeLoop.ArchiveRequested += OpenStudyArchive;
         Archive.ReminderChanged += SetReminders;
         reminderTimer.Tick += (_, _) => RefreshReminder();
         reminderTimer.Start();
@@ -675,10 +680,12 @@ public partial class MainWindow : Window
         if (!AccountCurrent) return;
         if (Sharing.IsVisible) { ShowTasks(); return; }
         Archive.Close();
+        CoachHome.Close();
         Textbook.Close();
         TeachingDesk.Close();
         ExerciseGenerator.Close();
         ReviewGenerator.Close();
+        PracticeLoop.Close();
         Sharing.Open(service, lifetime.Token);
         EnterPage(Sharing);
     }
@@ -689,9 +696,11 @@ public partial class MainWindow : Window
         if (Textbook.IsVisible) { ShowTasks(); return; }
         Sharing.Close();
         Archive.Close();
+        CoachHome.Close();
         TeachingDesk.Close();
         ExerciseGenerator.Close();
         ReviewGenerator.Close();
+        PracticeLoop.Close();
         Study.Connect(null, lifetime.Token);
         Textbook.Open(service, lifetime.Token, selectedModel?.Id, selectedEffort);
         EnterPage(Textbook);
@@ -702,10 +711,12 @@ public partial class MainWindow : Window
         if (!ActiveStudent) return;
         Sharing.Close();
         Archive.Close();
+        CoachHome.Close();
         Textbook.Close();
         TeachingDesk.Close();
         ExerciseGenerator.Close();
         ReviewGenerator.Close();
+        PracticeLoop.Close();
         Study.Refresh(reloadMemories: true);
         EnterPage(Study);
     }
@@ -714,10 +725,12 @@ public partial class MainWindow : Window
     {
         Sharing.Close();
         Archive.Close();
+        CoachHome.Close();
         Textbook.Close();
         TeachingDesk.Close();
         ExerciseGenerator.Close();
         ReviewGenerator.Close();
+        PracticeLoop.Close();
         // Teacher's chat timeline is dedicated to open lesson discussion; the three production
         // stages live on their own workbench pages.
         if (teacher && mode.Code is "lesson" or "quiz" or "review")
@@ -725,6 +738,16 @@ public partial class MainWindow : Window
             mode = Options[0];
             syncingTeachingStage = true;
             try { TutorMode.IsChecked = true; }
+            finally { syncingTeachingStage = false; }
+            UpdateComposer();
+            RefreshInput();
+        }
+        else if (ActiveStudent && !service.Offline && mode.Code is "quiz" or "review")
+        {
+            // Student's 练习生成 / 作业点评 live on their own workbench pages, never in the composer.
+            mode = Options.First(o => o.Code == "coach");
+            syncingTeachingStage = true;
+            try { CoachMode.IsChecked = true; }
             finally { syncingTeachingStage = false; }
             UpdateComposer();
             RefreshInput();
@@ -746,12 +769,56 @@ public partial class MainWindow : Window
         DismissSelection();
         Sharing.Close();
         Archive.Close();
+        CoachHome.Close();
         Textbook.Close();
         Study.Connect(null, lifetime.Token);
         var stage = TeachingDeskView.NormalizeStage(stageKey);
         var target = stage == "exercise" ? ExerciseGenerator : stage == "review" ? ReviewGenerator : TeachingDesk;
         target.Open(service, lifetime.Token, stage, selectedModel?.Id, selectedEffort, projectId, autoRun);
         EnterPage(target);
+    }
+
+    /// <summary>
+    /// Student's workbench pages: 练习生成 opens the practice loop (生成 → 提交 → 诊断 → 教练记忆分析)
+    /// and 作业点评 opens the student review generator. Neither one uses the chat composer.
+    /// </summary>
+    private void OpenStudentStage(string stageKey)
+    {
+        if (!ActiveStudent || service.Offline) return;
+        ClosePermissions();
+        CloseUsagePopup();
+        DismissSelection();
+        Sharing.Close();
+        Archive.Close();
+        CoachHome.Close();
+        Textbook.Close();
+        TeachingDesk.Close();
+        ExerciseGenerator.Close();
+        if (stageKey == "quiz")
+        {
+            ReviewGenerator.Close();
+            PracticeLoop.Open(service, lifetime.Token, selectedModel?.Id, selectedEffort);
+            EnterPage(PracticeLoop);
+            return;
+        }
+        PracticeLoop.Close();
+        ReviewGenerator.Open(service, lifetime.Token, "review", selectedModel?.Id, selectedEffort,
+            null, false, student: true);
+        EnterPage(ReviewGenerator);
+    }
+
+    /// <summary>Back from the practice loop to the 学习教练 conversation.</summary>
+    private void OpenCoachFromPractice()
+    {
+        ShowTasks();
+        var coach = Options.First(o => o.Code == "coach");
+        if (mode == coach) return;
+        mode = coach;
+        syncingTeachingStage = true;
+        try { CoachMode.IsChecked = true; }
+        finally { syncingTeachingStage = false; }
+        UpdateComposer();
+        RefreshInput();
     }
 
     private void TeachingStageSelected(string stageKey)
@@ -783,7 +850,7 @@ public partial class MainWindow : Window
         // Clicking an already active page (e.g. ShowTasks on every history selection) must not
         // replay its entrance or restart a reveal that is still in flight.
         var wasVisible = page.Visibility == Visibility.Visible;
-        foreach (var candidate in new FrameworkElement[] { TaskArea, Study, Archive, Sharing, Textbook, TeachingDesk, ExerciseGenerator, ReviewGenerator, NotebookHost })
+        foreach (var candidate in new FrameworkElement[] { TaskArea, Study, Archive, CoachHome, Sharing, Textbook, TeachingDesk, ExerciseGenerator, ReviewGenerator, PracticeLoop, NotebookHost })
         {
             if (ReferenceEquals(candidate, page) || candidate.Visibility != Visibility.Visible) continue;
             candidate.BeginAnimation(UIElement.OpacityProperty, null);
@@ -840,20 +907,27 @@ public partial class MainWindow : Window
         // The read-only study archive is local, so it stays available while offline.
         CoachMode.Content = service.Offline ? "本地问答" : "学习教练";
         TutorMode.Content = service.Offline ? "本地问答" : "备课讨论";
-        if (activeAccount != service.Username)
+        var switched = activeAccount != service.Username;
+        if (switched)
         {
             activeAccount = service.Username;
             ResetAccountView();
         }
         OnExcerptAccountModesChanged();
-        ShowTasks();
+        // 今日学习 is the online student's home page: right after sign-in or an account switch,
+        // land on the daily plan instead of the chat workspace. Teachers, offline sessions and
+        // signed-out shells keep the conversation workspace.
+        var landOnToday = switched && ActiveStudent && !service.Offline;
+        if (!landOnToday) ShowTasks();
         History.Items.Filter = item => item is Entry row && Owns(row) && CanShow(row.Mode);
         StudyButton.Visibility = ActiveStudent ? Visibility.Visible : Visibility.Collapsed;
         TextbookButton.Visibility = AccountCurrent && teacher && !service.Offline ? Visibility.Visible : Visibility.Collapsed;
         TutorMode.ToolTip = teacher ? "开放式备课讨论（多轮对话打磨想法；结论可在备课设计中一键导入）" : null;
         LessonMode.ToolTip = teacher && !service.Offline ? "打开备课设计工作台：教案参数、草稿确认与 Word 导出" : null;
-        QuizMode.ToolTip = teacher && !service.Offline ? "打开独立的练习生成器：按命题参数直接生成练习卷并交付 Word / Markdown / 试卷图片" : null;
-        ReviewMode.ToolTip = teacher && !service.Offline ? "打开独立的作业点评生成器：原题对照、作答图片上传与评分错因报告" : null;
+        QuizMode.ToolTip = teacher && !service.Offline ? "打开独立的练习生成器：按命题参数直接生成练习卷并交付 Word / Markdown / 试卷图片"
+            : ActiveStudent && !service.Offline ? "打开练习闭环工作台：生成练习 → 提交作答 → 诊断 → 交给教练记忆分析" : null;
+        ReviewMode.ToolTip = teacher && !service.Offline ? "打开独立的作业点评生成器：原题对照、作答图片上传与评分错因报告"
+            : ActiveStudent && !service.Offline ? "打开作业点评工作台：题目对照、作答照片上传与得分错因报告" : null;
         Study.Connect(ActiveStudent ? service : null, lifetime.Token);
         StudyNotice.IsEnabled = true;
         reminders = null;
@@ -913,6 +987,8 @@ public partial class MainWindow : Window
         Render();
         SyncFileDrawer();
         if (AccountCurrent) _ = ChatEnsureHistoryLoadedAsync();
+        if (landOnToday && AccountCurrent && ActiveStudent && !service.Offline)
+            OpenCoachHome();
     }
 
     // ---------------------------------------------------------------- right-side file drawer
@@ -1201,8 +1277,13 @@ public partial class MainWindow : Window
         RenderModelMenu();
     }
 
-    private void RenderModelMenu() =>
+    private void RenderModelMenu()
+    {
         ModelSelector.SetState(models, selectedModel, selectedEffort, modelNotice, modelNoticeIsError, modelBusy, modelCanRefresh);
+        // 今日学习 may open before the model list finishes loading (student home landing);
+        // keep its AI model choice in step with the selector.
+        CoachHome.UpdateModel(selectedModel?.Id, selectedEffort);
+    }
 
     private void PickModel(ModelInfo model)
     {
@@ -1577,7 +1658,14 @@ public partial class MainWindow : Window
             OpenTeachingStage(mode.Code);
             return;
         }
-        if ((TeachingDesk.IsVisible || ExerciseGenerator.IsVisible || ReviewGenerator.IsVisible) && mode.Code == "tutor")
+        // Student's 练习生成 / 作业点评 open the same kind of workbench pages (练习闭环 / 作业点评).
+        if (!service.Offline && ActiveStudent && mode.Code is "quiz" or "review")
+        {
+            OpenStudentStage(mode.Code);
+            return;
+        }
+        if ((TeachingDesk.IsVisible || ExerciseGenerator.IsVisible || ReviewGenerator.IsVisible || PracticeLoop.IsVisible) &&
+            mode.Code == (teacher ? "tutor" : "coach"))
         {
             ShowTasks();
         }
@@ -1760,10 +1848,64 @@ public partial class MainWindow : Window
         UsagePopup.IsOpen = false;
     }
 
-    private void StudyArchiveClick(object sender, RoutedEventArgs e)
+    private void StudyArchiveClick(object sender, RoutedEventArgs e) => OpenStudyArchive();
+
+    private void CoachHomeClick(object sender, RoutedEventArgs e) => OpenCoachHome();
+
+    /// <summary>
+    /// Student's 今日学习 page: today's plan, review queue, variants, knowledge graph,
+    /// mastery history, forgetting risk and periodic retest. Online students only —
+    /// /coach/* is intentionally excluded from the offline read allow-list.
+    /// </summary>
+    private void OpenCoachHome()
+    {
+        if (!ActiveStudent || service.Offline) return;
+        ClosePermissions();
+        CloseUsagePopup();
+        DismissSelection();
+        Sharing.Close();
+        Archive.Close();
+        Textbook.Close();
+        TeachingDesk.Close();
+        ExerciseGenerator.Close();
+        ReviewGenerator.Close();
+        PracticeLoop.Close();
+        Study.Connect(null, lifetime.Token);
+        CoachHome.Open(service, lifetime.Token, modelId: selectedModel?.Id, effort: selectedEffort);
+        EnterPage(CoachHome);
+    }
+
+    /// <summary>From 今日学习 back into the 学习教练 conversation, optionally pre-filling a question.</summary>
+    private void OpenCoachFromToday(string prompt)
+    {
+        ShowTasks();
+        var coach = Options.First(o => o.Code == "coach");
+        if (mode != coach)
+        {
+            mode = coach;
+            syncingTeachingStage = true;
+            try { CoachMode.IsChecked = true; }
+            finally { syncingTeachingStage = false; }
+            UpdateComposer();
+        }
+        if (!string.IsNullOrEmpty(prompt))
+        {
+            Prompt.Text = prompt;
+            Prompt.CaretIndex = Prompt.Text.Length;
+        }
+        RefreshInput();
+        Prompt.Focus();
+    }
+
+    /// <summary>Also reachable from the practice loop's 教练记忆分析 stage.</summary>
+    private void OpenStudyArchive()
     {
         if (!ActiveStudent) return;
         Sharing.Close();
+        CoachHome.Close();
+        Textbook.Close();
+        PracticeLoop.Close();
+        ReviewGenerator.Close();
         try
         {
             Archive.SetReminder(reminders?.Enabled == true);
@@ -2183,6 +2325,8 @@ public partial class MainWindow : Window
         ActionWelcomeSub.Text = copy.Caption;
         // The archive lives in the local account directory: an offline student can still read it.
         StudyArchiveButton.Visibility = ActiveStudent && (coach || service.Offline) ? Visibility.Visible : Visibility.Collapsed;
+        // 今日学习 needs the local coach endpoints, which offline sessions cannot call.
+        CoachHomeButton.Visibility = ActiveStudent && coach && !service.Offline ? Visibility.Visible : Visibility.Collapsed;
         NotebookButton.Visibility = ActiveStudent && !service.Offline ? Visibility.Visible : Visibility.Collapsed;
         SyncModeSelectorLabel();
         if (!ActiveStudent && NotebookHost.Visibility == Visibility.Visible)
@@ -3426,6 +3570,7 @@ public partial class MainWindow : Window
         TeachingDesk.Close();
         ExerciseGenerator.Close();
         ReviewGenerator.Close();
+        PracticeLoop.Close();
         reminderTimer.Stop();
         offlineTimer.Stop();
         lifetime.Cancel();

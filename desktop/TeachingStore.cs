@@ -169,6 +169,32 @@ internal sealed class TeachingProject
         return FitPrompt(string.Join("\n\n", parts));
     }
 
+    /// <summary>
+    /// Student-facing variant of <see cref="BuildReviewPrompt"/>: the same review input, but the
+    /// report is written for the student who did the work. The backend still appends its own
+    /// grading protocol to review jobs, so the score, weak points and mistake archive keep working.
+    /// </summary>
+    public string BuildStudentReviewPrompt(bool revise, bool hasAttachments)
+    {
+        var answer = StudentWork.Trim();
+        if (hasAttachments)
+            answer = (answer.Length > 0 ? answer + "\n" : "") + "（部分或全部作答见随本轮上传的作业图片/文件，请一并识别批改）";
+        var parts = new List<string>
+        {
+            "请以学习教练的身份批改我的这份作业，直接对我本人说话：先指出做对的地方，再指出第一个出错步骤和原因，最后给出我可以照做的订正建议。",
+            $"【题目与参考答案】\n{(ReviewQuestion.Trim().Length > 0 ? Clip(ReviewQuestion, 2400) : "未单独填写题目；请从我的作答推断题目，无法确定的处注明「需核对原题」")}",
+            $"【我的作答】\n{(answer.Length > 0 ? Clip(answer, 2600) : "见上传图片")}",
+            $"【点评要求】\n{(ReviewNotes.Trim().Length > 0 ? ReviewNotes.Trim() : "指出错误步骤与原因，给出得分、错因分析与订正建议。")}",
+            "【输出结构】请依次给出：一、逐题批改结论与得分；二、关键错误步骤与错因归因（概念不清/运算失误/审题偏差等）；三、我的订正建议（给出正确解法与关键步骤）；四、本次薄弱知识点小结（供后续练习参考）。",
+        };
+        if (revise && ReviewDraft.Trim().Length > 0)
+        {
+            parts.Add("【上一版点评】\n" + Clip(ReviewDraft, 2000));
+            parts.Add("【本次修改意见】\n" + (ReviewFeedback.Trim().Length > 0 ? ReviewFeedback.Trim() : "请把点评写得更具体、更适合我自己订正。") + "\n请输出修改后的完整点评。");
+        }
+        return FitPrompt(string.Join("\n\n", parts));
+    }
+
     /// <summary>Short, safe prompt label used for exercise worksheet file naming.</summary>
     public string DeliveryTitle => $"{(Subject.Length > 0 ? Subject : "练习")}_{(Topic.Length > 0 ? Topic : DisplayTitle)}练习";
 

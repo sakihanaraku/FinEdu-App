@@ -6,6 +6,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Assets\FinEdu.ico</ApplicationIcon>
     <Version>0.3.0</Version>
     <AssemblyTitle>FinEdu</AssemblyTitle>
     <Product>FinEdu</Product>
@@ -25,5 +26,6 @@
   </ItemGroup>
   <ItemGroup>
     <Resource Include="Assets\UserAvatar.png" />
+    <Resource Include="Assets\FinEdu.ico" />
   </ItemGroup>
 </Project>

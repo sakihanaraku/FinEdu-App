@@ -9,20 +9,23 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
 import httpx
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field, StrictBool, field_validator, model_validator
+from pydantic import BaseModel, Field, StrictBool, StringConstraints, field_validator, model_validator
 
+from . import learning_coach as coach_loop
+from . import practice as practice_loop
 from . import providers
+from .learning_coach import CoachError
 from .accounts import (CUSTOM_PROVIDER, DEMO_ACCOUNTS, KEY_INVALID_MESSAGE, PREFERENCE_PROVIDER, AccountStore,
                        AlreadyRegistered, Auth, InvalidPassword, Locked, RegistrationError, Unavailable,
                        derive_secret_entropy, parse_password, seal_blob, seal_credential, unseal_blob,
                        unseal_credential)
-from .agent import (MAX_GENERATION_REQUESTS, AgentError, Generation, Model, Scheduler, StudioJob,
+from .agent import (MAX_GENERATION_REQUESTS, AgentError, Generation, Model, PracticeJob, Scheduler, StudioJob,
                     custom_catalog, list_models, list_remote_models)
 from .memory import KIND_LABELS, KINDS, MemoryClient, MemoryFailure, MemoryMCPServer, StorageFailure
 from .multimodal import (ATTACHMENT_BODY_LIMIT, MAX_ATTACHMENTS_PER_MESSAGE, OFFLINE_MULTIMODAL,
@@ -33,6 +36,7 @@ from .offline import (OFFLINE_DENIED, AuthorityDenied, AuthorityUnavailable, Inv
 from .local_auth import LocalAuth
 from .remote_authority import RemoteAuthority
 from .local_ai import LocalAI
+from .math_tools import execute_tool, tool_catalog
 from .remote_sharing import SharingSession
 from .sharing import SharingService, add_sharing_routes
 from .studio import StudioStore, reset_studio_cache, studio_store
@@ -56,6 +60,8 @@ KEY_BUSY = '有任务正在生成，请等待结束后再更换密钥。'
 KEY_MISSING = '尚未配置密钥。'
 KEY_REQUEST_INVALID = '请检查请求内容。'
 KEY_BODY_LIMIT = 8192
+# 练习闭环会回传整份题目、作答与诊断结果；其余字段上限由练习模型逐项约束。
+PRACTICE_BODY_LIMIT = 400_000
 MASK_CHARS = 8
 OFFLINE_READS = {'/auth/state', '/status', '/workspace', '/workspace/memories',
                  '/study/archive', '/sharing/v1/resources', '/multimodal'}
@@ -112,6 +118,15 @@ class LocalQuestion(BaseModel):
     backend: Literal['auto', 'cpu', 'vulkan', 'cuda'] = 'auto'
     prompt: str = Field(min_length=1, max_length=8000, pattern=r'\S')
     history: list[HistoryMessage] = Field(default_factory=list, max_length=24)
+    enable_tools: bool = True
+
+
+class LocalToolRequest(BaseModel):
+    model_config = {'extra': 'forbid'}
+    tool: Literal['calculator', 'symbolic', 'numerical']
+    arguments: dict = Field(default_factory=dict, max_length=32)
+    request_id: str | None = Field(default=None, min_length=1, max_length=64,
+                                  pattern=r'^[A-Za-z0-9_.:-]+$')
 
 
 class AttachmentRef(BaseModel):
@@ -150,6 +165,125 @@ class Submission(BaseModel):
         if self.workflow and self.mode not in ('tutor', 'coach', 'lesson'):
             raise ValueError('Delegation unavailable for this mode')
         return self
+
+
+class PracticeQuestion(BaseModel):
+    model_config = {'extra': 'ignore'}
+    id: int = Field(ge=1, le=practice_loop.MAX_QUESTIONS)
+    type: str = Field(default='solve', max_length=20)
+    stem: str = Field(min_length=1, max_length=practice_loop.MAX_STEM)
+    options: list[Annotated[str, StringConstraints(max_length=practice_loop.MAX_OPTION)]] = Field(
+        default_factory=list, max_length=practice_loop.MAX_OPTIONS)
+    knowledge: str = Field(default='', max_length=practice_loop.MAX_KNOWLEDGE)
+    difficulty: str = Field(default='', max_length=20)
+    answer: str = Field(min_length=1, max_length=practice_loop.MAX_REFERENCE)
+    explanation: str = Field(default='', max_length=practice_loop.MAX_EXPLANATION)
+
+
+class PracticeAnswer(BaseModel):
+    model_config = {'extra': 'ignore'}
+    id: int = Field(ge=1, le=practice_loop.MAX_QUESTIONS)
+    answer: str = Field(default='', max_length=practice_loop.MAX_STUDENT_ANSWER)
+
+
+class PracticeModelChoice(BaseModel):
+    model_config = {'extra': 'ignore'}
+    model: str = Field(min_length=1, max_length=128)
+    effort: str = Field(min_length=1, max_length=128)
+
+
+class PracticeGenerate(PracticeModelChoice):
+    title: str = Field(min_length=1, max_length=practice_loop.MAX_TITLE)
+    subject: str = Field(default='', max_length=practice_loop.MAX_SUBJECT)
+    grade: str = Field(default='', max_length=practice_loop.MAX_SUBJECT)
+    scope: str = Field(default='', max_length=300)
+    format: str = Field(default='', max_length=300)
+    difficulty: str = Field(default='', max_length=300)
+    notes: str = Field(default='', max_length=2000)
+    count: int = Field(default=5, ge=1, le=practice_loop.MAX_QUESTIONS)
+
+
+class PracticeDiagnose(PracticeModelChoice):
+    title: str = Field(default='', max_length=practice_loop.MAX_TITLE)
+    subject: str = Field(default='', max_length=practice_loop.MAX_SUBJECT)
+    questions: list[PracticeQuestion] = Field(min_length=1, max_length=practice_loop.MAX_QUESTIONS)
+    answers: list[PracticeAnswer] = Field(default_factory=list, max_length=practice_loop.MAX_QUESTIONS)
+
+
+class PracticeCoach(PracticeDiagnose):
+    diagnosis: dict
+
+
+# 学习教练每日学习（/coach/*）：字段上限在模块内校验，缺省字段走模块的固定中文错误。
+class CoachReviewDone(BaseModel):
+    model_config = {'extra': 'ignore'}
+    itemId: str = Field(default='', max_length=120)
+    rating: str = Field(default='', max_length=16)
+
+
+class CoachAnswer(BaseModel):
+    model_config = {'extra': 'ignore'}
+    id: str = Field(default='', max_length=16)
+    answer: str = Field(default='', max_length=coach_loop.MAX_ANSWER)
+    selfRating: str = Field(default='', max_length=16)
+
+
+class CoachVariantsGenerate(BaseModel):
+    model_config = {'extra': 'ignore'}
+    mistakeId: str = Field(default='', max_length=32)
+    knowledge: str = Field(default='', max_length=coach_loop.MAX_KNOWLEDGE)
+    topic: str = Field(default='', max_length=80)
+    errorType: str = Field(default='', max_length=40)
+    count: int = Field(default=coach_loop.VARIANT_COUNT)
+
+
+class CoachVariantsAiGenerate(PracticeModelChoice):
+    """AI 生成变式题：候选题经服务端数学工具验证后入库，不足部分用本地模板补足。"""
+    mistakeId: str = Field(default='', max_length=32)
+    knowledge: str = Field(default='', max_length=coach_loop.MAX_KNOWLEDGE)
+    topic: str = Field(default='', max_length=80)
+    errorType: str = Field(default='', max_length=40)
+    count: int = Field(default=coach_loop.VARIANT_COUNT)
+
+
+class CoachVariantsSubmit(BaseModel):
+    model_config = {'extra': 'ignore'}
+    sessionId: str = Field(default='', max_length=32)
+    answers: list[CoachAnswer] = Field(default_factory=list, max_length=20)
+
+
+class CoachRetestGenerate(BaseModel):
+    model_config = {'extra': 'ignore'}
+    knowledge: list[Annotated[str, StringConstraints(max_length=coach_loop.MAX_KNOWLEDGE)]] = Field(
+        default_factory=list, max_length=coach_loop.RETEST_MAX)
+    count: int = Field(default=coach_loop.RETEST_COUNT)
+
+
+class CoachRetestSubmit(BaseModel):
+    model_config = {'extra': 'ignore'}
+    retestId: str = Field(default='', max_length=32)
+    answers: list[CoachAnswer] = Field(default_factory=list, max_length=20)
+
+
+class CoachGradeReview(PracticeModelChoice):
+    """第二层判分复核：确定性判分无法判定的自由文本答案交给模型调用数学工具核验。"""
+    question: str = Field(default='', max_length=600)
+    expected: str = Field(default='', max_length=600)
+    accept: list[Annotated[str, StringConstraints(max_length=600)]] = Field(default_factory=list, max_length=10)
+    answer: str = Field(default='', max_length=coach_loop.MAX_ANSWER)
+    type: str = Field(default='fill', max_length=16)
+    knowledge: str = Field(default='', max_length=coach_loop.MAX_KNOWLEDGE)
+    force: bool = False
+
+
+class CoachTodayComplete(BaseModel):
+    model_config = {'extra': 'ignore'}
+    taskId: str = Field(default='', max_length=24)
+
+
+class CoachTodayRefresh(BaseModel):
+    model_config = {'extra': 'ignore'}
+    minutes: int | None = Field(default=None, ge=coach_loop.MIN_MINUTES, le=coach_loop.MAX_MINUTES)
 
 
 def create_app(token: str, vault: Vault, transport=None,
@@ -320,6 +454,8 @@ def create_app(token: str, vault: Vault, transport=None,
                 limit = ATTACHMENT_BODY_LIMIT
             elif request.method == 'POST' and request.url.path.startswith('/textbook/'):
                 limit = TEXTBOOK_BODY_LIMIT
+            elif request.method == 'POST' and request.url.path.startswith('/practice/'):
+                limit = PRACTICE_BODY_LIMIT
             elif (request.url.path in ('/studio/notebook/assets', '/studio/notebook/entries')
                   or (request.method == 'PATCH' and re.fullmatch(r'/studio/notebook/entries/[^/]+', request.url.path))):
                 # Studio 富文本条目与图片上传的正文上限；其他路由仍沿用原限制。
@@ -338,8 +474,8 @@ def create_app(token: str, vault: Vault, transport=None,
         # user behind it. Everything except the three sign-in routes needs both.
         raw = request.headers.get('X-FinEdu-Auth', '')
         lease = offline.get(raw)
-        local_route = ((request.method == 'GET' and path == '/local/models')
-                       or (request.method == 'POST' and path == '/local/jobs')
+        local_route = ((request.method == 'GET' and path in ('/local/models', '/local/tools'))
+                       or (request.method == 'POST' and path in ('/local/jobs', '/local/tools/execute'))
                        or (request.method in ('GET', 'DELETE')
                            and re.fullmatch(r'/local/jobs/[a-f0-9]{32}', path)))
         if local_route and not lease:
@@ -367,6 +503,11 @@ def create_app(token: str, vault: Vault, transport=None,
     @api.exception_handler(StudioError)
     async def studio_error(request: Request, exc: StudioError):
         # Studio 使用契约规定的固定安全中文文案；损坏数据不泄露原文。
+        return JSONResponse({'detail': exc.message}, status_code=exc.status, headers={'Cache-Control': 'no-store'})
+
+    @api.exception_handler(CoachError)
+    async def coach_error(request: Request, exc: CoachError):
+        # 学习计划只返回固定中文文案；损坏数据或内部异常不泄露原文。
         return JSONResponse({'detail': exc.message}, status_code=exc.status, headers={'Cache-Control': 'no-store'})
 
     def bearer(request: Request) -> bytes:
@@ -1293,6 +1434,15 @@ def create_app(token: str, vault: Vault, transport=None,
     async def local_submit(request: Request, data: LocalQuestion):
         return local_ai.submit(request.headers['X-FinEdu-Auth'], data)
 
+    @api.get('/local/tools')
+    async def local_tools():
+        # Pure deterministic tools are available even while the GGUF model is still loading.
+        return tool_catalog()
+
+    @api.post('/local/tools/execute')
+    async def local_tool_execute(request: Request, data: LocalToolRequest):
+        return await asyncio.to_thread(execute_tool, data.tool, data.arguments, data.request_id)
+
     @api.get('/local/jobs/{job_id}')
     @api.delete('/local/jobs/{job_id}')
     async def local_job(request: Request, job_id: str):
@@ -1470,6 +1620,177 @@ def create_app(token: str, vault: Vault, transport=None,
         job = owned_job(request, job_id)
         await scheduler.cancel(job)
         return job.view()
+
+    def practice_context(request: Request, model_id: str, effort: str):
+        """Resolve the student workspace, provider and generation options of one practice request."""
+        ctx = current(request)
+        if ctx.workspace is None:
+            raise HTTPException(403, '仅学生账户可使用练习闭环。')
+        provider = active_provider(ctx)
+        model = ctx.catalog.get(model_id)
+        if model is None:
+            raise HTTPException(409, '所选模型不可用，请刷新模型列表。')
+        if effort not in (model.levels or ('none',)):
+            raise HTTPException(422, '所选模型不支持该思考等级。')
+        return ctx.workspace, provider, Generation(model.id, effort, model.limit, model.context_window)
+
+    def submit_practice(request: Request, provider, options: Generation, kind: str, payload: dict, workspace):
+        try:
+            job = scheduler.submit(provider, 'practice', '', options, owner=auth.username(bearer(request)),
+                                   workspace=None, practice=PracticeJob(kind, payload, workspace))
+        except asyncio.QueueFull:
+            raise HTTPException(429, '任务队列已满，请等待或取消其他任务。') from None
+        return job.view()
+
+    def practice_submission(data: PracticeDiagnose) -> tuple[list[dict], dict[int, str]]:
+        questions = practice_loop.normalize_questions([item.model_dump() for item in data.questions])
+        if questions is None:
+            raise HTTPException(422, '练习题目数据无效，请重新生成练习。')
+        answers = practice_loop.normalize_answers([item.model_dump() for item in data.answers], questions)
+        if not any(answers.values()):
+            raise HTTPException(422, '请先至少作答一道题再提交诊断。')
+        return questions, answers
+
+    @api.post('/practice/generate', status_code=202)
+    async def practice_generate(request: Request, data: PracticeGenerate):
+        workspace, provider, options = practice_context(request, data.model, data.effort)
+        payload = dict(title=data.title.strip(), subject=data.subject.strip(), grade=data.grade.strip(),
+                       scope=data.scope.strip(), format=data.format.strip(), difficulty=data.difficulty.strip(),
+                       notes=data.notes.strip(), count=data.count)
+        return submit_practice(request, provider, options, 'generate', payload, workspace)
+
+    @api.post('/practice/diagnose', status_code=202)
+    async def practice_diagnose(request: Request, data: PracticeDiagnose):
+        workspace, provider, options = practice_context(request, data.model, data.effort)
+        questions, answers = practice_submission(data)
+        payload = dict(title=data.title.strip(), subject=data.subject.strip(), questions=questions, answers=answers)
+        return submit_practice(request, provider, options, 'diagnose', payload, workspace)
+
+    @api.post('/practice/coach', status_code=202)
+    async def practice_coach(request: Request, data: PracticeCoach):
+        workspace, provider, options = practice_context(request, data.model, data.effort)
+        questions, answers = practice_submission(data)
+        diagnosis = practice_loop.build_diagnosis(data.diagnosis, questions, answers)
+        if diagnosis is None:
+            raise HTTPException(422, '诊断数据无效，请重新诊断后再交给教练。')
+        payload = dict(title=data.title.strip(), subject=data.subject.strip(), questions=questions,
+                       answers=answers, diagnosis=diagnosis)
+        return submit_practice(request, provider, options, 'coach', payload, workspace)
+
+    # ------------------------------------------------------------ 学习教练 · 每日学习计划
+
+    def coach_workspace(request: Request) -> Workspace:
+        """学习计划仅对在线学生账户开放；离线令牌与教师账户在中间件/此处被拒绝。"""
+        ctx = current(request)
+        if ctx.workspace is None:
+            raise HTTPException(403, '仅学生账户可使用今日学习。')
+        return ctx.workspace
+
+    async def run_coach(func, *args, **kwargs):
+        try:
+            return await asyncio.to_thread(func, *args, **kwargs)
+        except CoachError:
+            raise
+        except (StudyError,) + STORAGE_ERRORS:
+            raise HTTPException(503, '无法读取学习计划，请检查本地数据。') from None
+
+    @api.get('/coach/home')
+    async def coach_home(request: Request):
+        store = coach_workspace(request)
+        return await run_coach(coach_loop.home_view, store.root)
+
+    @api.post('/coach/today/refresh')
+    async def coach_today_refresh(request: Request, data: CoachTodayRefresh | None = None):
+        store = coach_workspace(request)
+        minutes = data.minutes if data is not None else None
+        return await run_coach(coach_loop.refresh_plan, store.root, minutes)
+
+    @api.post('/coach/today/complete')
+    async def coach_today_complete(request: Request, data: CoachTodayComplete):
+        store = coach_workspace(request)
+        return await run_coach(coach_loop.complete_task, store.root, data.taskId)
+
+    @api.get('/coach/review-queue')
+    async def coach_review_queue(request: Request):
+        store = coach_workspace(request)
+        return await run_coach(coach_loop.review_queue, store.root)
+
+    @api.post('/coach/review/complete')
+    async def coach_review_complete(request: Request, data: CoachReviewDone):
+        store = coach_workspace(request)
+        return await run_coach(coach_loop.complete_review, store.root, data.itemId, data.rating)
+
+    @api.post('/coach/variants/generate')
+    async def coach_variants_generate(request: Request, data: CoachVariantsGenerate):
+        store = coach_workspace(request)
+        return await run_coach(coach_loop.variants_generate, store.root, mistake_id=data.mistakeId,
+                               knowledge=data.knowledge, topic=data.topic, error_type=data.errorType,
+                               count=data.count)
+
+    @api.post('/coach/variants/ai-generate', status_code=202)
+    async def coach_variants_ai_generate(request: Request, data: CoachVariantsAiGenerate):
+        store = coach_workspace(request)
+        workspace, provider, options = practice_context(request, data.model, data.effort)
+        brief = await run_coach(coach_loop.variant_brief, store.root, mistake_id=data.mistakeId,
+                                knowledge=data.knowledge, topic=data.topic, error_type=data.errorType,
+                                count=data.count)
+        return submit_practice(request, provider, options, 'variant', brief, workspace)
+
+    @api.post('/coach/variants/submit')
+    async def coach_variants_submit(request: Request, data: CoachVariantsSubmit):
+        store = coach_workspace(request)
+        answers = [item.model_dump() for item in data.answers]
+        return await run_coach(coach_loop.variants_submit, store.root, data.sessionId, answers)
+
+    @api.get('/coach/knowledge')
+    async def coach_knowledge(request: Request, focus: str = '', subject: str = ''):
+        store = coach_workspace(request)
+        if len(focus) > 80:
+            raise HTTPException(422, '知识点名称过长。')
+        if len(subject) > 30:
+            raise HTTPException(422, '学科名称过长。')
+        return await run_coach(coach_loop.graph_view, store.root, focus, subject)
+
+    @api.get('/coach/mastery/history')
+    async def coach_mastery_history(request: Request):
+        store = coach_workspace(request)
+        return await run_coach(coach_loop.mastery_history, store.root)
+
+    @api.get('/coach/forgetting')
+    async def coach_forgetting(request: Request):
+        store = coach_workspace(request)
+        return await run_coach(coach_loop.forgetting_view, store.root)
+
+    @api.get('/coach/retests')
+    async def coach_retests(request: Request):
+        store = coach_workspace(request)
+        return await run_coach(coach_loop.retest_list, store.root)
+
+    @api.post('/coach/retest/generate')
+    async def coach_retest_generate(request: Request, data: CoachRetestGenerate):
+        store = coach_workspace(request)
+        return await run_coach(coach_loop.retest_generate, store.root, knowledge=list(data.knowledge),
+                               count=data.count)
+
+    @api.post('/coach/retest/submit')
+    async def coach_retest_submit(request: Request, data: CoachRetestSubmit):
+        store = coach_workspace(request)
+        answers = [item.model_dump() for item in data.answers]
+        return await run_coach(coach_loop.retest_submit, store.root, data.retestId, answers)
+
+    @api.post('/coach/grade/review', status_code=202)
+    async def coach_grade_review(request: Request, data: CoachGradeReview):
+        coach_workspace(request)
+        workspace, provider, options = practice_context(request, data.model, data.effort)
+        payload = dict(question=data.question.strip(), expected=data.expected.strip(),
+                       accept=[item.strip() for item in data.accept if item.strip()],
+                       answer=data.answer.strip(), type=data.type.strip() or 'fill',
+                       knowledge=data.knowledge.strip(), force=bool(data.force))
+        if not payload['answer']:
+            raise HTTPException(422, '请先填写学生答案再复核。')
+        if not (payload['expected'] or payload['accept']):
+            raise HTTPException(422, '缺少标准答案，无法复核。')
+        return submit_practice(request, provider, options, 'grade', payload, workspace)
 
     add_textbook_routes(api, auth, bearer, current, textbook, provider_for=active_provider)
     return api

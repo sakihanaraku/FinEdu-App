@@ -18,8 +18,8 @@ logger = logging.getLogger(__name__)
 KINDS = ('preference', 'weakness', 'goal', 'note')
 KIND_LABELS = {'preference': '偏好', 'weakness': '薄弱点', 'goal': '目标', 'note': '笔记'}
 PROMPT_PRIORITY = ('preference', 'goal', 'weakness', 'note')
-SOURCES = ('学习记忆', '作业点评', '模型记忆', '旧版学习记忆')
-TOOL_SOURCES = ('学习记忆', '作业点评', '模型记忆')
+SOURCES = ('学习记忆', '作业点评', '模型记忆', '练习诊断', '旧版学习记忆')
+TOOL_SOURCES = ('学习记忆', '作业点评', '模型记忆', '练习诊断')
 MAX_ENTRIES = 200
 MAX_CONTENT = 1000
 MAX_SUBJECT = 60
@@ -42,7 +42,7 @@ ERR_EVIDENCE = '依据过长（evidence 最多 500 字）。'
 ERR_TAGS_FORMAT = '标签格式不正确。'
 ERR_TAGS_MANY = '标签过多（最多 10 个）。'
 ERR_TAG_LONG = '单个标签过长（最多 30 字）。'
-ERR_SOURCE = '参数 source 必须是 学习记忆、作业点评 或 模型记忆。'
+ERR_SOURCE = '参数 source 必须是 学习记忆、作业点评、模型记忆 或 练习诊断。'
 ERR_ID = '参数 id 不能为空。'
 ERR_QUERY = '参数 query 必须是文本。'
 ERR_LIMIT_ARG = 'limit 必须是 1–200 的整数。'
@@ -248,7 +248,7 @@ TOOLS = [
                 'evidence': {'type': 'string',
                              'description': '可选：触发这条记忆的简短依据、原话或错题出处（最多 500 字符）。'},
                 'source': {'type': 'string', 'enum': list(TOOL_SOURCES), 'default': '学习记忆',
-                           'description': '来源；手工记录用 学习记忆，作业点评自动识别的薄弱点用 作业点评。'},
+                           'description': '来源；手工记录用 学习记忆，作业点评自动识别的薄弱点用 作业点评，练习闭环诊断出的薄弱点用 练习诊断。'},
                 'id': {'type': 'string',
                        'description': '可选：已有记忆的 id；提供时更新该条记录而不是新建。'},
             },

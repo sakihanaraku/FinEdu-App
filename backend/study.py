@@ -42,6 +42,9 @@ MAX_ERROR_TYPE = 40
 MAX_ANALYSIS = 4_000
 MAX_SOURCE = 80
 MAX_TASK_TOPIC = 80
+PRACTICE_SOURCE = '练习诊断'
+# A new observation counts for 60% of the stored mastery; the previous value keeps 40%.
+PRACTICE_MASTERY_WEIGHT = 0.6
 MAX_MASTERY_KEY = 40
 
 PROMPT_PROFILE = 6_000
@@ -572,6 +575,74 @@ def record_grade_mistakes(root, round_number: int, grade, *, when: datetime | No
     return created
 
 
+def record_practice_result(root, *, topic: str, score: float, mistakes, mastery, when: datetime | None = None) -> dict:
+    """Archive one finished practice loop: wrong items as Markdown mistakes plus progress/mastery.
+
+    Deterministic: nothing here comes from a model instruction. A mistake whose question was
+    already archived from an earlier hand-off on the same day is skipped, so a repeated click
+    cannot duplicate the notebook. Mastery blends the new observation with the stored value so
+    one short practice cannot erase a longer history. Returns what was written.
+    """
+    today = (when or datetime.now().astimezone()).date()
+    created: list[str] = []
+    skipped = 0
+    dropped = 0
+    with _archive_write_lock(root):
+        base = archive_root(root)
+        directory = base / 'mistakes'
+        rows = _read_mistakes(directory)
+        seen = {(row['question'], row['date']) for row in rows if row.get('source') == PRACTICE_SOURCE}
+        used = {row['id'] for row in rows}
+        for entry in list(mistakes)[:MAX_OPS]:
+            fields = _validated_fields(entry)
+            if fields is None:
+                dropped += 1
+                continue
+            if (fields['question'], fields['date']) in seen:
+                skipped += 1
+                continue
+            if len(used) >= MAX_MISTAKES:
+                dropped += 1
+                continue
+            memory_id = _next_mistake_id(used)
+            _write_mistake(directory, {'id': memory_id, **fields})
+            used.add(memory_id)
+            seen.add((fields['question'], fields['date']))
+            created.append(memory_id)
+        current = _read_progress(base / 'progress' / 'progress.json')
+        blended = {}
+        for key, value in dict(mastery).items():
+            name = str(key).strip()[:MAX_MASTERY_KEY]
+            if not name or type(value) not in (int, float) or not 0 <= value <= 1:
+                continue
+            old = current['mastery'].get(name)
+            blended[name] = round(value if old is None else
+                                  PRACTICE_MASTERY_WEIGHT * value + (1 - PRACTICE_MASTERY_WEIGHT) * old, 2)
+        task = {'date': today.isoformat(), 'topic': str(topic).strip()[:MAX_TASK_TOPIC] or '练习',
+                'status': 'done', 'score': min(100, max(0, round(float(score))))}
+        updated = _apply_progress_op({'tasks': [task], 'mastery': blended}, current)
+        if updated is not None:
+            _write_atomic(base / 'progress' / 'progress.json',
+                          json.dumps(updated, ensure_ascii=False, indent=2) + '\n')
+    return {'mistakes': created, 'skipped': skipped, 'dropped': dropped,
+            'mastery': len(blended) if updated is not None else 0, 'task': updated is not None}
+
+
+def read_coach_brief(root) -> dict:
+    """Small read-only digest of the coach archive used to steer practice generation."""
+    try:
+        data = _read_archive_data(root)
+    except (StudyError, OSError):
+        return {'weakTopics': [], 'dueMistakes': 0, 'mistakes': 0, 'streak': 0, 'tasks': 0}
+    today = datetime.now().astimezone().date().isoformat()
+    progress = data['progress']
+    weak = sorted((name for name, value in progress['mastery'].items() if value < 0.6),
+                  key=lambda name: (progress['mastery'][name], name))
+    mistakes = data['mistakes']
+    return {'weakTopics': weak[:8], 'dueMistakes': sum(1 for row in mistakes if row['next_review'] <= today),
+            'mistakes': len(mistakes), 'streak': progress['streak'], 'tasks': len(progress['tasks'])}
+
+
 def _prune_reports(directory: Path):
     weeks = sorted(path.stem for path in directory.glob('*.md') if WEEK_RE.fullmatch(path.stem))
     while len(weeks) > MAX_REPORTS:
@@ -795,9 +866,14 @@ def build_coach_prompt(root) -> str:
         sections.append('## 学习方法论 Skill（study-coach）\n'
                         '（学习方法论暂时不可用；请按通用学习教练原则执行。）')
     sections.append(STUDY_POLICY)
+    sections.append(build_archive_prompt(root))
+    return '\n\n'.join(sections)
+
+
+def build_archive_prompt(root) -> str:
+    """Archive snapshot section shared by the coach prompt and the practice loop hand-off."""
     try:
         data = _read_archive_data(root)
-        sections.append('## 当前学习档案（读取自工作区文件）\n' + _archive_prompt_text(data))
+        return '## 当前学习档案（读取自工作区文件）\n' + _archive_prompt_text(data)
     except (StudyError, OSError):
-        sections.append('## 当前学习档案（读取自工作区文件）\n（无法读取学习档案）')
-    return '\n\n'.join(sections)
+        return '## 当前学习档案（读取自工作区文件）\n（无法读取学习档案）'

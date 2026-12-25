@@ -51,6 +51,8 @@ public partial class TeachingDeskView : UserControl
     private string selectedStage = "design";
     /// <summary>Non-empty when this instance is a standalone generator ("exercise" or "review").</summary>
     private string standaloneStage = "";
+    /// <summary>True when this instance is the student's own 作业点评 workbench (student account).</summary>
+    private bool studentMode;
     private bool bindingProjects;
     private bool editingMeta;
     private bool opened;
@@ -99,18 +101,42 @@ public partial class TeachingDeskView : UserControl
     /// Turns this instance into a standalone generator for 练习生成 or 作业点评: its own store file,
     /// no stage strip and no cross-links into the 备课设计 project flow.
     /// </summary>
-    internal void ConfigureStandalone(string stageKey)
+    internal void ConfigureStandalone(string stageKey, bool student = false)
     {
         standaloneStage = NormalizeStage(stageKey) == "exercise" ? "exercise" : "review";
+        studentMode = student && standaloneStage == "review";
         selectedStage = standaloneStage;
         ApplyStandaloneChrome();
     }
+
+    /// <summary>The student's own 作业点评 workbench: same page, own store file and own wording.</summary>
+    private bool StudentReview => IsStandalone && studentMode;
 
     private void ApplyStandaloneChrome()
     {
         if (!IsStandalone) return;
         StageStrip.Visibility = Visibility.Collapsed;
         WelcomeSteps.Visibility = Visibility.Collapsed;
+        CloseButton.Content = studentMode ? "返回学习教练" : "返回备课讨论";
+        AutomationProperties.SetName(CloseButton, (string)CloseButton.Content);
+        if (studentMode)
+        {
+            WelcomeTitle.Text = "上传作业，得到属于你的点评报告";
+            WelcomeDesc.Text = "粘贴题目与你的作答（或上传作业照片），生成逐题得分、错因分析与订正建议；成绩与薄弱点会记入你的学习记录，供学习教练后续跟进。";
+            WelcomeNewButton.Content = "＋  新建点评";
+            WelcomeFootnote.Text = "独立点评：内容只保存在你的本机账户目录；确认后可导出 Word 或复制全文。";
+            CreateTitle.Text = "新建点评任务";
+            CreateHint.Text = "填写本次作业的名称、学科与学段；创建后粘贴题目与你的作答，或上传作业照片。";
+            NewTopicLabel.Text = "作业名称 / 课题 *";
+            CreateConfirmButton.Content = "创建并进入作业点评";
+            ListTitle.Text = "点评记录";
+            NewProjectButton.Content = "＋ 新建点评";
+            ListEmpty.Text = "还没有点评记录";
+            return;
+        }
+        ListTitle.Text = standaloneStage == "exercise" ? "练习记录" : "批改记录";
+        NewProjectButton.Content = standaloneStage == "exercise" ? "＋ 新建练习" : "＋ 新建批改";
+        ListEmpty.Text = standaloneStage == "exercise" ? "还没有练习记录" : "还没有批改记录";
         if (standaloneStage == "exercise")
         {
             WelcomeTitle.Text = "直接命制一套可打印的练习卷";
@@ -135,7 +161,17 @@ public partial class TeachingDeskView : UserControl
         }
     }
 
-    private string RecordNoun => IsStandalone ? (standaloneStage == "exercise" ? "练习记录" : "批改记录") : "教学项目";
+    private string RecordNoun => !IsStandalone ? "教学项目"
+        : studentMode ? "点评记录" : standaloneStage == "exercise" ? "练习记录" : "批改记录";
+
+    private string StandaloneNewTitle => StudentReview ? "新建点评任务" : standaloneStage == "exercise" ? "新建练习任务" : "新建批改任务";
+    private string StandaloneEditTitle => StudentReview ? "编辑点评信息" : standaloneStage == "exercise" ? "编辑练习信息" : "编辑批改信息";
+    private string StandaloneTopicLabel => StudentReview ? "作业名称 / 课题 *" : standaloneStage == "exercise" ? "课题 / 练习名称 *" : "批改名称 / 课题 *";
+    private string StandaloneCreateLabel => StudentReview ? "创建并进入作业点评" : standaloneStage == "exercise" ? "创建并进入练习生成" : "创建并进入作业点评";
+    private string ReviewStartLabel => StudentReview ? "开始作业点评" : "开始批改点评";
+
+    /// <summary>Default 点评要求 written into a new student review record.</summary>
+    private const string StudentReviewNotes = "逐步检查我的作答，指出做对的地方和第一个出错步骤，给出得分、错因分析与订正建议。";
 
     public TeachingDeskView()
     {
@@ -188,8 +224,12 @@ public partial class TeachingDeskView : UserControl
     private bool IsBusy => runningStage != null;
 
     internal void Open(Backend service, CancellationToken lifetimeToken, string stageKey = "design",
-        string? modelId = null, string? effort = null, string? projectId = null, bool autoRun = false)
+        string? modelId = null, string? effort = null, string? projectId = null, bool autoRun = false,
+        bool student = false)
     {
+        // The same instance serves the teacher's generator and the student's 作业点评 page;
+        // re-apply the chrome whenever the account side changes.
+        if (IsStandalone && student != studentMode) ConfigureStandalone(standaloneStage, student);
         // Re-entering while already bound (e.g. clicking another stage radio in the top bar)
         // switches stage without wiping unsaved inputs or restarting model loading.
         if (opened && ReferenceEquals(backend, service) && store != null && !token.IsCancellationRequested)
@@ -230,7 +270,7 @@ public partial class TeachingDeskView : UserControl
         store = new TeachingStore(service.AccountRoot, standaloneStage switch
         {
             "exercise" => "exercise-generators.json",
-            "review" => "review-generators.json",
+            "review" => studentMode ? "student-review-generators.json" : "review-generators.json",
             _ => "teaching-projects.json",
         });
         projects = store.Load();
@@ -441,7 +481,9 @@ public partial class TeachingDeskView : UserControl
         if (IsStandalone)
         {
             HeaderTitle.Text = StageTitle(standaloneStage);
-            HeaderSub.Text = StageHeaderSub(standaloneStage);
+            HeaderSub.Text = studentMode
+                ? "原题对照 · 作答照片识别 · 得分与错因归因"
+                : StageHeaderSub(standaloneStage);
             return;
         }
         HeaderTitle.Text = current != null && ProjectPanel.Visibility == Visibility.Visible
@@ -493,13 +535,9 @@ public partial class TeachingDeskView : UserControl
     {
         if (backend == null || token.IsCancellationRequested) return;
         editingMeta = false;
-        CreateTitle.Text = IsStandalone
-            ? (standaloneStage == "exercise" ? "新建练习任务" : "新建批改任务")
-            : "新建教学项目";
-        CreateConfirmButton.Content = IsStandalone
-            ? (standaloneStage == "exercise" ? "创建并进入练习生成" : "创建并进入作业点评")
-            : "创建并进入备课设计";
-        if (IsStandalone) NewTopicLabel.Text = standaloneStage == "exercise" ? "课题 / 练习名称 *" : "批改名称 / 课题 *";
+        CreateTitle.Text = IsStandalone ? StandaloneNewTitle : "新建教学项目";
+        CreateConfirmButton.Content = IsStandalone ? StandaloneCreateLabel : "创建并进入备课设计";
+        if (IsStandalone) NewTopicLabel.Text = StandaloneTopicLabel;
         NewTopicBox.Text = "";
         NewSubjectBox.Text = current?.Subject ?? "";
         NewGradeBox.Text = current?.Grade ?? "";
@@ -514,7 +552,7 @@ public partial class TeachingDeskView : UserControl
     {
         if (current == null) return;
         editingMeta = true;
-        CreateTitle.Text = IsStandalone ? (standaloneStage == "exercise" ? "编辑练习信息" : "编辑批改信息") : "编辑项目信息";
+        CreateTitle.Text = IsStandalone ? StandaloneEditTitle : "编辑项目信息";
         CreateConfirmButton.Content = "保存修改";
         NewTopicBox.Text = current.Topic;
         NewSubjectBox.Text = current.Subject;
@@ -576,6 +614,7 @@ public partial class TeachingDeskView : UserControl
             LearnerNote = NewLearnerBox.Text.Trim(), ExerciseScope = topic,
             GeneratorKind = standaloneStage,
         };
+        if (StudentReview) created.ReviewNotes = StudentReviewNotes;
         created.Touch();
         projects.Insert(0, created);
         current = created;
@@ -588,7 +627,9 @@ public partial class TeachingDeskView : UserControl
             RenderProject();
             SetStatus(standaloneStage == "exercise"
                 ? "练习任务已创建。填写命题参数后点击「生成练习卷」。"
-                : "批改任务已创建。粘贴原题与学生作答（或上传作业照片）后点击「开始批改点评」。");
+                : StudentReview
+                    ? "点评任务已创建。粘贴题目与你的作答（或上传作业照片）后点击「开始作业点评」。"
+                    : "批改任务已创建。粘贴原题与学生作答（或上传作业照片）后点击「开始批改点评」。");
             return;
         }
         SelectStage("design", notify: true);
@@ -819,7 +860,9 @@ public partial class TeachingDeskView : UserControl
                 "exercise" => !IsStandalone && current.DesignDraft.Length > 0
                     ? "当前项目已有教学设计，将默认参考该教案命题。点击「生成练习卷」开始。"
                     : "填写上方命题参数后点击「生成练习卷」开始；生成后会自动产出可打印的 Word、Markdown 与图片文件。",
-                _ => "粘贴原题与学生作答（或直接上传作业照片），点击「开始批改点评」。",
+                _ => StudentReview
+                    ? "粘贴题目与你的作答（或直接上传作业照片），点击「开始作业点评」。"
+                    : "粘贴原题与学生作答（或直接上传作业照片），点击「开始批改点评」。",
             };
             preview = new Border
             {
@@ -979,22 +1022,22 @@ public partial class TeachingDeskView : UserControl
         var card = FormCard();
         var panel = new StackPanel();
         if (IsStandalone)
-            panel.Children.Add(CardHeader("批改输入（原题 + 学生作答 → 评分与错因报告）",
-                ("上传作业图片/文件…", ReviewUploadClick, "TeachingUploadReview", !IsBusy && CanUploadAttachments(out _))));
+            panel.Children.Add(CardHeader(StudentReview ? "我的作业（题目 + 我的作答 → 得分与错因报告）" : "批改输入（原题 + 学生作答 → 评分与错因报告）",
+                (StudentReview ? "上传作业照片/文件…" : "上传作业图片/文件…", ReviewUploadClick, "TeachingUploadReview", !IsBusy && CanUploadAttachments(out _))));
         else
             panel.Children.Add(CardHeader("批改输入（原题 + 学生作答 → 评分与错因报告）",
                 ("带入本项目练习", BringExerciseToReview, "TeachingBringExercise", true),
                 ("上传作业图片/文件…", ReviewUploadClick, "TeachingUploadReview", !IsBusy && CanUploadAttachments(out _))));
 
         var row1 = new TwoColRow(64);
-        row1.AddLeft("原题与参考答案（可编辑）",
-            InputBox(p.ReviewQuestion, true, 58, v => p.ReviewQuestion = v, "原题与参考答案", "TeachingReviewQuestion"));
-        row1.AddRight("批改要求",
-            InputBox(p.ReviewNotes, true, 58, v => p.ReviewNotes = v, "批改要求", "TeachingReviewNotes"));
+        row1.AddLeft(StudentReview ? "题目与参考答案（可编辑）" : "原题与参考答案（可编辑）",
+            InputBox(p.ReviewQuestion, true, 58, v => p.ReviewQuestion = v, StudentReview ? "题目与参考答案" : "原题与参考答案", "TeachingReviewQuestion"));
+        row1.AddRight(StudentReview ? "点评要求" : "批改要求",
+            InputBox(p.ReviewNotes, true, 58, v => p.ReviewNotes = v, StudentReview ? "点评要求" : "批改要求", "TeachingReviewNotes"));
         panel.Children.Add((Grid)row1);
 
-        panel.Children.Add(FieldLabel("学生作答（可粘贴文字，也可只上传作业照片）"));
-        panel.Children.Add(InputBox(p.StudentWork, true, 50, v => p.StudentWork = v, "学生作答", "TeachingStudentWork"));
+        panel.Children.Add(FieldLabel(StudentReview ? "我的作答（可粘贴文字，也可只上传作业照片）" : "学生作答（可粘贴文字，也可只上传作业照片）"));
+        panel.Children.Add(InputBox(p.StudentWork, true, 50, v => p.StudentWork = v, StudentReview ? "我的作答" : "学生作答", "TeachingStudentWork"));
 
         if (reviewFiles.Count > 0)
         {
@@ -1228,7 +1271,10 @@ public partial class TeachingDeskView : UserControl
             }
             else
             {
-                row.Children.Add(ActionButton(p.ReviewConfirmed ? "点评报告已确认 ✓" : "确认并保存点评报告", true, (_, _) => ConfirmReview(), "TeachingReviewApprove"));
+                row.Children.Add(ActionButton(p.ReviewConfirmed
+                    ? (StudentReview ? "点评已确认 ✓" : "点评报告已确认 ✓")
+                    : (StudentReview ? "确认并保存点评" : "确认并保存点评报告"),
+                    true, (_, _) => ConfirmReview(), "TeachingReviewApprove"));
                 if (!IsStandalone)
                     row.Children.Add(ActionButton("据此出巩固练习 →", true, (_, _) => JumpToReinforcementExercise(), "TeachingReinforce", !IsBusy));
                 row.Children.Add(ActionButton("按意见重改", false, async (_, _) => await RunStageAsync("review", true), "TeachingReviewRevise", !IsBusy && HasModel));
@@ -1242,7 +1288,7 @@ public partial class TeachingDeskView : UserControl
 
         // No draft yet: single clear primary call-to-action + mode note.
         var startRow = new StackPanel { Orientation = Orientation.Horizontal };
-        var label = stageKey switch { "design" => "生成教学设计", "exercise" => "生成练习卷", _ => "开始批改点评" };
+        var label = stageKey switch { "design" => "生成教学设计", "exercise" => "生成练习卷", _ => ReviewStartLabel };
         var id = stageKey switch { "design" => "TeachingStartDesign", "exercise" => "TeachingStartExercise", _ => "TeachingStartReview" };
         var start = ActionButton(label, true, async (_, _) => await RunStageAsync(stageKey, false), id, !IsBusy && HasModel);
         startRow.Children.Add(start);
@@ -1252,7 +1298,7 @@ public partial class TeachingDeskView : UserControl
             "exercise" => IsStandalone
                 ? "独立命题：按上方命题参数直接生成完整练习卷，并自动交付文件。"
                 : p.DesignDraft.Length > 0 ? "已关联本项目教案草稿。" : "尚未生成教案，将按课题直接命题。",
-            _ => "缺少学生作答时会提示补充，不会凭空批改。",
+            _ => StudentReview ? "缺少作答时会提示补充，不会凭空点评。" : "缺少学生作答时会提示补充，不会凭空批改。",
         };
         startRow.Children.Add(Label(hint, 11.5, foreground: Muted).WithMargin(0, 0, 0, 0).Center());
         box.Children.Add(startRow);
@@ -1311,9 +1357,11 @@ public partial class TeachingDeskView : UserControl
         SaveStore(quiet: true);
         RefreshProjectRows();
         RenderProject();
-        SetStatus(IsStandalone
-            ? "点评报告已确认保存在本机；可导出 Word 或复制全文。"
-            : "点评报告已确认保存在本机；可导出 Word 或点击「据此出巩固练习」完成教学闭环。");
+        SetStatus(StudentReview
+            ? "点评已确认保存在本机；可导出 Word 或复制全文。"
+            : IsStandalone
+                ? "点评报告已确认保存在本机；可导出 Word 或复制全文。"
+                : "点评报告已确认保存在本机；可导出 Word 或点击「据此出巩固练习」完成教学闭环。");
     }
 
     private void JumpToReinforcementExercise()
@@ -1380,7 +1428,9 @@ public partial class TeachingDeskView : UserControl
         {
             if (p.StudentWork.Trim().Length == 0 && reviewFiles.Count == 0)
             {
-                SetStatus("请先粘贴学生作答文字，或点击「上传作业图片」添加作业照片后再批改。", true);
+                SetStatus(StudentReview
+                    ? "请先粘贴你的作答文字，或点击「上传作业照片」添加作业照片后再点评。"
+                    : "请先粘贴学生作答文字，或点击「上传作业图片」添加作业照片后再批改。", true);
                 return;
             }
             hasAttachments = reviewFiles.Count > 0;
@@ -1390,7 +1440,7 @@ public partial class TeachingDeskView : UserControl
         {
             "design" => p.BuildDesignPrompt(revise),
             "exercise" => p.BuildExercisePrompt(revise, IsStandalone ? p.DesignRef : p.DesignDraft),
-            _ => p.BuildReviewPrompt(revise, hasAttachments),
+            _ => studentMode ? p.BuildStudentReviewPrompt(revise, hasAttachments) : p.BuildReviewPrompt(revise, hasAttachments),
         };
 
         SetStageError(p, stageKey, "");
@@ -1525,7 +1575,7 @@ public partial class TeachingDeskView : UserControl
         var defaultName = TeachingProject.SafeFileName(current.DisplayTitle + (isDesign ? "_教学设计" : "_作业点评报告")) + ".docx";
         var dialog = new SaveFileDialog
         {
-            Title = isDesign ? "导出教案 Word" : "导出点评报告 Word",
+            Title = isDesign ? "导出教案 Word" : StudentReview ? "导出点评 Word" : "导出点评报告 Word",
             FileName = defaultName, Filter = "Word 文档|*.docx", DefaultExt = ".docx", AddExtension = true,
         };
         if (dialog.ShowDialog(Window.GetWindow(this)) != true) return;
