@@ -89,10 +89,29 @@ internal record JobUsage(long Steps = 0, long PromptTokens = 0, long CompletionT
         ? (double)CacheHitTokens / CacheInputTokens
         : null;
 }
+internal record ToolCallInfo(string Id, string RequestId, int Round, string Tool, string ArgumentsPreview,
+    bool Ok, bool Verified, string Summary, double DurationMs, string? ErrorCode = null, string? VerificationMethod = null);
+// Student practice loop (POST /practice/generate | diagnose | coach). The backend validates every
+// step and recomputes score, distribution and mastery, so the desktop only maps the result.
+internal record PracticeQuestionInfo(int Id, string Type, string Stem, string[]? Options, string Knowledge,
+    string Difficulty, string Answer, string Explanation);
+internal record PracticeItemInfo(int Id, string Verdict, string VerdictLabel, double Score, double Max,
+    string Knowledge, string ErrorType, string Comment, string Answer);
+internal record PracticeDistributionInfo(string Key, string Label, int Count, double Percent);
+internal record PracticeMasteryInfo(string Knowledge, double Mastery, string Level, int Correct, int Total);
+internal record PracticeHandoffInfo(int Mistakes, int Mastery, int Memories, int Tasks, string[]? Notes);
+internal record PracticeResult(string? Title = null, PracticeQuestionInfo[]? Questions = null,
+    int Score = 0, int Correct = 0, int Partial = 0, int Wrong = 0,
+    PracticeDistributionInfo[]? Distribution = null, PracticeMasteryInfo[]? Mastery = null,
+    string? Diagnosis = null, PracticeItemInfo[]? Items = null, PracticeHandoffInfo? Handoff = null,
+    string? Analysis = null);
+internal record PracticeJobInfo(string Kind, PracticeResult? Result, CoachVariantSession? Variant = null,
+    CoachGradeResult? Grade = null);
 internal record JobInfo(string Id, string State, string Answer, string Error, string? Reasoning = null,
     WorkflowStep[]? Steps = null, ArchiveDraft[]? Drafts = null, string? Suggestion = null,
     InferenceProfile? LocalProfile = null, JobUsage? Usage = null, StudioJobMeta? Meta = null,
-    StudioJobStatus? Studio = null, string? StudioError = null, StudioSubagent? Subagent = null);
+    StudioJobStatus? Studio = null, string? StudioError = null, StudioSubagent? Subagent = null,
+    ToolCallInfo[]? ToolCalls = null, PracticeJobInfo? Practice = null);
 internal sealed record StudioJobMeta(string? Subject = null, string? Stage = null, string? Topic = null);
 internal sealed record StudioJobStatus(string SessionId, string TurnId, bool Saved = false);
 internal record StudyRound(int Number, double Score, DateTimeOffset Time, string[] Topics, string[] Mistakes, string Feedback);
@@ -249,6 +268,15 @@ internal sealed partial class Backend : IDisposable
         return Send<JobInfo>(HttpMethod.Post, "jobs", new ByteArrayContent(JsonSerializer.SerializeToUtf8Bytes(payload))
         { Headers = { ContentType = new("application/json") } }, ct);
     }
+
+    /// <summary>
+    /// One step of the student practice loop (practice/generate, practice/diagnose, practice/coach).
+    /// The returned job is polled and cancelled exactly like a /jobs task; its structured result
+    /// arrives in <see cref="JobInfo.Practice"/>.
+    /// </summary>
+    public Task<JobInfo> PracticeSubmit(string path, Dictionary<string, object> payload, CancellationToken ct) =>
+        Send<JobInfo>(HttpMethod.Post, path, JsonBody(payload), ct);
+
     public Task<AttachmentInfo> UploadAttachment(string name, byte[] data, CancellationToken ct) =>
         Send<AttachmentInfo>(HttpMethod.Post, "attachments", JsonBody(new Dictionary<string, object>
         {

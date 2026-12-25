@@ -52,11 +52,11 @@ llm_setup.bat --status
 
 离线启动入口 `start_offline.cmd` 会在缺少本地模型时直接显示模型设置菜单，可安装 Qwen、配置已有 GGUF，或选择“不安装，直接启动”。使用 `start_offline.cmd --no-install`（或 `--skip-setup`）可跳过模型检查和安装。跳过安装后应用仍可启动，但在配置模型前“本地问答”不可用；需要单独重新配置模型时可运行 `llm_setup.bat`。
 
-离线登录后，桌面端调用本机 FastAPI 的 `GET /local/models`、`POST /local/jobs`（仅 `prompt` 和可选 `history`）、`GET /local/jobs/{id}` 与 `DELETE /local/jobs/{id}`。沿用进程会话和离线账户令牌，任务按令牌隔离。现有在线 `/jobs` 不对离线会话开放。推理在独立的 C 进程中完成，静态链接 llama.cpp，经私有管道返回文本，不需要运行授权服务器或开放新端口。
+离线登录后，桌面端调用本机 FastAPI 的 `GET /local/models`、`POST /local/jobs`（`prompt`、可选 `history`/`backend`，以及默认开启外部计算工具委派的 `enable_tools`）、`GET /local/jobs/{id}` 与 `DELETE /local/jobs/{id}`。离线令牌还可使用 `GET /local/tools` 与 `POST /local/tools/execute` 直接查询或调用本地确定性计算工具；工具的适用场景、LLM 多轮交互协议与结果校验规则见[离线数学计算工具](offline-math-tools.md)。沿用进程会话和离线账户令牌，任务按令牌隔离。现有在线 `/jobs` 不对离线会话开放。推理在独立的 C 进程中完成，静态链接 llama.cpp，经私有管道返回文本，不需要运行授权服务器或开放新端口。
 
 每个后端同时运行一个推理任务。首次提问按逻辑处理器数量选择 1～8 个线程，根据模型原生窗口、KV 缓存估算及可用物理内存和提交余量选择上下文（最高 32768），预留四分之一供输出（最高 8192）。轮询响应 `localProfile` 提供实际窗口、输出预算、线程数、前缀复用量与 GPU 卸载设置。初始化和首段输出分别限时 120 秒，后续片段停滞限时 60 秒。
 
-同一离线令牌下复用模型，仅复用与本轮输入完全匹配的 token 前缀；模型空闲时按系统可用内存分档驻留 5、15 或 30 分钟，低于 1.5 GiB 时回收空闲进程。取消、授权失效、换令牌或正常关闭时释放。只做临时文字问答，不使用附件、学习记忆、档案写入或自动云端回退。离线授权限制的是应用内入口，并非对分发的模型文件做访问控制。
+同一离线令牌下复用模型，仅复用与本轮输入完全匹配的 token 前缀；模型空闲时按系统可用内存分档驻留 5、15 或 30 分钟，低于 1.5 GiB 时回收空闲进程。取消、授权失效、换令牌或正常关闭时释放。只做临时文字问答与本机纯函数数学工具计算，不使用附件、学习记忆、档案写入或自动云端回退。本地问答开启工具模式时，模型可把算术、符号代数和数值求解委派给本机计算模块，经独立结果复核后再整理为最终回答；详见[离线数学计算工具](offline-math-tools.md)。离线授权限制的是应用内入口，并非对分发的模型文件做访问控制。
 
 默认构建为 CPU 版，请始终保留 `finedu-local.exe`。无 SDK 时可用官方 b6500 Windows x64 Vulkan 包运行 `powershell -NoProfile -ExecutionPolicy Bypass -File server\build-local.ps1 -VulkanZip <压缩包路径>`。脚本核对 SHA256，随包额外分发 `finedu-vulkan.exe`、`ggml-vulkan.dll`、`ggml-base.dll`，目标机需有支持 Vulkan 的显卡驱动。具备 Vulkan SDK 的开发机也可改用 `-Vulkan` 从源码构建。
 

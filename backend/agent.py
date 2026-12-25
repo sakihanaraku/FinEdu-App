@@ -11,6 +11,8 @@ from uuid import uuid4
 
 import httpx
 
+from . import grader as grader_loop
+from . import practice as practice_loop
 from .memory import (MEMORY_POLICY, MemoryFailure, build_memory_prompt, record_model_memories,
                      record_weaknesses, strip_memory_markers)
 from .multimodal import (FILE_ID_RE, AttachmentDraft, model_capabilities)
@@ -526,6 +528,16 @@ class StudioJob:
 
 
 @dataclass
+class PracticeJob:
+    """学生练习闭环任务：生成 / 诊断 / 教练记忆分析；结果只来自已校验的结构化数据。"""
+
+    kind: str
+    payload: dict = field(default_factory=dict, repr=False)
+    workspace: Any = field(default=None, repr=False)
+    result: dict | None = None
+
+
+@dataclass
 class Job:
     id: str = field(default_factory=lambda: uuid4().hex)
     state: str = 'queued'
@@ -541,6 +553,7 @@ class Job:
     suggestion: str | None = None
     subagent: dict[str, Any] | None = None
     studio: StudioJob | None = field(default=None, repr=False)
+    practice: PracticeJob | None = field(default=None, repr=False)
     on_job_done: Callable[['Job'], None] | None = field(default=None, repr=False)
     meta: dict[str, Any] | None = None
     studio_saved: bool = False
@@ -560,6 +573,14 @@ class Job:
                 view['studioError'] = self.studio_error
         if self.state == 'completed' and self.drafts:
             view['drafts'] = [dict(kind=d['op'], week=d['week'], text=d['markdown']) for d in self.drafts]
+        if self.practice is not None:
+            entry = {'kind': self.practice.kind,
+                     'result': self.practice.result if self.state == 'completed' else None}
+            if self.practice.kind == 'variant' and self.state == 'completed' and isinstance(self.practice.result, dict):
+                entry['variant'] = self.practice.result
+            if self.practice.kind == 'grade' and self.state == 'completed' and isinstance(self.practice.result, dict):
+                entry['grade'] = self.practice.result
+            view['practice'] = entry
         if self.steps:
             view['steps'] = [dict(role=s.role, state=s.state, result=s.result, task=s.task,
                                   dependsOn=list(s.depends_on)) for s in self.steps]
@@ -685,11 +706,12 @@ class Scheduler:
     def submit(self, key, mode: str, prompt: str, options: Generation,
                history: Sequence[Mapping[str, str]] = (), *, owner=None, workspace: Workspace | None = None,
                workflow: bool = False, attachments: Sequence[AttachmentDraft] = (),
-               studio: StudioJob | None = None, on_job_done: Callable[[Job], None] | None = None) -> Job:
+               studio: StudioJob | None = None, on_job_done: Callable[[Job], None] | None = None,
+               practice: PracticeJob | None = None) -> Job:
         self.prune()
         if sum(j.finished is None for j in self.jobs.values()) >= self.capacity:
             raise asyncio.QueueFull
-        job = Job(owner=owner, studio=studio, on_job_done=on_job_done)
+        job = Job(owner=owner, studio=studio, on_job_done=on_job_done, practice=practice)
         if workflow:
             job.steps = [WorkflowStep('main')]
         self.jobs[job.id] = job
@@ -817,6 +839,129 @@ class Scheduler:
                 except Exception as exc:
                     job.studio_error = safe_error_text(exc, '保存失败，请稍后重试。')
 
+    async def _run_practice(self, job: Job, key, options: Generation):
+        """学生练习闭环：生成 / 诊断 / 教练记忆分析；只接受通过校验的结构化结果。"""
+        provider = as_provider(key)
+        practice = job.practice
+        state, error = 'failed', ''
+
+        async def structured(system: str, prompt: str, parse):
+            raw, _ = await generate(self.client, provider, 'practice', prompt, options,
+                                    system_override=system, append_suggestion=False, usage=job.usage)
+            result = parse(raw)
+            if result is None:
+                # One strict retry: models like to wrap JSON in prose or a code fence.
+                raw, _ = await generate(self.client, provider, 'practice', prompt + '\n\n' + practice_loop.RETRY_HINT,
+                                        options, system_override=system, append_suggestion=False, usage=job.usage)
+                result = parse(raw)
+            if result is None:
+                raise AgentError('模型返回的练习数据格式无效，请重试。')
+            return result
+
+        try:
+            async with asyncio.timeout(self.timeout), self.requests:
+                workspace = practice.workspace
+                if practice.kind == 'generate':
+                    memory = ''
+                    try:
+                        memory = await asyncio.to_thread(build_memory_prompt, workspace)
+                    except STORAGE_ERRORS + (MemoryFailure,):
+                        pass  # Unavailable local memory must not block a practice set.
+                    brief = await asyncio.to_thread(practice_loop.coach_brief, workspace.root)
+                    prompt = practice_loop.build_generate_prompt(practice.payload, memory, brief)
+                    practice.result = await structured(practice_loop.GENERATE_ROLE, prompt,
+                                                       practice_loop.parse_questions)
+                elif practice.kind == 'diagnose':
+                    payload = practice.payload
+                    prompt = practice_loop.build_diagnose_prompt(payload['questions'], payload['answers'])
+                    practice.result = await structured(
+                        practice_loop.DIAGNOSE_ROLE, prompt,
+                        lambda raw: practice_loop.parse_diagnosis(raw, payload['questions'], payload['answers']))
+                elif practice.kind == 'grade':
+                    # 第二层复核：确定性判分无法判定的自由文本答案，由模型调用本机数学工具核验后给出结论。
+                    payload = practice.payload
+                    deterministic = grader_loop.deterministic_result(payload)
+
+                    async def ask(prompt_text: str) -> str:
+                        raw, _ = await generate(self.client, provider, 'practice', prompt_text, options,
+                                                system_override=grader_loop.SYSTEM,
+                                                append_suggestion=False, usage=job.usage)
+                        return raw
+
+                    try:
+                        practice.result = await grader_loop.review(payload, deterministic, ask)
+                    except (AgentError, TimeoutError, httpx.TimeoutException):
+                        # 复核是加分项：模型不可用或超时不影响确定性判分结论。
+                        practice.result = grader_loop.fallback(deterministic, '模型复核不可用或超时，保留确定性判分。')
+                elif practice.kind == 'variant':
+                    from . import learning_coach as coach_loop
+                    from . import variant_ai
+                    brief = practice.payload
+                    candidates: list[dict] = []
+                    # 只有数学题型有确定性验证闸门；物理、化学等概念题直接由本地模板生成自述题。
+                    ai_supported = brief.get('aiSupported', True)
+                    if ai_supported:
+                        try:
+                            prompt = variant_ai.build_prompt(brief)
+                            raw, _ = await generate(self.client, provider, 'practice', prompt, options,
+                                                    system_override=variant_ai.ROLE,
+                                                    append_suggestion=False, usage=job.usage)
+                            candidates = variant_ai.parse_candidates(raw)
+                            if not candidates:
+                                raw, _ = await generate(self.client, provider, 'practice',
+                                                        prompt + '\n\n' + variant_ai.RETRY_HINT, options,
+                                                        system_override=variant_ai.ROLE,
+                                                        append_suggestion=False, usage=job.usage)
+                                candidates = variant_ai.parse_candidates(raw)
+                        except (AgentError, TimeoutError, httpx.TimeoutException):
+                            candidates = []  # 模型不可用时全部由本地模板补足，任务仍然成功。
+                    try:
+                        if ai_supported:
+                            practice.result = await asyncio.to_thread(
+                                coach_loop.variants_import, practice.workspace.root,
+                                mistake_id=brief.get('mistakeId', ''), knowledge=brief.get('knowledge', ''),
+                                topic=brief.get('topic', ''), error_type=brief.get('errorType', ''),
+                                candidates=candidates, count=brief.get('count', 3))
+                        else:
+                            practice.result = await asyncio.to_thread(
+                                coach_loop.variants_generate, practice.workspace.root,
+                                mistake_id=brief.get('mistakeId', ''), knowledge=brief.get('knowledge', ''),
+                                topic=brief.get('topic', ''), error_type=brief.get('errorType', ''),
+                                count=brief.get('count', 3))
+                    except Exception:
+                        logger.exception('Variant import failed; falling back to template questions.')
+                        practice.result = await asyncio.to_thread(
+                            coach_loop.variants_generate, practice.workspace.root,
+                            mistake_id=brief.get('mistakeId', ''), knowledge=brief.get('knowledge', ''),
+                            topic=brief.get('topic', ''), error_type=brief.get('errorType', ''),
+                            count=brief.get('count', 3))
+                else:
+                    # 先把诊断结果交给教练记忆（错题本、掌握度、薄弱点），再让教练读档案分析。
+                    handoff = await asyncio.to_thread(practice_loop.hand_off, workspace, practice.payload)
+                    system = await asyncio.to_thread(practice_loop.build_coach_system, workspace.root)
+                    prompt = practice_loop.build_coach_prompt(practice.payload, handoff)
+                    raw, _ = await generate(self.client, provider, 'practice', prompt, options,
+                                            system_override=system, append_suggestion=False, usage=job.usage)
+                    analysis = practice_loop.clean_analysis(raw)
+                    if not analysis:
+                        raise AgentError('教练记忆分析未生成，请稍后重试。')
+                    practice.result = {'handoff': handoff, 'analysis': analysis}
+            state = 'completed'
+        except asyncio.CancelledError:
+            state = 'cancelled'
+        except AgentError as exc:
+            state, error = 'failed', str(exc)
+        except (TimeoutError, httpx.TimeoutException):
+            state, error = 'failed', '生成超时，请稍后重试。'
+        except Exception:
+            logger.exception('Practice loop job failed.')
+            state, error = 'failed', '连接服务失败或响应异常，请检查网络并重试。'
+        finally:
+            if state != 'completed':
+                practice.result = None
+            job.error = error if state == 'failed' else ''
+            job.state = state
+
     async def _run(self, job: Job, key, mode: str, prompt: str, options: Generation,
                    history: Sequence[Mapping[str, str]], workspace: Workspace | None,
                    attachments: tuple[AttachmentDraft, ...] = ()):
@@ -827,6 +972,10 @@ class Scheduler:
                 if job.studio is not None:
                     # Studio 完全绕开旧的学习记忆/教练档案/评分/学习档案自动读写与隐藏协议解析。
                     await self._run_studio(job, provider, options)
+                    return
+                if job.practice is not None:
+                    # 练习闭环只跑自己的结构化协议，不经过评分、记忆标记或教练隐藏指令解析。
+                    await self._run_practice(job, provider, options)
                     return
                 memory = ''
                 if workspace and mode in ('tutor', 'quiz'):

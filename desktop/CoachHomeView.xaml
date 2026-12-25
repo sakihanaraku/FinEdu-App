@@ -1,0 +1,245 @@
+<UserControl x:Class="FinEduApp.CoachHomeView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             FontFamily="Microsoft YaHei UI" FontSize="14"
+             Foreground="{StaticResource Ink}"
+             AutomationProperties.Name="今日学习">
+    <UserControl.Resources>
+        <Style x:Key="CoachHint" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="12.5"/>
+            <Setter Property="Foreground" Value="{StaticResource Muted}"/>
+            <Setter Property="TextWrapping" Value="Wrap"/>
+            <Setter Property="LineHeight" Value="20"/>
+        </Style>
+        <Style x:Key="CoachTaskRow" TargetType="Button">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+            <Setter Property="Padding" Value="6,8"/>
+            <Setter Property="Margin" Value="0,0,0,2"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="RowBg" Background="{TemplateBinding Background}" CornerRadius="6"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="RowBg" Property="Background" Value="#EEF6F4"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </UserControl.Resources>
+    <!-- No Background on the root or header strip: the caption buttons sit at the top-right of the window. -->
+    <DockPanel>
+        <Grid DockPanel.Dock="Top" Margin="2,0,0,12">
+            <StackPanel Orientation="Horizontal">
+                <TextBlock Text="今日学习" FontSize="25" FontWeight="Bold" Foreground="{StaticResource Ink}"/>
+                <TextBlock Text="今天学什么、先复习什么，由学习计划安排；你随时可以自由提问"
+                           FontSize="12.5" Foreground="{StaticResource Muted}" VerticalAlignment="Bottom" Margin="12,0,0,6"/>
+            </StackPanel>
+        </Grid>
+        <Border DockPanel.Dock="Bottom" Background="White" BorderBrush="{StaticResource Line}" BorderThickness="1"
+                CornerRadius="12" Padding="16,9" Margin="0,10,0,0">
+            <DockPanel LastChildFill="True">
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="14,0,0,0">
+                    <Button x:Name="RefreshButton" Content="刷新" Click="RefreshClick" Style="{StaticResource SecondaryCompact}"
+                            Margin="0,0,8,0" AutomationProperties.Name="刷新今日学习"
+                            AutomationProperties.AutomationId="CoachRefresh"/>
+                    <Button x:Name="CloseButton" Style="{StaticResource PrimaryCompact}" Content="返回学习教练" Click="CloseClick"
+                            AutomationProperties.Name="返回学习教练" AutomationProperties.AutomationId="CoachHomeClose"/>
+                </StackPanel>
+                <TextBlock x:Name="CoachStatus" VerticalAlignment="Center" FontSize="12" Foreground="{StaticResource Muted}"
+                           TextWrapping="Wrap" AutomationProperties.AutomationId="CoachStatus"/>
+            </DockPanel>
+        </Border>
+        <Grid>
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="158"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+            <Border Grid.Column="0" Background="White" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="12"
+                    Padding="8,8,8,12" Margin="0,0,10,0">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                    <StackPanel>
+                        <TextBlock Text="学习计划" FontSize="11.5" Foreground="{StaticResource Muted}" Margin="12,4,0,6"/>
+                        <Button x:Name="TabToday" Style="{StaticResource NavRow}" Content="今日任务" Click="TabClick" Tag="today"
+                                AutomationProperties.Name="今日任务" AutomationProperties.AutomationId="CoachTab_today"/>
+                        <Button x:Name="TabQueue" Style="{StaticResource NavRow}" Content="智能复习队列" Click="TabClick" Tag="queue"
+                                AutomationProperties.Name="智能复习队列" AutomationProperties.AutomationId="CoachTab_queue"/>
+                        <Button x:Name="TabGraph" Style="{StaticResource NavRow}" Content="知识图谱" Click="TabClick" Tag="graph"
+                                AutomationProperties.Name="知识图谱" AutomationProperties.AutomationId="CoachTab_graph"/>
+                        <Button x:Name="TabMastery" Style="{StaticResource NavRow}" Content="掌握度历史" Click="TabClick" Tag="mastery"
+                                AutomationProperties.Name="掌握度历史" AutomationProperties.AutomationId="CoachTab_mastery"/>
+                        <Button x:Name="TabRisk" Style="{StaticResource NavRow}" Content="遗忘风险" Click="TabClick" Tag="risk"
+                                AutomationProperties.Name="遗忘风险" AutomationProperties.AutomationId="CoachTab_risk"/>
+                        <Button x:Name="TabRetest" Style="{StaticResource NavRow}" Content="阶段复测" Click="TabClick" Tag="retest"
+                                AutomationProperties.Name="阶段复测" AutomationProperties.AutomationId="CoachTab_retest"/>
+                        <Border Height="1" Background="{StaticResource Line}" Margin="10,10,10,10"/>
+                        <TextBlock x:Name="NavTip" Style="{StaticResource CoachHint}" Margin="10,0,6,0"
+                                   Text="复习队列按遗忘风险与到期时间排序；变式训练从错题自动出同类题。"/>
+                    </StackPanel>
+                </ScrollViewer>
+            </Border>
+            <Border Grid.Column="1" Background="White" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="12">
+                <Grid>
+                    <Grid x:Name="LoadingPanel" VerticalAlignment="Center" HorizontalAlignment="Center">
+                        <TextBlock Text="正在读取今日学习计划…" Foreground="{StaticResource Muted}" FontSize="13"/>
+                    </Grid>
+                    <StackPanel x:Name="ErrorPanel" VerticalAlignment="Center" HorizontalAlignment="Center"
+                                Visibility="Collapsed" MaxWidth="440">
+                        <TextBlock x:Name="ErrorText" TextWrapping="Wrap" TextAlignment="Center" Foreground="#A23B2A" FontSize="13.5"/>
+                        <Button Content="重试" Click="RetryClick" Style="{StaticResource PrimaryCompact}" Margin="0,14,0,0"
+                                HorizontalAlignment="Center" AutomationProperties.AutomationId="CoachRetry"/>
+                    </StackPanel>
+                    <ScrollViewer x:Name="ContentScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                                  Visibility="Collapsed">
+                        <StackPanel x:Name="ContentPanel" Margin="24,18,24,24">
+                            <!-- 今日任务 -->
+                            <StackPanel x:Name="TodayPage">
+                                <TextBlock x:Name="TodayHeadline" FontSize="17" FontWeight="SemiBold" TextWrapping="Wrap"
+                                           AutomationProperties.AutomationId="CoachHeadline"/>
+                                <Grid Margin="0,14,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="*" MinWidth="120"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="今日进度" FontSize="12.5" Foreground="{StaticResource Muted}"
+                                               VerticalAlignment="Center"/>
+                                    <ProgressBar x:Name="TodayProgress" Grid.Column="1" Height="8" Minimum="0" Maximum="100"
+                                                 Margin="14,0" VerticalAlignment="Center" BorderThickness="0"
+                                                 Background="#E8F1EF" Foreground="{StaticResource Teal}"
+                                                 AutomationProperties.AutomationId="CoachProgress"/>
+                                    <TextBlock x:Name="TodayProgressText" Grid.Column="2" Text="0%" FontSize="12.5"
+                                               FontWeight="SemiBold" Foreground="{StaticResource Ink}"
+                                               VerticalAlignment="Center"/>
+                                </Grid>
+                                <StackPanel x:Name="TodayTaskList" Margin="0,10,0,0"/>
+                                <WrapPanel Orientation="Horizontal" Margin="0,8,0,0">
+                                    <Button x:Name="StartButton" Content="开始今日学习" Click="StartTodayClick"
+                                            Style="{StaticResource PrimaryCompact}" MinWidth="96" Margin="0,0,8,4"
+                                            AutomationProperties.Name="开始今日学习" AutomationProperties.AutomationId="CoachStartToday"/>
+                                    <Button Content="调整计划" Click="RefreshPlanClick" Style="{StaticResource SecondaryCompact}"
+                                            Margin="0,0,8,4" AutomationProperties.Name="调整计划" AutomationProperties.AutomationId="CoachRefreshPlan"/>
+                                    <Button Content="换一组题" Click="NewSetClick" Style="{StaticResource SecondaryCompact}"
+                                            Margin="0,0,8,4" AutomationProperties.Name="换一组题" AutomationProperties.AutomationId="CoachNewSet"/>
+                                </WrapPanel>
+                                <Border Background="#F4F9F8" BorderBrush="#DCEAE7" BorderThickness="1" CornerRadius="8"
+                                        Padding="12,8" Margin="0,8,0,0">
+                                    <TextBlock x:Name="TodayInsight" TextWrapping="Wrap" LineHeight="20" FontSize="12.5"
+                                               Foreground="{StaticResource Ink}" AutomationProperties.AutomationId="CoachInsight"/>
+                                </Border>
+                                <TextBlock x:Name="TodayStats" Style="{StaticResource CoachHint}" Margin="0,8,0,0"
+                                           AutomationProperties.AutomationId="CoachStats"/>
+                                <Border Height="1" Background="{StaticResource Line}" Margin="0,14,0,12"/>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="24"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0">
+                                        <TextBlock Text="本周重点" FontSize="12.5" FontWeight="SemiBold"
+                                                   Foreground="{StaticResource Muted}"/>
+                                        <StackPanel x:Name="TodayFocusList" Margin="0,6,0,0"/>
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="2">
+                                        <TextBlock Text="近期学习趋势" FontSize="12.5" FontWeight="SemiBold"
+                                                   Foreground="{StaticResource Muted}"/>
+                                        <StackPanel x:Name="TodayTrendList" Margin="0,6,0,0"/>
+                                    </StackPanel>
+                                </Grid>
+                            </StackPanel>
+
+                            <!-- 智能复习队列 -->
+                            <StackPanel x:Name="QueuePage" Visibility="Collapsed">
+                                <TextBlock Text="智能复习队列" FontSize="21" FontWeight="Bold"/>
+                                <TextBlock x:Name="QueueSummary" Style="{StaticResource CoachHint}" Margin="0,6,0,10"/>
+                                <StackPanel x:Name="QueueList"/>
+                            </StackPanel>
+
+                            <!-- 知识图谱 -->
+                            <StackPanel x:Name="GraphPage" Visibility="Collapsed">
+                                <TextBlock Text="知识点关联与前置追溯" FontSize="21" FontWeight="Bold"/>
+                                <TextBlock Style="{StaticResource CoachHint}" Margin="0,6,0,8"
+                                           Text="上方按学科筛选知识点；点击任一知识点，查看它的前置知识和当前掌握度，前置有缺漏时会提示先补哪一块。"/>
+                                <WrapPanel x:Name="GraphSubjects" Margin="0,2,0,2"/>
+                                <TextBlock x:Name="GraphSubjectInfo" Style="{StaticResource CoachHint}" Margin="0,0,0,10"
+                                           Visibility="Collapsed"/>
+                                <Border Background="#FBFDFD" BorderBrush="{StaticResource Line}" BorderThickness="1"
+                                        CornerRadius="10" Padding="12,12,6,6" Margin="0,0,0,12">
+                                    <WrapPanel x:Name="GraphList"/>
+                                </Border>
+                                <StackPanel x:Name="GraphDetail"/>
+                            </StackPanel>
+
+                            <!-- 掌握度历史 -->
+                            <StackPanel x:Name="MasteryPage" Visibility="Collapsed">
+                                <TextBlock Text="掌握度变化历史" FontSize="21" FontWeight="Bold"/>
+                                <TextBlock x:Name="MasteryHint" Style="{StaticResource CoachHint}" Margin="0,6,0,10"
+                                           Text="每次练习诊断、错题复习、变式训练和阶段复测都会留下一个观测点。"/>
+                                <StackPanel x:Name="MasteryList"/>
+                            </StackPanel>
+
+                            <!-- 遗忘风险 -->
+                            <StackPanel x:Name="RiskPage" Visibility="Collapsed">
+                                <TextBlock Text="遗忘风险评估" FontSize="21" FontWeight="Bold"/>
+                                <TextBlock x:Name="RiskHint" Style="{StaticResource CoachHint}" Margin="0,6,0,10"/>
+                                <StackPanel x:Name="RiskList"/>
+                            </StackPanel>
+
+                            <!-- 阶段复测 -->
+                            <StackPanel x:Name="RetestPage" Visibility="Collapsed">
+                                <TextBlock Text="阶段性能力复测" FontSize="21" FontWeight="Bold"/>
+                                <TextBlock x:Name="RetestHint" Style="{StaticResource CoachHint}" Margin="0,6,0,10"/>
+                                <StackPanel Orientation="Horizontal" Margin="0,0,0,12">
+                                    <Button x:Name="RetestStartButton" Content="开始阶段复测" Click="StartRetestClick"
+                                            Style="{StaticResource PrimaryCompact}" MinWidth="132" Margin="0,0,8,0"
+                                            AutomationProperties.Name="开始阶段复测" AutomationProperties.AutomationId="CoachRetestStart"/>
+                                    <TextBlock x:Name="RetestNext" VerticalAlignment="Center" FontSize="12.5"
+                                               Foreground="{StaticResource Muted}"/>
+                                </StackPanel>
+                                <TextBlock Text="历史复测" FontSize="13.5" FontWeight="SemiBold" Foreground="{StaticResource Teal}"
+                                           Margin="0,4,0,6"/>
+                                <StackPanel x:Name="RetestHistory"/>
+                            </StackPanel>
+                        </StackPanel>
+                    </ScrollViewer>
+
+                    <!-- 引导式学习 / 复习 / 变式 / 复测 会话 -->
+                    <Border x:Name="SessionPanel" Background="White" Visibility="Collapsed">
+                        <DockPanel>
+                            <Grid DockPanel.Dock="Top" Margin="24,18,24,8">
+                                <StackPanel>
+                                    <TextBlock x:Name="SessionTitle" FontSize="21" FontWeight="Bold" TextWrapping="Wrap"
+                                               AutomationProperties.AutomationId="CoachSessionTitle"/>
+                                    <TextBlock x:Name="SessionProgress" Style="{StaticResource CoachHint}" Margin="0,4,0,0"/>
+                                </StackPanel>
+                            </Grid>
+                            <Border DockPanel.Dock="Bottom" BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0"
+                                    Padding="24,10" Background="#FBFDFD">
+                                <DockPanel LastChildFill="True">
+                                    <Button x:Name="SessionExitButton" DockPanel.Dock="Right" Content="结束本次学习"
+                                            Click="SessionExitClick" Style="{StaticResource SecondaryCompact}"
+                                            Margin="12,0,0,0" AutomationProperties.AutomationId="CoachSessionExit"/>
+                                    <TextBlock x:Name="SessionStatus" VerticalAlignment="Center" FontSize="12"
+                                               Foreground="{StaticResource Muted}" TextWrapping="Wrap"
+                                               AutomationProperties.AutomationId="CoachSessionStatus"/>
+                                </DockPanel>
+                            </Border>
+                            <ScrollViewer x:Name="SessionScroll" VerticalScrollBarVisibility="Auto"
+                                          HorizontalScrollBarVisibility="Disabled">
+                                <StackPanel x:Name="SessionBody" Margin="24,6,24,20"/>
+                            </ScrollViewer>
+                        </DockPanel>
+                    </Border>
+                </Grid>
+            </Border>
+        </Grid>
+    </DockPanel>
+</UserControl>

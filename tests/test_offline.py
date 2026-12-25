@@ -81,7 +81,8 @@ class OfflineTests(unittest.IsolatedAsyncioTestCase):
         for question in ('只写答案：求 x² 的导数。', '将上面得到的导数在 x=3 处求值，只写数字。'):
             start = time.perf_counter()
             engine = os.getenv('FINEDU_TEST_ENGINE', 'auto')
-            res = await self.client.post('/local/jobs', json=dict(prompt=question, history=history, backend=engine))
+            res = await self.client.post('/local/jobs', json=dict(
+                prompt=question, history=history, backend=engine, enable_tools=False))
             self.assertEqual(res.status_code, 202, res.text)
             path = '/local/jobs/' + res.json()['id']
             async with asyncio.timeout(40):

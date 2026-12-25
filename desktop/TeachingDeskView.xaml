@@ -156,7 +156,7 @@
                             <RowDefinition Height="Auto"/>
                         </Grid.RowDefinitions>
                         <DockPanel Margin="3,0,3,8" LastChildFill="False">
-                            <TextBlock Text="教学项目" FontSize="14" FontWeight="SemiBold"/>
+                            <TextBlock x:Name="ListTitle" Text="教学项目" FontSize="14" FontWeight="SemiBold"/>
                             <TextBlock x:Name="ProjectCount" DockPanel.Dock="Right" FontSize="11.5"
                                        Foreground="{StaticResource Muted}" VerticalAlignment="Center"/>
                         </DockPanel>
