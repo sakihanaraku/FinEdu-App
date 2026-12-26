@@ -753,16 +753,11 @@
         <!-- Span both columns so the rail's animated width never remeasures the document. -->
         <Grid x:Name="WorkspaceHost" Grid.ColumnSpan="2" Margin="258,0,0,0">
             <Grid.RenderTransform><TranslateTransform x:Name="WorkspaceOffset"/></Grid.RenderTransform>
-        <Grid x:Name="TaskArea" Margin="30,0,30,20">
-            <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-            <Grid.RowDefinitions>
-                <RowDefinition Height="40"/><RowDefinition Height="12"/><RowDefinition Height="Auto"/>
-                <RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/>
-                <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
-            </Grid.RowDefinitions>
+            <Grid.RowDefinitions><RowDefinition Height="40"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+            <!-- Persistent 40px top bar shared by every workspace page and account type. -->
             <!-- 40px top bar aligned with the three caption buttons (y=0..40): 应用 / 编辑 menus on the
                  left, the original mode options beside them, ApproveArchive trailing. No page title. -->
-            <Grid x:Name="TopBar" Grid.Row="0" Grid.ColumnSpan="2" Height="40" Margin="0,0,118,0" Background="Transparent">
+            <Grid x:Name="TopBar" Grid.Row="0" Height="40" Margin="30,0,148,0" Background="Transparent" Panel.ZIndex="10">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
@@ -831,14 +826,21 @@
                         Padding="6" MinWidth="212" Margin="0,3,0,6">
                     <Border.Effect><DropShadowEffect Color="#0B2B30" BlurRadius="20" ShadowDepth="4" Direction="270" Opacity="0.18"/></Border.Effect>
                     <UniformGrid x:Name="Modes" Columns="1">
-                        <RadioButton x:Name="TutorMode" Style="{StaticResource Mode}" Tag="&#xE8BD;" Content="备课讨论" Checked="ModeChanged" SizeChanged="ModesResized"/>
-                        <RadioButton x:Name="CoachMode" Style="{StaticResource Mode}" Tag="&#xE82D;" Content="学习教练" Checked="ModeChanged" SizeChanged="ModesResized"/>
-                        <RadioButton x:Name="LessonMode" Style="{StaticResource Mode}" Tag="&#xE8A5;" Content="备课设计" Checked="ModeChanged" SizeChanged="ModesResized"/>
-                        <RadioButton x:Name="QuizMode" Style="{StaticResource Mode}" Tag="&#xE70F;" Content="练习生成" Checked="ModeChanged" SizeChanged="ModesResized"/>
-                        <RadioButton x:Name="ReviewMode" Style="{StaticResource Mode}" Tag="&#xE9D5;" Content="作业点评" Checked="ModeChanged" SizeChanged="ModesResized"/>
+                        <RadioButton x:Name="TutorMode" Style="{StaticResource Mode}" Tag="&#xE8BD;" Content="备课讨论" Checked="ModeChanged" Click="ModeItemClick" SizeChanged="ModesResized"/>
+                        <RadioButton x:Name="CoachMode" Style="{StaticResource Mode}" Tag="&#xE82D;" Content="学习教练" Checked="ModeChanged" Click="ModeItemClick" SizeChanged="ModesResized"/>
+                        <RadioButton x:Name="LessonMode" Style="{StaticResource Mode}" Tag="&#xE8A5;" Content="备课设计" Checked="ModeChanged" Click="ModeItemClick" SizeChanged="ModesResized"/>
+                        <RadioButton x:Name="QuizMode" Style="{StaticResource Mode}" Tag="&#xE70F;" Content="练习生成" Checked="ModeChanged" Click="ModeItemClick" SizeChanged="ModesResized"/>
+                        <RadioButton x:Name="ReviewMode" Style="{StaticResource Mode}" Tag="&#xE9D5;" Content="作业点评" Checked="ModeChanged" Click="ModeItemClick" SizeChanged="ModesResized"/>
                     </UniformGrid>
                 </Border>
             </Popup>
+            <Grid x:Name="TaskArea" Grid.Row="1" Margin="30,12,30,20">
+                <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="0"/><RowDefinition Height="0"/><RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
             <StackPanel Grid.Row="5" Grid.ColumnSpan="2">
                 <Border x:Name="PermissionCard" Visibility="Collapsed" Margin="0,12,0,0"
                         CornerRadius="16" Background="White" BorderBrush="#B7D8D2" BorderThickness="1" Padding="18,14">
@@ -1903,21 +1905,21 @@
                 <TextBlock Text="已保存到整理本" Foreground="White" FontSize="12.5" FontWeight="SemiBold"/>
             </Border>
         </Grid>
-        <local:StudentWorkspace x:Name="Study" Margin="30,22,30,20" Visibility="Collapsed"/>
-        <local:StudyArchiveView x:Name="Archive" Margin="30,22,30,20" Visibility="Collapsed"/>
-        <local:CoachHomeView x:Name="CoachHome" Margin="30,22,30,20" Visibility="Collapsed"/>
-        <local:SharingView x:Name="Sharing" Margin="30,22,30,20" Visibility="Collapsed"/>
-        <local:TextbookView x:Name="Textbook" Margin="30,22,30,20" Visibility="Collapsed"/>
-        <local:TeachingDeskView x:Name="TeachingDesk" Margin="30,22,30,20" Visibility="Collapsed"/>
+        <local:StudentWorkspace x:Name="Study" Grid.Row="1" Margin="30,12,30,20" Visibility="Collapsed"/>
+        <local:StudyArchiveView x:Name="Archive" Grid.Row="1" Margin="30,12,30,20" Visibility="Collapsed"/>
+        <local:CoachHomeView x:Name="CoachHome" Grid.Row="1" Margin="30,12,30,20" Visibility="Collapsed"/>
+        <local:SharingView x:Name="Sharing" Grid.Row="1" Margin="30,12,30,20" Visibility="Collapsed"/>
+        <local:TextbookView x:Name="Textbook" Grid.Row="1" Margin="30,12,30,20" Visibility="Collapsed"/>
+        <local:TeachingDeskView x:Name="TeachingDesk" Grid.Row="1" Margin="30,12,30,20" Visibility="Collapsed"/>
         <!-- Independent generators: 练习生成 / 作业点评 own pages, separate from the 备课设计 project flow. -->
-        <local:TeachingDeskView x:Name="ExerciseGenerator" Margin="30,22,30,20" Visibility="Collapsed"/>
-        <local:TeachingDeskView x:Name="ReviewGenerator" Margin="30,22,30,20" Visibility="Collapsed"/>
+        <local:TeachingDeskView x:Name="ExerciseGenerator" Grid.Row="1" Margin="30,12,30,20" Visibility="Collapsed"/>
+        <local:TeachingDeskView x:Name="ReviewGenerator" Grid.Row="1" Margin="30,12,30,20" Visibility="Collapsed"/>
         <!-- Student practice loop: 生成 → 提交 → 诊断 → 教练记忆分析, same workbench skeleton. -->
-        <local:StudentPracticeView x:Name="PracticeLoop" Margin="30,22,30,20" Visibility="Collapsed"/>
+        <local:StudentPracticeView x:Name="PracticeLoop" Grid.Row="1" Margin="30,12,30,20" Visibility="Collapsed"/>
         <!-- Transient, selection-aware action pill shared by chat bubbles and workbench previews.
              Lives in WorkspaceHost (outside TaskArea) so it stays visible on stage pages; transparent
              Canvas background never blocks the page. -->
-        <Canvas x:Name="SelectionToolbarLayer"
+        <Canvas x:Name="SelectionToolbarLayer" Grid.RowSpan="2"
                 Panel.ZIndex="50" ClipToBounds="False" Background="{x:Null}">
             <Border x:Name="SelectionToolbar" Visibility="Collapsed" Background="{StaticResource Teal}"
                     BorderBrush="#2B8A80" BorderThickness="1" CornerRadius="10" Padding="3,2"
@@ -1954,8 +1956,8 @@
                 </StackPanel>
             </Border>
         </Canvas>
-        <Grid x:Name="NotebookHost" Margin="30,22,30,20" Visibility="Collapsed"/>
-        <Grid x:Name="ConversationExportHost" Visibility="Collapsed" Panel.ZIndex="60" Background="#990F2B28"/>
+        <Grid x:Name="NotebookHost" Grid.Row="1" Margin="30,12,30,20" Visibility="Collapsed"/>
+        <Grid x:Name="ConversationExportHost" Grid.RowSpan="2" Visibility="Collapsed" Panel.ZIndex="60" Background="#990F2B28"/>
         </Grid>
         <!-- Right drawer is docked to the window edge; the workspace yields its width via
              WorkspaceHost.Margin.Right (see LayoutFileDrawer) so it never covers the chat. -->

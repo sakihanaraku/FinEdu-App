@@ -987,7 +987,7 @@ print(b64url_encode(public))
     $null = Select-Mode $teacherModes[1]
     $null = Wait-For {
         (Is-Shown TeachingClose) -and (Find-Control TeachingClose).Current.Name -eq '返回备课讨论' -and
-        !(Find-Control Prompt) -and !(Find-Control ModeSelectorButton)
+        !(Find-Control Prompt) -and (Is-Shown ModeSelectorButton) -and (Is-Shown AppMenuButton)
     } 'lesson workbench'
     Save-Evidence '19-teacher-workbench.png'
     Click TeachingClose
