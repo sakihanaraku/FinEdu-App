@@ -1637,6 +1637,25 @@ public partial class MainWindow : Window
         QueueHistoryGlow(false);
     }
 
+    private void ModeItemClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is not RadioButton item) return;
+        CloseModeDropdown();
+        // ModeChanged handles newly checked radios; clicking the already-selected radio must
+        // still close the dropdown and bring the user to that mode's page from another view.
+        if (item.IsChecked != true || syncingTeachingStage) return;
+        var index = Modes.Children.IndexOf(item);
+        if (index < 0 || index >= Options.Length) return;
+        var code = Options[index].Code;
+        if (code != mode.Code) return;
+        if (!service.Offline && teacher && code is "lesson" or "quiz" or "review")
+            OpenTeachingStage(code);
+        else if (!service.Offline && ActiveStudent && code is "quiz" or "review")
+            OpenStudentStage(code);
+        else if (!TaskArea.IsVisible)
+            ShowTasks();
+    }
+
     private void ModeChanged(object sender, RoutedEventArgs e)
     {
         var previous = Array.IndexOf(Options, mode);
@@ -1664,7 +1683,14 @@ public partial class MainWindow : Window
             OpenStudentStage(mode.Code);
             return;
         }
-        if ((TeachingDesk.IsVisible || ExerciseGenerator.IsVisible || ReviewGenerator.IsVisible || PracticeLoop.IsVisible) &&
+        if (!TaskArea.IsVisible && (mode.Code is "coach" or "tutor"))
+        {
+            // The top bar mode selector is shared by every page; picking a chat mode from
+            // 今日学习 / 共享平台 / 学习档案 etc. navigates back to its conversation view.
+            ShowTasks();
+            SyncModeSelectorLabel();
+        }
+        else if ((TeachingDesk.IsVisible || ExerciseGenerator.IsVisible || ReviewGenerator.IsVisible || PracticeLoop.IsVisible) &&
             mode.Code == (teacher ? "tutor" : "coach"))
         {
             ShowTasks();

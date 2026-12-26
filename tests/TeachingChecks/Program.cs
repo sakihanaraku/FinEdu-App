@@ -121,7 +121,7 @@ internal static class Program
             using var server = new FakeTeachingServer();
             Test("Teacher top radios route to stage workbench and preserve chat draft",
                 () => TeacherRoutingAndFlow(server, profile, out _));
-            Test("Student quiz/review radios keep original chat timeline", () => StudentIsolation(server));
+            Test("Student quiz/review radios open dedicated stage pages", () => StudentIsolation(server));
             Test("ChatGPT-style teacher home has workspace and permission controls that work", () => TeacherHomeChecks(server, profile));
             Test("Student coach home keeps legacy permission pill and shares new workspace controls", () => StudentHomeChecks(server, profile));
             Test("Textbook workbench layout screenshot and component alignment check", () => TextbookAlignmentCheck(server));
@@ -318,6 +318,8 @@ internal static class Program
 
             Assert(desk.IsVisible && desk.SelectedStage == "design", "备课设计 opens design stage workbench");
             Assert(main.TaskArea.Visibility != Visibility.Visible, "chat timeline hidden while on workbench");
+            Assert(main.TopBar.IsVisible && main.AppMenuButton.IsVisible && main.EditMenuButton.IsVisible &&
+                   main.ModeSelectorButton.IsVisible, "top bar stays visible on teacher workbench pages");
             Assert(desk.ProjectPanel.Visibility == Visibility.Collapsed && desk.WelcomePanel.Visibility == Visibility.Visible,
                 "first run without projects shows welcome page");
             SaveWindowShot(main, "00-welcome.png");
@@ -512,6 +514,13 @@ internal static class Program
             ClickButton(main.TextbookButton);
             Pump(350);
             Assert(main.Textbook.IsVisible && !main.TaskArea.IsVisible, "教材工作台 button in context bar opens textbook workbench");
+            Assert(main.TopBar.IsVisible && main.ModeSelectorButton.IsVisible, "top bar stays visible on textbook page");
+            ClickButton(main.ModeSelectorButton);
+            Pump(120);
+            CheckRadio(main.TutorMode);
+            Pump(250);
+            Assert(main.TaskArea.IsVisible && !main.Textbook.IsVisible && main.ModeSelectorLabel.Text == "备课讨论",
+                "selecting mode from persistent top bar on textbook page returns to chat");
             InvokePrivate(main, "ShowTasks");
             Pump(200);
             Assert(main.TaskArea.IsVisible && main.HomeUnderPanel.Visibility == Visibility.Visible, "returning from textbook restores home context bar");
@@ -772,10 +781,14 @@ internal static class Program
         {
             main.QuizMode.IsChecked = true;
             Pump(250);
-            Assert(main.TaskArea.IsVisible && !main.TeachingDesk.IsVisible, "student 练习生成 stays on chat timeline");
+            Assert(main.PracticeLoop.IsVisible && !main.TaskArea.IsVisible && !main.TeachingDesk.IsVisible,
+                "student 练习生成 opens dedicated practice loop page");
+            Assert(main.TopBar.IsVisible && main.ModeSelectorButton.IsVisible, "top bar stays visible on practice loop page");
             main.ReviewMode.IsChecked = true;
             Pump(250);
-            Assert(main.TaskArea.IsVisible && !main.TeachingDesk.IsVisible, "student 作业点评 stays on chat timeline");
+            Assert(main.ReviewGenerator.IsVisible && !main.TaskArea.IsVisible && !main.TeachingDesk.IsVisible,
+                "student 作业点评 opens dedicated review workbench page");
+            Assert(main.TopBar.IsVisible && main.ModeSelectorButton.IsVisible, "top bar stays visible on review workbench page");
         }
         finally
         {
