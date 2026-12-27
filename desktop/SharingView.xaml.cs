@@ -38,6 +38,10 @@ public partial class SharingView : UserControl
     {
         Close();
         offline = service is Backend { Offline: true };
+        // Online students' home page is 今日学习; teachers and offline sessions go back to the chat workspace.
+        var studentHome = service is Backend { Offline: false, IsStudent: true };
+        SharingBack.Content = studentHome ? "返回今日学习" : "返回工作台";
+        System.Windows.Automation.AutomationProperties.SetName(SharingBack, (string)SharingBack.Content);
         LibraryTitle.Text = offline ? "我的资源" : "共享平台";
         LibraryHint.Text = offline ? "离线模式 · 仅可查看和下载自己在本机发布的文件。"
             : service is Backend { RemoteSharing: true } ? "在线共享 · 发布的文件将上传至服务器，同一组织的师生均可下载。"

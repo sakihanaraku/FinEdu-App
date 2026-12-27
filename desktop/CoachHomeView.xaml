@@ -50,8 +50,8 @@
                     <Button x:Name="RefreshButton" Content="刷新" Click="RefreshClick" Style="{StaticResource SecondaryCompact}"
                             Margin="0,0,8,0" AutomationProperties.Name="刷新今日学习"
                             AutomationProperties.AutomationId="CoachRefresh"/>
-                    <Button x:Name="CloseButton" Style="{StaticResource PrimaryCompact}" Content="返回学习教练" Click="CloseClick"
-                            AutomationProperties.Name="返回学习教练" AutomationProperties.AutomationId="CoachHomeClose"/>
+                    <Button x:Name="CloseButton" Style="{StaticResource PrimaryCompact}" Content="进入学习教练" Click="CloseClick"
+                            AutomationProperties.Name="进入学习教练" AutomationProperties.AutomationId="CoachHomeClose"/>
                 </StackPanel>
                 <TextBlock x:Name="CoachStatus" VerticalAlignment="Center" FontSize="12" Foreground="{StaticResource Muted}"
                            TextWrapping="Wrap" AutomationProperties.AutomationId="CoachStatus"/>

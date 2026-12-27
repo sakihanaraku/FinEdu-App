@@ -1079,7 +1079,8 @@ print(b64url_encode(public))
     Enable-Delegation
     Save-Evidence '17-workflow.png'
 
-    # 练习生成 opens the student practice loop workbench (never the chat composer); 返回学习教练 goes back.
+    # 练习生成 opens the student practice loop workbench (never the chat composer); 返回今日学习 goes home,
+    # then 进入学习教练 opens the coach conversation.
     $null = Select-Mode $studentModes[1]
     $null = Wait-For {
         !(Is-Shown StudyArchiveButton) -and
@@ -1088,12 +1089,19 @@ print(b64url_encode(public))
         (Is-Shown PracticeStatus) -and
         (Find-VisibleText '一次练习，走完四步闭环')
     } 'student practice workbench outside coach'
+    if ((Find-Control PracticeClose).Current.Name -ne '返回今日学习') { throw 'Practice close button is not 返回今日学习.' }
     Click PracticeClose
+    $null = Wait-For {
+        (Is-Shown CoachHomeClose) -and
+        (Is-Shown CoachTab_today) -and
+        !(Is-Shown PracticeClose)
+    } 'practice back to today plan'
+    Click CoachHomeClose
     $null = Wait-For {
         (Is-Shown CoachWelcomeTitle) -and
         (Is-Shown CoachHomeButton) -and
         (Find-Control ModeSelectorLabel).Current.Name -eq '学习教练'
-    } 'back to coach from practice workbench'
+    } 'enter coach from practice workbench'
     Click CoachQuestion
     $null = Wait-For { (Find-Control Prompt).GetCurrentPattern([ValuePattern]::Pattern).Current.Value -like '*单利与复利*' } 'direct question in coach'
     (Find-Control Prompt).GetCurrentPattern([ValuePattern]::Pattern).SetValue('')
@@ -1118,6 +1126,7 @@ print(b64url_encode(public))
     }
     Save-Evidence '01-memory-empty.png'
     Click BackToTasks
+    $null = Wait-For { (Is-Shown CoachHomeClose) -and !(Is-Shown BackToTasks) } 'study workspace back to today plan'
     $null = Select-Mode $studentModes[1]
     $null = Wait-For {
         (Is-Shown PracticeClose) -and (Is-Shown PracticeStatus) -and
@@ -1155,6 +1164,9 @@ print(b64url_encode(public))
     $null = Select-Mode $studentModes[1]
     $null = Wait-For { !(Is-Shown StudyArchiveButton) -and (Is-Shown PracticeClose) } 'practice before coach'
     Click PracticeClose
+    $null = Wait-For { (Is-Shown CoachHomeClose) -and (Is-Shown CoachTab_today) -and !(Is-Shown PracticeClose) } 'practice back to today plan before coach'
+    Click CoachHomeClose
+    $null = Wait-For { (Is-Shown CoachWelcomeTitle) -and (Is-Shown CoachHomeButton) } 'coach entered from today plan'
     $null = Wait-For {
         (Is-Shown CoachWelcomeTitle) -and
         (Is-Shown StudyArchiveButton) -and
@@ -1192,7 +1204,7 @@ print(b64url_encode(public))
         !(Is-Shown StudyArchiveButton) -and
         @(Get-AppWindows | Where-Object { $_.Current.Name -eq '学习档案' -or $_.Current.Name -like '周报 · *' }).Count -eq 0
     } 'embedded study archive'
-    if ((Find-Control StudyArchiveClose).Current.Name -ne '返回学习教练') { throw 'Archive close button is not 返回学习教练.' }
+    if ((Find-Control StudyArchiveClose).Current.Name -ne '返回今日学习') { throw 'Archive close button is not 返回今日学习.' }
     if ((Get-Root).Current.Name -eq '学习档案') { throw 'The main window was replaced by an archive window.' }
     if (!(Find-WindowText $root '2026-W51 学习周报')) { throw 'Archive report row title missing.' }
     Assert-WindowTextAbsent $root '*基线分*' 'Profile rendered on the default reports tab.'
@@ -1337,24 +1349,31 @@ print(b64url_encode(public))
     if (!(Find-WindowText $root '2026-W51 学习周报')) { throw 'Report row missing after refresh.' }
     Save-Evidence '15-archive-refreshed.png'
 
-    # Closing the archive from an open preview returns to the coach and leaves no preview state behind.
+    # Closing the archive from an open preview returns to 今日学习 (the student's home) and leaves no preview state behind.
     Click ArchiveReportView_2026-W51
     $null = Wait-For { (Is-Shown ArchiveReportPreview) -and (Find-WindowText $root '周报 · 2026-W51') } 'report preview before closing archive'
     Click StudyArchiveClose
     $null = Wait-For {
         try {
-            (Is-Shown CoachWelcomeTitle) -and
-            (Is-Shown StudyArchiveButton) -and
-            (Find-VisibleText '今天想弄懂什么？') -and
+            (Is-Shown CoachHomeClose) -and
+            (Is-Shown CoachTab_today) -and
             !(Is-Shown ArchiveTab_reports) -and
             !(Is-Shown ArchiveReportPreview) -and
             !(Is-Shown ArchiveReportView_2026-W51)
         } catch [ElementNotAvailableException] { $false }
-    } 'return to coach from archive'
-    if (@(Get-AppWindows | Where-Object { $_.Current.Name -eq '学习档案' -or $_.Current.Name -like '周报 · *' }).Count -gt 0) { throw 'Archive or report window still open after returning to the coach.' }
+    } 'return to today plan from archive'
+    if (@(Get-AppWindows | Where-Object { $_.Current.Name -eq '学习档案' -or $_.Current.Name -like '周报 · *' }).Count -gt 0) { throw 'Archive or report window still open after returning to 今日学习.' }
     Save-Evidence '16-archive-returned.png'
 
     # Reopening the archive always re-reads and starts again on the report list, never the old preview.
+    Click CoachHomeClose
+    $null = Wait-For {
+        try {
+            (Is-Shown CoachWelcomeTitle) -and
+            (Is-Shown StudyArchiveButton) -and
+            (Find-VisibleText '今天想弄懂什么？')
+        } catch [ElementNotAvailableException] { $false }
+    } 'enter coach before reopening archive'
     Click-Mouse StudyArchiveButton
     $null = Wait-For {
         try {
@@ -1366,6 +1385,8 @@ print(b64url_encode(public))
     } 'archive reopened on report list'
     if (Find-WindowText $root '周报 · 2026-W51') { throw 'Stale report preview restored after reopening the archive.' }
     Click StudyArchiveClose
+    $null = Wait-For { (Is-Shown CoachHomeClose) -and (Is-Shown CoachTab_today) -and !(Is-Shown ArchiveTab_reports) } 'archive closed again to today plan'
+    Click CoachHomeClose
     $null = Wait-For { (Is-Shown CoachWelcomeTitle) -and (Is-Shown StudyArchiveButton) -and !(Is-Shown ArchiveTab_reports) } 'archive closed again'
 
     # 今日学习: an in-window plan page (never a separate window) with six tabs, a guided session and a way back.
@@ -1387,6 +1408,7 @@ print(b64url_encode(public))
             !(Is-Shown CoachHomeButton)
         } catch [ElementNotAvailableException] { $false }
     } 'today plan'
+    if ((Find-Control CoachHomeClose).Current.Name -ne '进入学习教练') { throw 'Today plan button is not 进入学习教练.' }
     if ((Find-Control CoachHeadline).Current.Name -notlike '*32 分钟*') { throw 'Unexpected coach headline.' }
     if (!(Is-Shown CoachNewSet)) { throw '换一组题 button missing on today plan.' }
     if ((Find-Control CoachInsight).Current.Name -notlike '*掌握得不错*') { throw 'Unexpected coach insight.' }
@@ -1445,7 +1467,7 @@ print(b64url_encode(public))
         } catch [ElementNotAvailableException] { $false }
     } 'return to coach from today plan'
 
-    # Reopening 今日学习 keeps a single return path (返回学习教练); the duplicate 自由提问 button is removed.
+    # Reopening 今日学习 keeps a single way into 学习教练 (进入学习教练); the duplicate 自由提问 button is removed.
     Click CoachHomeButton
     $null = Wait-For { (Is-Shown CoachHeadline) -and (Is-Shown CoachNewSet) } 'today plan reopened'
     if (Is-Shown CoachAsk) { throw 'Duplicate 自由提问 button still present on today plan.' }

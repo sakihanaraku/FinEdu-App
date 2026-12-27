@@ -15,6 +15,8 @@ public partial class MainWindow
     {
         AppLogoutMenuItem.IsEnabled = activeAccount != null;
         AppSettingsMenuItem.IsEnabled = activeAccount != null;
+        AppPomodoroMenuItem.IsChecked = PomodoroSettings.Load().Enabled;
+        AppPomodoroMenuItem.InputGestureText = AppPomodoroMenuItem.IsChecked == true ? "✓" : "";
         ToggleTopMenu(AppMenuButton);
     }
 

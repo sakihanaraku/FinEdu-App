@@ -39,10 +39,16 @@ public partial class StudyArchiveView : UserControl
     private bool busy;
     private bool exporting;
 
-    /// <summary>Raised after the view has closed itself because 返回学习教练 was clicked.</summary>
+    /// <summary>Raised after the view has closed itself because its back button (返回今日学习) was clicked.</summary>
     public event Action? Back;
     internal event Action<bool>? ReminderChanged;
     internal void SetReminder(bool enabled) => ReminderSwitch.IsChecked = enabled;
+    /// <summary>Back target label: 返回今日学习 for online students, 返回对话 when 今日学习 is unavailable (offline).</summary>
+    internal void SetBackLabel(string text)
+    {
+        CloseButton.Content = text;
+        AutomationProperties.SetName(CloseButton, text);
+    }
     private void ToggleReminder(object sender, RoutedEventArgs e)
     {
         if (Current) ReminderChanged?.Invoke(ReminderSwitch.IsChecked == true);

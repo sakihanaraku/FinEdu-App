@@ -370,6 +370,7 @@ public partial class MainWindow : Window
         this.service = service;
         this.status = status;
         InitializeComponent();
+        InitPomodoro();
         _ = DeliveryBuilder.WarmUpAsync();
         Answer.Progressive = true;
         Answer.RememberRecent = true;
@@ -422,11 +423,13 @@ public partial class MainWindow : Window
         History.ItemsSource = taskSidebarVisibleEntries;
         TaskSidebarInit();
         Study.PreviewChanged += text => StudyPreview.Text = text;
-        Study.Back += ShowTasks;
-        Archive.Back += ShowTasks;
+        // 今日学习 is the online student's home page; every "back to home" control returns there.
+        // 学习教练 is a regular chat mode (entered from 今日学习), not the home page.
+        Study.Back += ReturnHome;
+        Archive.Back += ReturnHome;
         CoachHome.Back += ShowTasks;
         CoachHome.AskRequested += OpenCoachFromToday;
-        Sharing.Back += ShowTasks;
+        Sharing.Back += ReturnHome;
         Textbook.Back += ShowTasks;
         TeachingDesk.Back += ShowTasks;
         TeachingDesk.StageSelected += TeachingStageSelected;
@@ -435,7 +438,7 @@ public partial class MainWindow : Window
         ExerciseGenerator.ConfigureStandalone("exercise");
         ReviewGenerator.ConfigureStandalone("review");
         ExerciseGenerator.Back += ShowTasks;
-        ReviewGenerator.Back += ShowTasks;
+        ReviewGenerator.Back += ReturnHome;
         ExerciseGenerator.PreviewSelectionChanged += OnTeachingPreviewSelectionChanged;
         ReviewGenerator.PreviewSelectionChanged += OnTeachingPreviewSelectionChanged;
         ExerciseGenerator.DeliveryReady += pkg => { if (ExerciseGenerator.IsVisible) OpenDeliveryPreview(pkg); };
@@ -443,7 +446,7 @@ public partial class MainWindow : Window
         TeachingDesk.RecordProgress += (stage, id, status, pkg) => OnSubagentProgress(stage, id, status, pkg);
         ExerciseGenerator.RecordProgress += (stage, id, status, pkg) => OnSubagentProgress(stage, id, status, pkg);
         ReviewGenerator.RecordProgress += (stage, id, status, pkg) => OnSubagentProgress(stage, id, status, pkg);
-        PracticeLoop.Back += ShowTasks;
+        PracticeLoop.Back += ReturnHome;
         PracticeLoop.CoachRequested += OpenCoachFromPractice;
         PracticeLoop.ArchiveRequested += OpenStudyArchive;
         Archive.ReminderChanged += SetReminders;
@@ -718,6 +721,7 @@ public partial class MainWindow : Window
         ReviewGenerator.Close();
         PracticeLoop.Close();
         Study.Refresh(reloadMemories: true);
+        Study.SetBackLabel(ActiveStudent && !service.Offline ? "返回今日学习" : "返回对话");
         EnterPage(Study);
     }
 
@@ -755,6 +759,16 @@ public partial class MainWindow : Window
         EnterPage(TaskArea);
         if (teacher && Modes.Visibility == Visibility.Visible)
             Dispatcher.BeginInvoke(new Action(() => PositionModeAccent(false)), DispatcherPriority.Loaded);
+    }
+
+    /// <summary>
+    /// Back to the student's home page: 今日学习 for online students, the conversation workspace
+    /// for teachers and offline sessions (今日学习 needs the local /coach/* endpoints).
+    /// </summary>
+    private void ReturnHome()
+    {
+        if (ActiveStudent && !service.Offline) OpenCoachHome();
+        else ShowTasks();
     }
 
     // ---------------------------------------------------------------- teacher stage workbench
@@ -1380,9 +1394,18 @@ public partial class MainWindow : Window
         }
         var dialog = new SettingsWindow(service, status, lifetime.Token) { Owner = this };
         dialog.SuggestionChanged += ApplySuggestionSetting;
-        dialog.ShowDialog();
-        if (dialog.Changed) { status = dialog.Current; await ShowStatusAsync(); }
-        dialog.SuggestionChanged -= ApplySuggestionSetting;
+        dialog.PomodoroChanged += ApplyPomodoroSetting;
+        try
+        {
+            dialog.ShowDialog();
+            if (dialog.Changed) { status = dialog.Current; await ShowStatusAsync(); }
+        }
+        finally
+        {
+            dialog.SuggestionChanged -= ApplySuggestionSetting;
+            dialog.PomodoroChanged -= ApplyPomodoroSetting;
+            ApplyPomodoroEnabled(PomodoroSettings.Load().Enabled);
+        }
         suggestionSettings = SuggestionSettings.Load();
         UpdateSuggestionView(immediate: true);
     }
@@ -1935,6 +1958,7 @@ public partial class MainWindow : Window
         try
         {
             Archive.SetReminder(reminders?.Enabled == true);
+            Archive.SetBackLabel(service.Offline ? "返回对话" : "返回今日学习");
             Archive.Open(service, lifetime.Token);
             EnterPage(Archive);
         }
@@ -3597,6 +3621,7 @@ public partial class MainWindow : Window
         ExerciseGenerator.Close();
         ReviewGenerator.Close();
         PracticeLoop.Close();
+        Pomodoro.Shutdown();
         reminderTimer.Stop();
         offlineTimer.Stop();
         lifetime.Cancel();

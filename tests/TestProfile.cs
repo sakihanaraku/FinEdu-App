@@ -16,6 +16,9 @@ internal sealed class TestProfile : IDisposable
         var today = DateOnly.FromDateTime(DateTime.Now);
         Write("student-reminders.json", new { Enabled = true, DailyRead = today.AddDays(-1), WeeklyRead = today.AddDays(-(int)today.DayOfWeek) });
         Write("suggestion-settings.json", new { Enabled = true });
+        // Existing UI checks opt out of the floating card so it never covers their screenshots or hit targets.
+        // Production defaults to Enabled=true; PomodoroChecks explicitly enables it.
+        Write("pomodoro-settings.json", new { Enabled = false, FocusMinutes = 25, ShortBreakMinutes = 5, LongBreakMinutes = 15 });
         Write("login-history.json", Array.Empty<string>());
         Write("login-settings.json", new { Remember = false, AutoLogin = false, Username = "", Password = "" });
         Environment.SetEnvironmentVariable("LOCALAPPDATA", root.FullName);

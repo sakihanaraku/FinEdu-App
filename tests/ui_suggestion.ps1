@@ -329,7 +329,9 @@ try {
         Click ArchiveTab_skill
         $null = Wait-For { Is-Shown SkillBody } 'reopen methodology'
         Click StudyArchiveClose
-        $null = Wait-For { Is-Shown Prompt } 'return from archive'
+        $null = Wait-For { Is-Shown CoachHomeClose } 'return from archive to today plan'
+        Click CoachHomeClose
+        $null = Wait-For { Is-Shown Prompt } 'enter coach from today plan'
         Write-Output 'PASS archive, methodology, sidebar, reopen'
         Test-Submission '练习生成' $false 'Generate a quiz on fractions'
         Test-Submission '作业点评' $false 'Review this answer 2+2=4'

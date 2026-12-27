@@ -768,6 +768,9 @@
                             <ContextMenu Style="{StaticResource TopBarContextMenu}">
                                 <MenuItem Header="新建任务" Style="{StaticResource TopBarMenuItem}" Click="TopBarNewTaskClick"/>
                                 <MenuItem Header="打开文件栏" Style="{StaticResource TopBarMenuItem}" Click="TopBarOpenDrawerClick"/>
+                                <MenuItem x:Name="AppPomodoroMenuItem" Header="番茄时钟悬浮窗" IsCheckable="True"
+                                          Style="{StaticResource TopBarMenuItem}" Click="TopBarPomodoroClick"
+                                          AutomationProperties.AutomationId="AppPomodoroMenuItem" AutomationProperties.Name="番茄时钟悬浮窗"/>
                                 <Separator Style="{StaticResource TopBarSeparator}"/>
                                 <MenuItem x:Name="AppSettingsMenuItem" Header="设置…" Style="{StaticResource TopBarMenuItem}" Click="TopBarSettingsClick"/>
                                 <MenuItem x:Name="AppLogoutMenuItem" Header="退出登录" Style="{StaticResource TopBarMenuItem}" Click="TopBarLogoutClick"/>
@@ -2007,5 +2010,9 @@
                 <Path.RenderTransform><ScaleTransform x:Name="DrawerGlyphFlip" ScaleX="1"/></Path.RenderTransform>
             </Path>
         </Button>
+        <!-- In-app Pomodoro overlay: transparent canvas passes clicks through outside the card. -->
+        <Canvas x:Name="PomodoroLayer" Grid.ColumnSpan="2" Panel.ZIndex="80" Background="{x:Null}">
+            <local:PomodoroWidget x:Name="Pomodoro"/>
+        </Canvas>
     </Grid>
 </Window>

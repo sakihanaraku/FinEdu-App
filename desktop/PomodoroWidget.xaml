@@ -1,0 +1,213 @@
+<UserControl x:Class="FinEduApp.PomodoroWidget"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             Width="286" FontFamily="Microsoft YaHei UI" FontSize="13"
+             Foreground="{StaticResource Ink}"
+             AutomationProperties.AutomationId="PomodoroWidget"
+             AutomationProperties.Name="番茄时钟悬浮窗">
+    <UserControl.Resources>
+        <Style x:Key="HeaderIconButton" TargetType="Button">
+            <Setter Property="Width" Value="26"/>
+            <Setter Property="Height" Value="26"/>
+            <Setter Property="Margin" Value="3,0,0,0"/>
+            <Setter Property="Padding" Value="0"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+            <Setter Property="Foreground" Value="{StaticResource Muted}"/>
+            <Setter Property="FontFamily" Value="Segoe MDL2 Assets"/>
+            <Setter Property="FontSize" Value="11"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Surface" Background="Transparent" CornerRadius="7">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Surface" Property="Background" Value="#EDF5F3"/>
+                                <Setter Property="Foreground" Value="{StaticResource Teal}"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="StepButton" TargetType="Button">
+            <Setter Property="Width" Value="30"/>
+            <Setter Property="Height" Value="30"/>
+            <Setter Property="Padding" Value="0"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+            <Setter Property="FontSize" Value="16"/>
+            <Setter Property="Foreground" Value="{StaticResource Ink}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Surface" Background="#F1F6F5" CornerRadius="8">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Surface" Property="Background" Value="#E0F1ED"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="ModeButton" TargetType="Button">
+            <Setter Property="Height" Value="30"/>
+            <Setter Property="Padding" Value="4,0"/>
+            <Setter Property="Margin" Value="2,0"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Surface" Background="{TemplateBinding Background}" CornerRadius="8">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"
+                                              TextElement.Foreground="{TemplateBinding Foreground}"/>
+                        </Border>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="PresetButton" TargetType="Button">
+            <Setter Property="Height" Value="26"/>
+            <Setter Property="Margin" Value="2,0"/>
+            <Setter Property="Padding" Value="4,0"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+            <Setter Property="FontSize" Value="11.5"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Surface" Background="{TemplateBinding Background}" CornerRadius="7">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"
+                                              TextElement.Foreground="{TemplateBinding Foreground}"/>
+                        </Border>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </UserControl.Resources>
+
+    <Border x:Name="CardSurface" Background="White" BorderBrush="#CFE3DE" BorderThickness="1"
+            CornerRadius="16" Padding="14,12,14,13" SnapsToDevicePixels="True">
+        <Border.Effect>
+            <DropShadowEffect Color="#102B30" BlurRadius="24" ShadowDepth="6" Direction="270" Opacity="0.2"/>
+        </Border.Effect>
+        <StackPanel>
+            <!-- Header doubles as the drag handle for moving the card inside the main window. -->
+            <Grid x:Name="DragHeader" Cursor="SizeAll"
+                  AutomationProperties.HelpText="按住标题栏拖动"
+                  MouseLeftButtonDown="DragHeaderMouseLeftButtonDown">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <Grid Width="26" Height="26" VerticalAlignment="Center">
+                    <Ellipse Width="21" Height="19" Margin="0,4,0,0" Fill="#E8694C"/>
+                    <Path Data="M10.5,6 C8,1 4,3 5.5,5 C7,5.5 8.5,6 10.5,6 Z M11,6 C12.5,2 17,2 16,5 C14.5,5.5 12.5,6 11,6 Z"
+                          Fill="#2F8A5B"/>
+                </Grid>
+                <StackPanel Grid.Column="1" Margin="8,0,6,0" VerticalAlignment="Center">
+                    <TextBlock Text="番茄时钟" FontWeight="SemiBold" FontSize="13" Foreground="{StaticResource Ink}"/>
+                    <TextBlock x:Name="PhaseLabel" Text="专注" FontSize="10.5" Foreground="{StaticResource Muted}" Margin="0,1,0,0"/>
+                </StackPanel>
+                <TextBlock x:Name="CompactTimeText" Grid.Column="2" Text="25:00" Visibility="Collapsed"
+                           FontFamily="Segoe UI" FontWeight="SemiBold" FontSize="16" Foreground="{StaticResource Teal}"
+                           VerticalAlignment="Center" Margin="0,0,4,0"/>
+                <Button x:Name="CollapseButton" Grid.Column="3" Style="{StaticResource HeaderIconButton}"
+                        Content="&#xE70E;" ToolTip="收起 / 展开" Click="CollapseClick"
+                        AutomationProperties.AutomationId="PomodoroCollapse" AutomationProperties.Name="收起或展开番茄时钟"/>
+                <Button x:Name="CloseButton" Grid.Column="4" Style="{StaticResource HeaderIconButton}"
+                        Content="&#xE8BB;" ToolTip="隐藏番茄时钟（可在 设置 → 通用设置 或「应用」菜单重新开启）"
+                        Click="CloseClick"
+                        AutomationProperties.AutomationId="PomodoroClose" AutomationProperties.Name="关闭番茄时钟悬浮窗"/>
+            </Grid>
+
+            <StackPanel x:Name="BodyPanel" Margin="0,10,0,0">
+                <Border Background="#F3FAF8" BorderBrush="#DCEEE9" BorderThickness="1" CornerRadius="13" Padding="12,10">
+                    <StackPanel>
+                        <TextBlock x:Name="TimeText" Text="25:00" FontFamily="Segoe UI" FontSize="36"
+                                   FontWeight="SemiBold" HorizontalAlignment="Center" LineHeight="44"
+                                   Foreground="{StaticResource Ink}" Margin="0,0,0,6"
+                                   AutomationProperties.AutomationId="PomodoroTime" AutomationProperties.Name="25:00"/>
+                        <ProgressBar x:Name="ProgressBar" Height="4" Minimum="0" Maximum="100" Value="0"
+                                     Background="#DCECE9" Foreground="{StaticResource Teal}" BorderThickness="0"/>
+                    </StackPanel>
+                </Border>
+
+                <UniformGrid Columns="3" Margin="0,10,0,0">
+                    <Button x:Name="FocusModeButton" Content="专注" Tag="Focus"
+                            Style="{StaticResource ModeButton}" Click="ModeClick"
+                            AutomationProperties.AutomationId="PomodoroFocusMode" AutomationProperties.Name="专注模式"/>
+                    <Button x:Name="ShortBreakModeButton" Content="短休息" Tag="ShortBreak"
+                            Style="{StaticResource ModeButton}" Click="ModeClick"
+                            AutomationProperties.AutomationId="PomodoroShortBreakMode" AutomationProperties.Name="短休息模式"/>
+                    <Button x:Name="LongBreakModeButton" Content="长休息" Tag="LongBreak"
+                            Style="{StaticResource ModeButton}" Click="ModeClick"
+                            AutomationProperties.AutomationId="PomodoroLongBreakMode" AutomationProperties.Name="长休息模式"/>
+                </UniformGrid>
+
+                <Grid Margin="0,9,0,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <StackPanel VerticalAlignment="Center">
+                        <TextBlock Text="时长（分钟）" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource Ink}"/>
+                        <TextBlock x:Name="RangeHint" Text="可调 1–120 分钟" FontSize="10.5" Foreground="{StaticResource Muted}" Margin="0,2,0,0"/>
+                    </StackPanel>
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                        <Button x:Name="MinusButton" Content="−" Style="{StaticResource StepButton}" Click="MinusClick"
+                                ToolTip="减少 1 分钟" AutomationProperties.AutomationId="PomodoroMinus" AutomationProperties.Name="减少时长"/>
+                        <Border Width="52" Height="30" Margin="5,0" Background="White" BorderBrush="#BFD8D2"
+                                BorderThickness="1" CornerRadius="8">
+                            <TextBox x:Name="MinutesBox" Text="25" BorderThickness="0" Background="Transparent"
+                                     Padding="3,0" TextAlignment="Center" VerticalContentAlignment="Center"
+                                     FontFamily="Segoe UI" FontSize="13" FontWeight="SemiBold"
+                                     MaxLength="3" ToolTip="输入分钟数后按 Enter 或移开焦点"
+                                     KeyDown="MinutesBoxKeyDown" LostFocus="MinutesBoxLostFocus"
+                                     AutomationProperties.AutomationId="PomodoroMinutesBox" AutomationProperties.Name="番茄时钟时长（分钟）"/>
+                        </Border>
+                        <Button x:Name="PlusButton" Content="＋" Style="{StaticResource StepButton}" Click="PlusClick"
+                                ToolTip="增加 1 分钟" AutomationProperties.AutomationId="PomodoroPlus" AutomationProperties.Name="增加时长"/>
+                    </StackPanel>
+                </Grid>
+
+                <UniformGrid x:Name="PresetPanel" Columns="4" Margin="0,8,0,0">
+                    <Button x:Name="Preset0" Style="{StaticResource PresetButton}" Tag="0" Click="PresetClick"/>
+                    <Button x:Name="Preset1" Style="{StaticResource PresetButton}" Tag="1" Click="PresetClick"/>
+                    <Button x:Name="Preset2" Style="{StaticResource PresetButton}" Tag="2" Click="PresetClick"/>
+                    <Button x:Name="Preset3" Style="{StaticResource PresetButton}" Tag="3" Click="PresetClick"/>
+                </UniformGrid>
+
+                <Grid Margin="0,11,0,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="10"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <Button x:Name="StartPauseButton" Content="开始专注" Height="36"
+                            Style="{StaticResource PrimaryCompact}" Padding="12,0" Click="StartPauseClick"
+                            AutomationProperties.AutomationId="PomodoroStartPause" AutomationProperties.Name="开始或暂停番茄时钟"/>
+                    <Button x:Name="ResetButton" Grid.Column="2" Content="重置" Height="36"
+                            Style="{StaticResource SecondaryCompact}" Padding="14,0" Click="ResetClick"
+                            AutomationProperties.AutomationId="PomodoroReset" AutomationProperties.Name="重置番茄时钟"/>
+                </Grid>
+
+                <TextBlock x:Name="FooterText" Text="累计完成 0 个番茄" Margin="2,9,2,0" FontSize="11"
+                           Foreground="{StaticResource Muted}" TextWrapping="Wrap"/>
+                <TextBlock x:Name="FeedbackText" Margin="2,4,2,0" FontSize="11" TextWrapping="Wrap"
+                           Foreground="{StaticResource Teal}" Visibility="Collapsed"
+                           AutomationProperties.AutomationId="PomodoroFeedback" AutomationProperties.LiveSetting="Polite"/>
+            </StackPanel>
+        </StackPanel>
+    </Border>
+</UserControl>

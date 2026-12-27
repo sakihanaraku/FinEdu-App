@@ -36,6 +36,7 @@ public partial class SettingsWindow : Window
     internal Status Current { get; private set; }
     internal bool Changed => Current != initial;
     internal event Action<bool>? SuggestionChanged;
+    internal event Action<bool>? PomodoroChanged;
 
     internal SettingsWindow(Backend service, Status status, CancellationToken lifetime)
     {
@@ -234,7 +235,7 @@ public partial class SettingsWindow : Window
         panel.Children.Add(title);
         panel.Children.Add(new TextBlock
         {
-            Text = "管理登录与启动选项。设置只保存在本机。",
+            Text = "管理登录、启动选项与学习工具。设置只保存在本机。",
             Margin = new Thickness(0, 8, 0, 14), Foreground = muted, FontSize = 13, TextWrapping = TextWrapping.Wrap
         });
 
@@ -317,6 +318,70 @@ public partial class SettingsWindow : Window
             Padding = new Thickness(14, 12, 14, 12), Child = row
         });
         panel.Children.Add(status);
+
+        var pomodoroSettings = PomodoroSettings.Load();
+        var pomodoroToggle = new CheckBox
+        {
+            IsChecked = pomodoroSettings.Enabled,
+            Style = (Style)FindResource("Switch"),
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        AutomationProperties.SetAutomationId(pomodoroToggle, "PomodoroToggle");
+        AutomationProperties.SetName(pomodoroToggle, "番茄时钟悬浮窗");
+        AutomationProperties.SetHelpText(pomodoroToggle, "开启后在主窗口内显示可拖动的番茄时钟悬浮窗；关闭后立即隐藏。");
+        var pomodoroStatus = new TextBlock
+        {
+            Text = pomodoroSettings.Enabled ? "番茄时钟悬浮窗已开启。" : "番茄时钟悬浮窗已关闭。",
+            MinHeight = 17, Margin = new Thickness(2, 8, 0, 0), FontSize = 12, Foreground = teal
+        };
+        AutomationProperties.SetAutomationId(pomodoroStatus, "PomodoroToggleStatus");
+
+        var pomodoroUpdating = false;
+        void PomodoroToggled(object? sender, RoutedEventArgs e)
+        {
+            if (pomodoroUpdating) return;
+            var enabled = pomodoroToggle.IsChecked == true;
+            try
+            {
+                (PomodoroSettings.Load() with { Enabled = enabled }).Save();
+                pomodoroStatus.Foreground = teal;
+                pomodoroStatus.Text = enabled ? "已开启番茄时钟悬浮窗。" : "已关闭番茄时钟悬浮窗。";
+                Motion.Appear(pomodoroStatus, Motion.Feedback);
+                PomodoroChanged?.Invoke(enabled);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
+            {
+                pomodoroUpdating = true;
+                pomodoroToggle.IsChecked = !enabled;
+                pomodoroUpdating = false;
+                pomodoroStatus.Foreground = errorBrush;
+                pomodoroStatus.Text = "保存失败，已保留原设置。";
+                Motion.Appear(pomodoroStatus, Motion.Feedback);
+            }
+        }
+        pomodoroToggle.Checked += PomodoroToggled;
+        pomodoroToggle.Unchecked += PomodoroToggled;
+
+        var pomodoroRow = new Grid();
+        pomodoroRow.ColumnDefinitions.Add(new ColumnDefinition());
+        pomodoroRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var pomodoroLabel = new StackPanel();
+        pomodoroLabel.Children.Add(new TextBlock { Text = "番茄时钟悬浮窗", FontWeight = FontWeights.SemiBold, FontSize = 13, Foreground = ink });
+        pomodoroLabel.Children.Add(new TextBlock
+        {
+            Text = "在主窗口内显示可拖动的番茄时钟，支持调整专注与休息时长。关闭后也可通过顶部「应用」菜单重新开启。",
+            Margin = new Thickness(0, 5, 16, 0), FontSize = 12, Foreground = muted, TextWrapping = TextWrapping.Wrap
+        });
+        pomodoroRow.Children.Add(pomodoroLabel);
+        pomodoroRow.Children.Add(pomodoroToggle);
+        Grid.SetColumn(pomodoroToggle, 1);
+        panel.Children.Add(new Border
+        {
+            Background = new SolidColorBrush(Color.FromRgb(0xF3, 0xF6, 0xF6)),
+            BorderBrush = line, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(10),
+            Padding = new Thickness(14, 12, 14, 12), Margin = new Thickness(0, 16, 0, 0), Child = pomodoroRow
+        });
+        panel.Children.Add(pomodoroStatus);
         return panel;
     }
 

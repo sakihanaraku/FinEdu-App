@@ -10,6 +10,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Resource Include="../../desktop/Assets/UserAvatar.png" Link="Assets/UserAvatar.png" />
+    <Resource Include="../../desktop/Assets/FinEdu.ico" Link="Assets/FinEdu.ico" />
     <ProjectReference Include="../../desktop/FinEduApp.csproj" />
   </ItemGroup>
 </Project>

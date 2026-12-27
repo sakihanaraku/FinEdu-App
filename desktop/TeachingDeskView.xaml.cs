@@ -117,7 +117,7 @@ public partial class TeachingDeskView : UserControl
         if (!IsStandalone) return;
         StageStrip.Visibility = Visibility.Collapsed;
         WelcomeSteps.Visibility = Visibility.Collapsed;
-        CloseButton.Content = studentMode ? "返回学习教练" : "返回备课讨论";
+        CloseButton.Content = studentMode ? "返回今日学习" : "返回备课讨论";
         AutomationProperties.SetName(CloseButton, (string)CloseButton.Content);
         if (studentMode)
         {

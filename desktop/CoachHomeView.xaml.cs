@@ -79,7 +79,7 @@ public partial class CoachHomeView : UserControl
     private bool Current => service is { IsStudent: true, AuthLost: false } && owner == service.Username;
     private CancellationToken Token => sessionCts?.Token ?? closed?.Token ?? CancellationToken.None;
 
-    /// <summary>返回学习教练（主窗口切回任务区）。</summary>
+    /// <summary>进入学习教练（主窗口切到学习教练对话；今日学习是主页，学习教练不是主页）。</summary>
     public event Action? Back;
     /// <summary>请求主窗口切到学习教练对话并填入问题（空串表示只打开对话）。</summary>
     public event Action<string>? AskRequested;

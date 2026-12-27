@@ -412,4 +412,10 @@ public partial class StudentWorkspace : UserControl
     private void ShowOlder(object sender, RoutedEventArgs e) => Refresh(rounds[0].Number - 1);
     private void ShowNewer(object sender, RoutedEventArgs e) => Refresh(rounds[^1].Number + 10, reloadMemories: true);
     private void GoBack(object sender, RoutedEventArgs e) => Back?.Invoke();
+    /// <summary>Back target label: 返回今日学习 for online students, 返回对话 for offline sessions.</summary>
+    internal void SetBackLabel(string text)
+    {
+        BackToTasks.Content = text;
+        System.Windows.Automation.AutomationProperties.SetName(BackToTasks, text);
+    }
 }
