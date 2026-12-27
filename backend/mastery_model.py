@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import math
+import re
 from typing import NamedTuple
 
 # 先验：无证据时的起点与最大不确定度。
@@ -163,3 +164,186 @@ def update(theta: float, info: float, evidence: list[Evidence], days: float = 0.
     step = ETA * raw / math.sqrt(weight) if weight > 0 else 0.0
     step = clamp(step, -MAX_STEP, MAX_STEP)
     return {**snapshot(theta + step, info + information(theta, evidence)), 'step': step}
+
+
+# --------------------------------------------------------------------------- difficulty
+
+AI_DIFFICULTY = {'easy': 0.3, 'medium': 0.5, 'hard': 0.75}
+# 题型基础分。
+BASE_ONLY_COEFFICIENT = 0.15
+BASE_SHIFT = 0.35
+BASE_INEQUALITY = 0.40
+BASE_CONCEPT = 0.40
+BASE_QUADRATIC = 0.55
+BASE_OTHER = 0.40
+# 修正项（可叠加）。
+BONUS_PAREN = 0.12
+BONUS_BOTH_SIDES = 0.12
+BONUS_MINUS_TWO = 0.05
+BONUS_MINUS_THREE = 0.10
+BONUS_BIG_NUMBER = 0.05
+BONUS_MULTI_ANSWER = 0.05
+BONUS_NON_NUMERIC_ANSWER = 0.05
+
+_ONLY_COEFFICIENT = re.compile(r'^解方程[:：]?-?\d*[xX]=-?\d+$')
+_PAREN_WITH_TERM = re.compile(r'\([^()]*[0-9xX][^()]*\)')
+_NUMBER = re.compile(r'-?\d+')
+_NUMERIC_ANSWER = re.compile(r'-?\d+(?:\.\d+)?')
+_INEQUALITY_SIGNS = ('<', '>', '≤', '≥', '≦', '≧')
+
+
+def _base_difficulty(text: str, is_choice: bool) -> float:
+    """题型基础分。``text`` 是去掉空格后的题干。"""
+    if is_choice:
+        return BASE_CONCEPT
+    lowered = text.lower()
+    if 'x²' in text or 'x^2' in lowered or 'x**2' in lowered:
+        return BASE_QUADRATIC
+    if any(sign in text for sign in _INEQUALITY_SIGNS):
+        return BASE_INEQUALITY
+    if text.startswith('解方程'):
+        if _ONLY_COEFFICIENT.match(text):
+            return BASE_ONLY_COEFFICIENT
+        if 'x' in lowered and '=' in text:
+            return BASE_SHIFT
+    return BASE_OTHER
+
+
+def infer_difficulty(item: dict) -> float | None:
+    """只看题目本身，返回 0.05–0.95 的难度分；自评题与无法识别的题目返回 None（未知）。"""
+    if not isinstance(item, dict) or item.get('type') == 'selfcheck':
+        return None
+    if not str(item.get('type') or '').strip() or not str(item.get('stem') or '').strip():
+        return None
+    given = str(item.get('difficulty') or '').strip().lower()
+    if given in AI_DIFFICULTY:
+        return AI_DIFFICULTY[given]
+    stem = str(item.get('stem') or '')
+    answer = str(item.get('answer') or '')
+    is_choice = item.get('type') == 'choice'
+    text = stem.replace(' ', '')
+    score = _base_difficulty(text, is_choice)
+    if _PAREN_WITH_TERM.search(stem):
+        score += BONUS_PAREN
+    if '=' in text and 'x' in text.lower():
+        left, _, right = text.rpartition('=')
+        if 'x' in left.lower() and 'x' in right.lower():
+            score += BONUS_BOTH_SIDES
+    minus = stem.count('-') + stem.count('−')
+    if minus >= 3:
+        score += BONUS_MINUS_THREE
+    elif minus == 2:
+        score += BONUS_MINUS_TWO
+    numbers = [abs(int(value)) for value in _NUMBER.findall(stem)]
+    if numbers and max(numbers) >= 10:
+        score += BONUS_BIG_NUMBER
+    if not is_choice:
+        if ',' in answer or '，' in answer:
+            score += BONUS_MULTI_ANSWER
+        if not _NUMERIC_ANSWER.fullmatch(answer.strip()):
+            score += BONUS_NON_NUMERIC_ANSWER
+    return round(clamp(score, DIFFICULTY_MIN, DIFFICULTY_MAX), 2)
+
+
+# --------------------------------------------------------------------------- evidence quality
+
+QUALITY_DETERMINISTIC = 0.9
+QUALITY_TEXT = 0.6
+QUALITY_SELF = 0.5
+QUALITY_EXTERNAL = 0.6
+DETERMINISTIC_METHODS = frozenset({'identical', 'numeric', 'symbolic', 'sampled', 'solutions', 'intervals',
+                                   'number', 'mismatch', 'unparsed', 'unverified', 'choice'})
+
+
+def evidence_quality(method: str) -> float:
+    """判分方式 → 证据质量：确定性判分与选择题 0.9，文本匹配 0.6，自评 0.5，外部写入 0.6。"""
+    if method == 'self-rating':
+        return QUALITY_SELF
+    if method == 'external':
+        return QUALITY_EXTERNAL
+    if method in DETERMINISTIC_METHODS:
+        return QUALITY_DETERMINISTIC
+    return QUALITY_TEXT
+
+
+def evidence_of(score: float, method: str, difficulty: float | None) -> Evidence:
+    """把一次判分结果变成一条证据；难度未知时质量打 8 折。"""
+    quality = evidence_quality(method)
+    if difficulty is None:
+        quality *= UNKNOWN_DIFFICULTY_FACTOR
+    if method == 'self-rating':
+        kind = KIND_SELF
+    elif method == 'external':
+        kind = KIND_EXTERNAL
+    else:
+        kind = KIND_GRADED
+    return Evidence(score=clamp(float(score)), quality=round(quality, 4), difficulty=difficulty, kind=kind)
+
+
+def summarize(evidence: list[Evidence]) -> dict:
+    """证据聚合：判分题数、自评题数、平均质量、平均难度（只算已知难度）与难度分档。"""
+    graded = [item for item in evidence if item.kind == KIND_GRADED]
+    self_items = [item for item in evidence if item.kind == KIND_SELF]
+    known = [float(item.difficulty) for item in graded if item.difficulty is not None]
+    bands = {'easy': 0, 'medium': 0, 'hard': 0, 'unknown': 0}
+    for item in graded:
+        bands[difficulty_band(item.difficulty)] += 1
+    quality = sum(item.quality for item in evidence) / len(evidence) if evidence else 0.0
+    return {'items': len(graded), 'selfItems': len(self_items), 'quality': round(quality, 2),
+            'difficulty': round(sum(known) / len(known), 2) if known else None, 'bands': bands}
+
+
+def point_fields(theta: float, info: float) -> dict:
+    """历史点里的置信字段：信息量、标准差与 90% 区间端点。"""
+    snap = snapshot(theta, info)
+    return {'info': round(snap['info'], 4), 'sigma': round(snap['sigma'], 4),
+            'low': round(snap['low'], 3), 'high': round(snap['high'], 3)}
+
+
+def point_detail(evidence: list[Evidence], theta: float, info: float) -> dict:
+    """一个 v2 历史点的全部字段：证据聚合 + 这次观测之后的置信状态。"""
+    return {'model': MODEL_V2, **summarize(evidence), **point_fields(theta, info)}
+
+
+def merge_detail(old: dict, new: dict) -> dict:
+    """同日同来源的重复提交并入最后一个历史点：题数相加，质量与难度按题数加权平均。
+
+    ``info`` / ``sigma`` / ``low`` / ``high`` 以 ``new`` 为准（调用方已把旧点的信息量算进 ``new``）。
+    """
+    old = old if isinstance(old, dict) else {}
+    new = new if isinstance(new, dict) else {}
+
+    def count(detail: dict) -> int:
+        return int(detail.get('items') or 0) + int(detail.get('selfItems') or 0)
+
+    def known(detail: dict) -> int:
+        bands = detail.get('bands')
+        bands = bands if isinstance(bands, dict) else {}
+        return sum(int(bands.get(name) or 0) for name in ('easy', 'medium', 'hard'))
+
+    def number(detail: dict, key: str) -> float:
+        value = detail.get(key)
+        return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else 0.0
+
+    old_count, new_count = count(old), count(new)
+    total = old_count + new_count
+    old_known, new_known = known(old), known(new)
+    old_bands = old.get('bands') if isinstance(old.get('bands'), dict) else {}
+    new_bands = new.get('bands') if isinstance(new.get('bands'), dict) else {}
+    bands = {name: int(old_bands.get(name) or 0) + int(new_bands.get(name) or 0)
+             for name in ('easy', 'medium', 'hard', 'unknown')}
+    if total:
+        quality = (number(old, 'quality') * old_count + number(new, 'quality') * new_count) / total
+    else:
+        quality = number(new, 'quality')
+    if old_known + new_known:
+        difficulty = (number(old, 'difficulty') * old_known + number(new, 'difficulty') * new_known) / (old_known + new_known)
+    else:
+        difficulty = new.get('difficulty')
+    return {'model': MODEL_V2,
+            'items': int(old.get('items') or 0) + int(new.get('items') or 0),
+            'selfItems': int(old.get('selfItems') or 0) + int(new.get('selfItems') or 0),
+            'quality': round(quality, 2),
+            'difficulty': round(difficulty, 2) if isinstance(difficulty, (int, float)) else None,
+            'bands': bands, 'info': new.get('info'), 'sigma': new.get('sigma'),
+            'low': new.get('low'), 'high': new.get('high')}
