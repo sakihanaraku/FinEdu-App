@@ -99,14 +99,19 @@ class CoachPlanTests(unittest.TestCase):
             self.assertIn('你对配方法掌握得不错', home['insight'])
             self.assertIn('在负数移项上出现了两次相似错误', home['insight'])
             kinds = [task['kind'] for task in home['tasks']]
-            self.assertEqual(kinds, ['review', 'variant', 'learn', 'recall'])
-            self.assertEqual([task['minutes'] for task in home['tasks']], [5, 12, 10, 5])
+            self.assertEqual(kinds, ['review', 'forget', 'variant', 'learn', 'recall'])
+            self.assertEqual([task['minutes'] for task in home['tasks']], [5, 8, 8, 8, 3])
             self.assertEqual(home['tasks'][0]['title'], '复习昨天的两道错题')
             self.assertEqual(home['tasks'][0]['mistakeIds'], ['001', '002'])
-            self.assertEqual(home['tasks'][1]['title'], '针对移项符号的变式训练')
-            self.assertEqual(home['tasks'][2]['title'], '学习判别式')
-            self.assertIn('先修：', home['tasks'][2]['detail'])
-            self.assertEqual(home['tasks'][3]['title'], '无提示回忆测试')
+            self.assertEqual(home['tasks'][1]['title'], '今日遗忘复习')
+            self.assertEqual(home['tasks'][1]['forgetKnowledge'], ['负数移项', '公式法', '因式分解'])
+            self.assertIn('保留率 72%', home['tasks'][1]['detail'])
+            self.assertEqual(home['tasks'][2]['title'], '针对移项符号的变式训练')
+            self.assertEqual(home['tasks'][2]['errorType'], '计算失误')
+            self.assertEqual(home['tasks'][3]['title'], '学习判别式')
+            self.assertIn('先修：', home['tasks'][3]['detail'])
+            self.assertEqual(home['tasks'][4]['title'], '无提示回忆测试')
+            self.assertEqual(home['tasks'][4]['recallKnowledge'], ['移项', '一元二次方程', '配方法'])
             self.assertEqual(home['dueCount'], 2)
 
     def test_plan_is_stable_within_a_day_and_refresh_respects_budget(self):
@@ -207,7 +212,9 @@ class CoachQueueTests(unittest.TestCase):
             target = recall['recallKnowledge'][0]
             result = lc.complete_review(root, 'kp:' + target, 'hard', now=_dt('2026-12-25', 9))
             self.assertEqual(result['knowledge'], target)
-            self.assertEqual(result['nextReview'], '2026-12-26')
+            # 「有点模糊」只小幅延长间隔：保留率 84% 的知识点两天后再复习。
+            self.assertEqual(result['nextReview'], '2026-12-27')
+            self.assertEqual(result['interval'], 2)
             home = lc.home_view(root, now=_dt('2026-12-25', 9))
             recall = next(t for t in home['tasks'] if t['kind'] == 'recall')
             self.assertEqual(recall['status'], 'done')
@@ -233,10 +240,13 @@ class CoachRiskHistoryTests(unittest.TestCase):
             _seed(root)
             before = lc.forgetting_view(root, now=_dt('2026-12-25', 9))
             row = next(r for r in before['items'] if r['title'] == '负数移项')
-            self.assertIn(row['level'], ('medium', 'high'))
+            # 昨天刚练过：保留率 72%，风险还低；六天没碰之后才会高。
+            self.assertEqual(row['retention'], 0.72)
+            self.assertEqual(row['level'], 'low')
             later = lc.forgetting_view(root, now=_dt('2026-12-30', 9))
             later_row = next(r for r in later['items'] if r['title'] == '负数移项')
             self.assertGreater(later_row['risk'], row['risk'])
+            self.assertEqual(later_row['level'], 'high')
             self.assertGreater(later_row['daysSince'], row['daysSince'])
             lc.complete_review(root, 'kp:负数移项', 'easy', now=_dt('2026-12-30', 10))
             after = lc.forgetting_view(root, now=_dt('2026-12-30', 10))
@@ -759,6 +769,8 @@ class CoachTaskTests(unittest.TestCase):
                                [{'id': item['id'], 'answer': item['answer']} for item in session['items']],
                                now=_dt('2026-12-25', 9))
             lc.complete_task(root, 'learn', now=_dt('2026-12-25', 9))
+            daily = lc.daily_generate(root, now=_dt('2026-12-25', 9))
+            lc.daily_submit(root, daily['sessionId'], [], now=_dt('2026-12-25', 9))
             home = lc.home_view(root, now=_dt('2026-12-25', 9))
             recall = next(t for t in home['tasks'] if t['kind'] == 'recall')
             lc.complete_review(root, 'kp:' + recall['recallKnowledge'][0], 'good', now=_dt('2026-12-25', 9))
@@ -766,6 +778,89 @@ class CoachTaskTests(unittest.TestCase):
             self.assertTrue(home['allDone'])
             self.assertIn('今天的学习任务已经完成', home['headline'])
             self.assertEqual(home['remainingMinutes'], 0)
+
+
+class CoachDailyTests(unittest.TestCase):
+    def test_daily_set_targets_lowest_retention_and_updates_memory(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            _seed(root)
+            home = lc.home_view(root, now=_dt('2026-12-25', 9))
+            task = next(t for t in home['tasks'] if t['kind'] == 'forget')
+            self.assertEqual(task['forgetKnowledge'], ['负数移项', '公式法', '因式分解'])
+            daily = lc.daily_generate(root, now=_dt('2026-12-25', 9))
+            self.assertFalse(daily['resumed'])
+            self.assertEqual(daily['scope'], ['负数移项', '公式法', '因式分解'])
+            self.assertEqual(daily['total'], 4)
+            self.assertEqual(len({item['id'] for item in daily['items']}), 4)
+            self.assertNotIn('answer', daily['items'][0])
+            state = lc._load_state(root)
+            answers = [{'id': item['id'], 'answer': item.get('answer', ''), 'selfRating': 'correct'}
+                       for item in state['dailySessions'][-1]['items']]
+            result = lc.daily_submit(root, daily['sessionId'], answers, now=_dt('2026-12-25', 9))
+            self.assertEqual(result['score'], 100)
+            self.assertEqual([row['knowledge'] for row in result['mastery']],
+                             ['负数移项', '公式法', '因式分解'])
+            schedule = {row['knowledge']: row for row in result['schedule']}
+            self.assertEqual(schedule['负数移项']['due'], '2026-12-27')
+            self.assertGreater(schedule['负数移项']['stability'], 3.1)
+            self.assertEqual(next(t for t in result['home']['tasks'] if t['kind'] == 'forget')['status'], 'done')
+            # 复习过的知识点保留率回升：第二天轮到没复习过的。
+            later = lc.home_view(root, now=_dt('2026-12-26', 9))
+            self.assertEqual(next(t for t in later['tasks'] if t['kind'] == 'forget')['forgetKnowledge'],
+                             ['移项', '一元二次方程', '配方法'])
+
+    def test_daily_set_resumes_until_submitted(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            _seed(root)
+            first = lc.daily_generate(root, now=_dt('2026-12-25', 9))
+            second = lc.daily_generate(root, now=_dt('2026-12-25', 10))
+            self.assertTrue(second['resumed'])
+            self.assertEqual(second['sessionId'], first['sessionId'])
+            self.assertEqual(second['items'], first['items'])
+            lc.daily_submit(root, first['sessionId'], [], now=_dt('2026-12-25', 10))
+            with self.assertRaises(lc.CoachError) as caught:
+                lc.daily_submit(root, first['sessionId'], [], now=_dt('2026-12-25', 10))
+            self.assertEqual(caught.exception.status, 409)
+
+    def test_daily_validation_and_empty_student(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            _seed(root)
+            with self.assertRaises(lc.CoachError):
+                lc.daily_generate(root, count=2, now=_dt('2026-12-25', 9))
+            with self.assertRaises(lc.CoachError) as caught:
+                lc.daily_submit(root, 'ds_missing', [], now=_dt('2026-12-25', 9))
+            self.assertEqual(caught.exception.status, 404)
+        with tempfile.TemporaryDirectory() as folder:
+            with self.assertRaises(lc.CoachError):
+                lc.daily_generate(Path(folder), now=_dt('2026-12-25', 9))
+
+    def test_external_mastery_change_counts_as_one_observation(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            _seed(root)
+            before = next(r for r in lc.forgetting_view(root, now=_dt('2026-12-25', 9))['items']
+                          if r['title'] == '公式法')
+            study.apply_study_ops(root, [{'op': 'progress', 'mastery': {'公式法': 0.9}}])
+            after = next(r for r in lc.forgetting_view(root, now=_dt('2026-12-26', 9))['items']
+                         if r['title'] == '公式法')
+            self.assertEqual(after['daysSince'], 0)
+            self.assertIn('今天刚复习过', after['reason'])
+            self.assertGreater(after['stability'], before['stability'])
+            self.assertEqual(after['retention'], 1.0)
+
+    def test_cold_start_without_dates_ages_from_three_days(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            study.apply_study_ops(root, [{'op': 'progress', 'mastery': {'等式性质': 0.6}}])
+            first = lc.forgetting_view(root, now=_dt('2026-12-25', 9))['items'][0]
+            self.assertEqual(first['daysSince'], 3)
+            self.assertEqual(first['stability'], 4.6)
+            second = lc.forgetting_view(root, now=_dt('2026-12-26', 9))['items'][0]
+            self.assertEqual(second['daysSince'], 4)
+            self.assertGreater(second['risk'], first['risk'])
 
 
 class CoachApiTests(unittest.IsolatedAsyncioTestCase):
@@ -807,7 +902,7 @@ class CoachApiTests(unittest.IsolatedAsyncioTestCase):
         ])
         home = (await self.client.get('/coach/home')).json()
         self.assertIn('今天预计学习', home['headline'])
-        self.assertEqual([t['kind'] for t in home['tasks']], ['review', 'variant', 'learn', 'recall'])
+        self.assertEqual([t['kind'] for t in home['tasks']], ['review', 'forget', 'variant', 'learn', 'recall'])
         self.assertIn('昨天', home['tasks'][0]['title'])
         queue = (await self.client.get('/coach/review-queue')).json()
         self.assertTrue(queue['items'])
@@ -815,6 +910,14 @@ class CoachApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(graph['trace'])
         risk = (await self.client.get('/coach/forgetting')).json()
         self.assertTrue(risk['items'])
+        self.assertIn('retention', risk['items'][0])
+        daily = (await self.client.post('/coach/daily/generate', json={})).json()
+        self.assertGreaterEqual(daily['total'], 3)
+        self.assertNotIn('answer', daily['items'][0])
+        daily_done = (await self.client.post('/coach/daily/submit', json={
+            'sessionId': daily['sessionId'], 'answers': []})).json()
+        self.assertEqual(daily_done['total'], daily['total'])
+        self.assertEqual(next(t for t in daily_done['home']['tasks'] if t['kind'] == 'forget')['status'], 'done')
         history = (await self.client.get('/coach/mastery/history')).json()
         self.assertTrue(history['series'])
         retests = (await self.client.get('/coach/retests')).json()
@@ -849,7 +952,8 @@ class CoachApiTests(unittest.IsolatedAsyncioTestCase):
                              ('get', '/coach/knowledge'), ('get', '/coach/forgetting'),
                              ('get', '/coach/mastery/history'), ('get', '/coach/retests'),
                              ('post', '/coach/today/complete'), ('post', '/coach/review/complete'),
-                             ('post', '/coach/variants/generate'), ('post', '/coach/retest/generate')):
+                             ('post', '/coach/variants/generate'), ('post', '/coach/retest/generate'),
+                             ('post', '/coach/daily/generate'), ('post', '/coach/daily/submit')):
             response = await (self.client.post(path, json={}) if method == 'post' else self.client.get(path))
             self.assertEqual(response.status_code, 403, path)
             self.assertEqual(response.json()['detail'], '仅学生账户可使用今日学习。')
@@ -866,6 +970,11 @@ class CoachApiTests(unittest.IsolatedAsyncioTestCase):
         bad_retest = await self.client.post('/coach/retest/generate', json={'count': 1})
         self.assertEqual(bad_retest.status_code, 422)
         self.assertIn('复测题量需为', bad_retest.json()['detail'])
+        bad_daily = await self.client.post('/coach/daily/generate', json={'count': 99})
+        self.assertEqual(bad_daily.status_code, 422)
+        self.assertIn('遗忘复习题量需为', bad_daily.json()['detail'])
+        missing_daily = await self.client.post('/coach/daily/submit', json={'sessionId': 'ds_missing'})
+        self.assertEqual(missing_daily.status_code, 404)
         # 离线令牌不能访问学习计划接口（离线只读学习档案）。
         state = (await self.client.get('/auth/state')).json()
         self.assertTrue(state['authenticated'])

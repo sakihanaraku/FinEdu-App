@@ -4,7 +4,8 @@ namespace FinEduApp;
 
 // 学习教练 · 每日学习计划（GET/POST /coach/*）。JSON 字段为 camelCase，由 ReadFromJsonAsync 绑定到 PascalCase。
 internal record CoachTask(string Id, string Kind, string Title, int Minutes, string Detail, string Knowledge,
-    string[]? MistakeIds = null, string ErrorType = "", string Status = "pending", string[]? RecallKnowledge = null)
+    string[]? MistakeIds = null, string ErrorType = "", string Status = "pending", string[]? RecallKnowledge = null,
+    string[]? ForgetKnowledge = null, int Count = 0)
 {
     public bool Done => Status == "done";
 }
@@ -55,7 +56,7 @@ internal record CoachHistory(CoachHistorySeries[] Series, string UpdatedAt, stri
 internal record CoachRiskItem(string Id, string Kind, string Title, string Knowledge, double? Mastery,
     string Status, string StatusLabel, int MistakeCount, int DueMistakes, string NextReview,
     string LastStudied, string Subject, double Risk, string Level, double Retention, int DaysSince,
-    double Stability, string Reason);
+    double Stability, string Reason, string Due = "", int Interval = 0);
 internal record CoachRiskSummary(int High, int Medium, int Low);
 internal record CoachForgetting(CoachRiskItem[] Items, CoachRiskSummary Summary, string UpdatedAt);
 internal record CoachRetestSummary(string Id, string Date, string[] Scope, int Score, int Correct, int Total,
@@ -68,6 +69,12 @@ internal record CoachRetestSession(string RetestId, string Title, string Date, s
 internal record CoachRetestResult(string RetestId, int Score, int Correct, int Total,
     CoachVariantResultItem[] Results, CoachMasteryChange[] Mastery, string Summary, string NextRetest,
     CoachHome? Home);
+internal record CoachDailySession(string SessionId, string Title, string Date, string[] Scope,
+    CoachVariantItem[] Items, int Total, int Minutes, string Note, bool Resumed = false);
+internal record CoachDailyScheduleItem(string Knowledge, string Due, int Interval, double Stability);
+internal record CoachDailyResult(string SessionId, string Date, string[] Scope, int Score, int Correct, int Total,
+    CoachVariantResultItem[] Results, CoachMasteryChange[] Mastery, CoachDailyScheduleItem[] Schedule,
+    string Summary, CoachHome? Home);
 
 internal sealed partial class Backend
 {
@@ -202,6 +209,22 @@ internal sealed partial class Backend
             JsonBody(new Dictionary<string, object>
             {
                 ["retestId"] = retestId,
+                ["answers"] = answers.ToArray(),
+            }), ct);
+
+    public Task<CoachDailySession> CoachDailyGenerate(int? count, CancellationToken ct)
+    {
+        var payload = new Dictionary<string, object>();
+        if (count is int value) payload["count"] = value;
+        return Send<CoachDailySession>(HttpMethod.Post, "coach/daily/generate", JsonBody(payload), ct);
+    }
+
+    public Task<CoachDailyResult> CoachDailySubmit(string sessionId,
+        IEnumerable<Dictionary<string, string>> answers, CancellationToken ct) =>
+        Send<CoachDailyResult>(HttpMethod.Post, "coach/daily/submit",
+            JsonBody(new Dictionary<string, object>
+            {
+                ["sessionId"] = sessionId,
                 ["answers"] = answers.ToArray(),
             }), ct);
 }

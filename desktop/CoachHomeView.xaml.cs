@@ -56,6 +56,7 @@ public partial class CoachHomeView : UserControl
     private List<CoachTask> guidedTasks = new();
     private int guidedIndex;
     private bool guidedDiagnostic;
+    private bool guidedForget;
     private bool reviewRevealed;
     private List<CoachQueueItem> reviewCards = new();
     private int reviewCardIndex;
@@ -65,6 +66,9 @@ public partial class CoachHomeView : UserControl
     private CoachRetestSession? retestSession;
     private int retestIndex;
     private readonly Dictionary<string, (string Answer, string SelfRating)> retestAnswers = new();
+    private CoachDailySession? dailySession;
+    private int dailyIndex;
+    private readonly Dictionary<string, (string Answer, string SelfRating)> dailyAnswers = new();
 
     // 当前题目的输入控件（切题或提交时读取）。
     private TextBox? answerBox;
@@ -474,6 +478,7 @@ public partial class CoachHomeView : UserControl
     private static string KindLabel(string kind) => kind switch
     {
         "review" => "错题复习",
+        "forget" => "遗忘复习",
         "variant" => "变式训练",
         "learn" => "学习新知",
         "recall" => "回忆测试",
@@ -828,7 +833,7 @@ public partial class CoachHomeView : UserControl
     private void RenderRisk()
     {
         if (forgetting == null) return;
-        RiskHint.Text = $"高风险 {forgetting.Summary.High} 个 · 中风险 {forgetting.Summary.Medium} 个 · 低风险 {forgetting.Summary.Low} 个。风险由掌握度、距上次复习的天数和错题数量估算，越接近 100% 越可能已经遗忘。";
+        RiskHint.Text = $"高风险 {forgetting.Summary.High} 个 · 中风险 {forgetting.Summary.Medium} 个 · 低风险 {forgetting.Summary.Low} 个。风险按遗忘曲线估算：记忆强度随天数指数衰减，保留率越低越可能已经遗忘；每次复习后强度会按作答结果重新调整。";
         RiskList.Children.Clear();
         if (forgetting.Items.Length == 0)
         {
@@ -849,6 +854,8 @@ public partial class CoachHomeView : UserControl
         head.Children.Add(Chip(Math.Round(item.Risk * 100) + "%", "#EEF1F2", "#5B727B", new Thickness(6, 0, 0, 0)));
         stack.Children.Add(head);
         stack.Children.Add(Txt(item.Reason, 12.5, MutedBrush, wrap: true, margin: new Thickness(0, 5, 0, 0)));
+        if (item.Due.Length > 0)
+            stack.Children.Add(Txt($"下次复习：{item.Due}（间隔 {item.Interval} 天）", 12.5, MutedBrush, margin: new Thickness(0, 4, 0, 0)));
 
         var bar = new Grid { Height = 6, Margin = new Thickness(0, 8, 0, 0) };
         var ratio = Math.Clamp(item.Risk, 0.02, 1);
@@ -1001,6 +1008,9 @@ public partial class CoachHomeView : UserControl
         {
             case "review":
                 await StartTaskReviewAsync(task);
+                break;
+            case "forget":
+                await StartDailyAsync(task);
                 break;
             case "variant":
                 await StartVariantAsync(task.MistakeIds?.FirstOrDefault(), task.Knowledge, task.Knowledge, task.ErrorType, true);
@@ -1709,6 +1719,187 @@ public partial class CoachHomeView : UserControl
         SessionBody.Children.Add(actions);
     }
 
+    // ---------------------------------------------------------------- session: daily forgetting review
+
+    private async Task StartDailyAsync(CoachTask task)
+    {
+        if (!Current || service is not { } backend) return;
+        guidedForget = flow == SessionFlow.Guided;
+        SessionTitle.Text = task.Title;
+        SessionProgress.Text = "";
+        SessionStatus.Text = "正在按遗忘曲线出题…";
+        SessionBody.Children.Clear();
+        try
+        {
+            var ct = Token;
+            var session = await backend.CoachDailyGenerate(task.Count > 0 ? (int?)task.Count : null, ct);
+            if (!Current || ct.IsCancellationRequested) return;
+            dailySession = session;
+            dailyIndex = 0;
+            dailyAnswers.Clear();
+            SessionStatus.Text = "";
+            RenderDailyQuestion();
+        }
+        catch (Exception ex) when (ex is ServiceError or AuthRequired)
+        {
+            SessionStatus.Text = ex.Message;
+            SessionBody.Children.Clear();
+            var actions = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 12, 0, 0) };
+            if (flow == SessionFlow.Guided)
+            {
+                var skip = Btn("跳过这一步", "PrimaryCompact",
+                    () => { guidedIndex++; _ = ShowGuidedTaskAsync(); }, "CoachDailySkip");
+                skip.Margin = new Thickness(0, 0, 8, 0);
+                actions.Children.Add(skip);
+            }
+            actions.Children.Add(Btn("返回", "SecondaryCompact", () => ExitSession(activeTab), "CoachDailyBack"));
+            SessionBody.Children.Add(actions);
+        }
+        catch (OperationCanceledException) { }
+    }
+
+    private void RenderDailyQuestion()
+    {
+        if (dailySession == null || dailySession.Items.Length == 0) return;
+        var items = dailySession.Items;
+        var item = items[dailyIndex];
+        SessionTitle.Text = dailySession.Title;
+        SessionProgress.Text = $"第 {dailyIndex + 1}/{items.Length} 题 · 知识点：{item.Knowledge} · 约 {dailySession.Minutes} 分钟";
+        SessionBody.Children.Clear();
+        if (dailyIndex == 0)
+        {
+            if (dailySession.Scope.Length > 0)
+                SessionBody.Children.Add(Txt("今天最容易忘掉的知识点：" + string.Join("、", dailySession.Scope),
+                    13, InkBrush, wrap: true));
+            if (dailySession.Note.Length > 0)
+                SessionBody.Children.Add(Txt(dailySession.Note, 12.5, MutedBrush, wrap: true,
+                    margin: new Thickness(0, 4, 0, 12)));
+        }
+        SessionBody.Children.Add(QuestionHeader(item));
+        var stored = dailyAnswers.GetValueOrDefault(item.Id);
+        var controls = BuildAnswerControls(item, stored);
+        SessionBody.Children.Add(controls.Root);
+
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 18, 0, 0) };
+        if (dailyIndex > 0)
+        {
+            var prev = Btn("上一题", "SecondaryCompact", () =>
+            {
+                StoreCurrentAnswer(item, controls);
+                dailyIndex--;
+                RenderDailyQuestion();
+            }, "CoachDailyPrev");
+            prev.Margin = new Thickness(0, 0, 8, 0);
+            actions.Children.Add(prev);
+        }
+        var last = dailyIndex == items.Length - 1;
+        var next = Btn(last ? "提交答案" : "下一题", "PrimaryCompact", () =>
+        {
+            StoreCurrentAnswer(item, controls);
+            if (last)
+            {
+                _ = SubmitDailyAsync();
+            }
+            else
+            {
+                dailyIndex++;
+                RenderDailyQuestion();
+            }
+        }, last ? "CoachDailySubmit" : "CoachDailyNext");
+        actions.Children.Add(next);
+        SessionBody.Children.Add(actions);
+    }
+
+    private async Task SubmitDailyAsync()
+    {
+        if (!Current || service is not { } backend || dailySession == null) return;
+        var answers = dailySession.Items
+            .Select(item => dailyAnswers.GetValueOrDefault(item.Id))
+            .Select((value, index) => new Dictionary<string, string>
+            {
+                ["id"] = dailySession.Items[index].Id,
+                ["answer"] = value.Answer ?? "",
+                ["selfRating"] = value.SelfRating ?? "",
+            });
+        SessionStatus.Text = "正在判分并更新记忆强度…";
+        try
+        {
+            var ct = Token;
+            var result = await backend.CoachDailySubmit(dailySession.SessionId, answers, ct);
+            if (!Current || ct.IsCancellationRequested) return;
+            SessionStatus.Text = "";
+            if (result.Home != null) home = result.Home;
+            RenderToday();
+            RenderStatusSafe();
+            Changed?.Invoke();
+            RenderDailyResult(result);
+        }
+        catch (Exception ex) when (ex is ServiceError or AuthRequired) { SessionStatus.Text = ex.Message; }
+        catch (OperationCanceledException) { }
+    }
+
+    private void RenderDailyResult(CoachDailyResult result)
+    {
+        SessionTitle.Text = "今日遗忘复习结果";
+        SessionProgress.Text = $"{result.Correct}/{result.Total} 题正确 · {result.Score}%";
+        SessionBody.Children.Clear();
+        var summaryCard = new Border
+        {
+            Background = ChipBrush, CornerRadius = new CornerRadius(10), Padding = new Thickness(16, 12, 16, 14),
+        };
+        var stack = new StackPanel();
+        stack.Children.Add(Txt(result.Summary, 14, InkBrush, wrap: true, lineHeight: 23));
+        summaryCard.Child = stack;
+        SessionBody.Children.Add(summaryCard);
+
+        if (result.Schedule.Length > 0)
+        {
+            SessionBody.Children.Add(Txt("记忆强度与下次复习", 13, TealBrush, semibold: true, margin: new Thickness(0, 14, 0, 6)));
+            foreach (var row in result.Schedule)
+            {
+                var border = new Border
+                {
+                    Background = Brushes.White, BorderBrush = LineBrush, BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(8), Padding = new Thickness(10, 6, 10, 7),
+                    Margin = new Thickness(0, 0, 0, 6),
+                };
+                var panel = new StackPanel { Orientation = Orientation.Horizontal };
+                panel.Children.Add(Txt(row.Knowledge, 13, InkBrush, semibold: true));
+                panel.Children.Add(Txt($"记忆强度 {Math.Round(row.Stability, 1)} 天 · 下次复习 {row.Due}（间隔 {row.Interval} 天）",
+                    12.5, MutedBrush, margin: new Thickness(8, 0, 0, 0)));
+                border.Child = panel;
+                SessionBody.Children.Add(border);
+            }
+        }
+        if (result.Mastery.Length > 0)
+        {
+            SessionBody.Children.Add(Txt("掌握度变化", 13, TealBrush, semibold: true, margin: new Thickness(0, 10, 0, 6)));
+            foreach (var row in result.Mastery)
+                SessionBody.Children.Add(MasteryChangeRow(row));
+        }
+        if (result.Results.Length > 0)
+        {
+            SessionBody.Children.Add(Txt("逐题结果", 13, TealBrush, semibold: true, margin: new Thickness(0, 12, 0, 6)));
+            foreach (var item in result.Results)
+                SessionBody.Children.Add(ResultItemCard(item));
+        }
+
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 14, 0, 0) };
+        if (flow == SessionFlow.Guided)
+        {
+            actions.Children.Add(Btn("继续今日学习", "PrimaryCompact", () =>
+            {
+                guidedIndex++;
+                _ = ShowGuidedTaskAsync();
+            }, "CoachDailyContinue"));
+        }
+        else
+        {
+            actions.Children.Add(Btn("返回今日", "PrimaryCompact", () => ExitSession("today"), "CoachDailyBackToday"));
+        }
+        SessionBody.Children.Add(actions);
+    }
+
     // ---------------------------------------------------------------- session: shared question UI
 
     private StackPanel QuestionHeader(CoachVariantItem item)
@@ -1859,7 +2050,10 @@ public partial class CoachHomeView : UserControl
             answer = answerBox.Text.Trim();
         }
         var rating = controls.IsSelfCheck ? pendingSelfRating : "";
-        var target = flow == SessionFlow.Retest || (flow == SessionFlow.Guided && guidedDiagnostic) ? retestAnswers : variantAnswers;
+        Dictionary<string, (string Answer, string SelfRating)> target;
+        if (flow == SessionFlow.Guided && guidedForget) target = dailyAnswers;
+        else if (flow == SessionFlow.Retest || (flow == SessionFlow.Guided && guidedDiagnostic)) target = retestAnswers;
+        else target = variantAnswers;
         target[item.Id] = (answer, rating);
     }
 
@@ -1995,6 +2189,7 @@ public partial class CoachHomeView : UserControl
         guidedTasks = new List<CoachTask>();
         guidedIndex = 0;
         guidedDiagnostic = false;
+        guidedForget = false;
         reviewRevealed = false;
         reviewCards = new List<CoachQueueItem>();
         reviewCardIndex = 0;
@@ -2004,6 +2199,9 @@ public partial class CoachHomeView : UserControl
         retestSession = null;
         retestIndex = 0;
         retestAnswers.Clear();
+        dailySession = null;
+        dailyIndex = 0;
+        dailyAnswers.Clear();
         answerBox = null;
         choiceButtons = null;
         pendingSelfRating = "";

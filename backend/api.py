@@ -265,6 +265,17 @@ class CoachRetestSubmit(BaseModel):
     answers: list[CoachAnswer] = Field(default_factory=list, max_length=20)
 
 
+class CoachDailyGenerate(BaseModel):
+    model_config = {'extra': 'ignore'}
+    count: int | None = None
+
+
+class CoachDailySubmit(BaseModel):
+    model_config = {'extra': 'ignore'}
+    sessionId: str = Field(default='', max_length=32)
+    answers: list[CoachAnswer] = Field(default_factory=list, max_length=20)
+
+
 class CoachGradeReview(PracticeModelChoice):
     """第二层判分复核：确定性判分无法判定的自由文本答案交给模型调用数学工具核验。"""
     question: str = Field(default='', max_length=600)
@@ -1777,6 +1788,18 @@ def create_app(token: str, vault: Vault, transport=None,
         store = coach_workspace(request)
         answers = [item.model_dump() for item in data.answers]
         return await run_coach(coach_loop.retest_submit, store.root, data.retestId, answers)
+
+    @api.post('/coach/daily/generate')
+    async def coach_daily_generate(request: Request, data: CoachDailyGenerate | None = None):
+        store = coach_workspace(request)
+        count = data.count if data is not None else None
+        return await run_coach(coach_loop.daily_generate, store.root, count)
+
+    @api.post('/coach/daily/submit')
+    async def coach_daily_submit(request: Request, data: CoachDailySubmit):
+        store = coach_workspace(request)
+        answers = [item.model_dump() for item in data.answers]
+        return await run_coach(coach_loop.daily_submit, store.root, data.sessionId, answers)
 
     @api.post('/coach/grade/review', status_code=202)
     async def coach_grade_review(request: Request, data: CoachGradeReview):

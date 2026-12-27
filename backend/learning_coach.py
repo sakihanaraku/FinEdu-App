@@ -7,7 +7,8 @@
 * 错题变式训练（按错题 / 知识点确定性生成同类变式题并自动判分）
 * 知识点关联与前置知识追溯（内置知识图谱 + 学习档案里的掌握度）
 * 掌握度变化历史（每次练习、复习、变式、复测都留下观测点）
-* 遗忘风险评估（按掌握度、间隔与错题数估算保留率）
+* 遗忘曲线（逐项记忆强度 + 指数衰减，预测今天最可能忘掉什么，见 forgetting_curve.py）
+* 今日遗忘复习（按预测自动出题，覆盖保留率最低的知识点）
 * 阶段性能力复测（按知识点抽题、判分、对比复测前后的掌握度）
 
 学习档案（``study-coach``）仍然是错题与掌握度的唯一事实来源；本模块只把计划与过程数据放在
@@ -28,6 +29,7 @@ import threading
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
+from . import forgetting_curve as fc
 from . import knowledge_graph as kg
 from . import math_equiv, study, variant_ai
 
@@ -49,8 +51,8 @@ RATINGS = ('again', 'hard', 'good', 'easy')
 RATING_LABELS = {'again': '忘记了', 'hard': '有点模糊', 'good': '记得', 'easy': '很熟练'}
 RATING_SCORE = {'again': 0.2, 'hard': 0.5, 'good': 0.8, 'easy': 1.0}
 
-RISK_HIGH = 0.65
-RISK_MEDIUM = 0.4
+RISK_HIGH = fc.RISK_HIGH
+RISK_MEDIUM = fc.RISK_MEDIUM
 RISK_LABELS = {'high': '高', 'medium': '中', 'low': '低'}
 
 DEFAULT_MINUTES = 32
@@ -60,6 +62,7 @@ MAX_QUEUE_ITEMS = 20
 MAX_HISTORY_POINTS = 60
 MAX_SESSIONS = 40
 MAX_RETESTS = 20
+MAX_DAILY = 30
 MAX_ANSWER = 2000
 MAX_KNOWLEDGE = 40
 RETEST_INTERVAL_DAYS = 14
@@ -69,6 +72,13 @@ RETEST_MAX = 8
 VARIANT_COUNT = 3
 VARIANT_MAX = 5
 SELF_RATINGS = {'correct': 1.0, 'partial': 0.5, 'wrong': 0.0}
+# 今日遗忘复习：覆盖的知识点数、默认题量与题量范围（每题约 2 分钟）。
+DAILY_TARGETS = 3
+DAILY_COUNT = 4
+DAILY_MIN = 3
+DAILY_MAX = 8
+DAILY_PER_TARGET = 2
+DAILY_SOURCE = '遗忘复习'
 
 # 掌握度观测的融合权重：新观测 30%，旧值 70%；首次观测按 80% 折减。
 MASTERY_NEW_WEIGHT = 0.3
@@ -358,14 +368,6 @@ def _clamp(value: float, low: float, high: float) -> float:
     return max(low, min(high, value))
 
 
-def _risk_level(risk: float) -> str:
-    if risk >= RISK_HIGH:
-        return 'high'
-    if risk >= RISK_MEDIUM:
-        return 'medium'
-    return 'low'
-
-
 def _status_of(mastery: float | None) -> str:
     if mastery is None:
         return 'new'
@@ -408,6 +410,7 @@ def _default_state() -> dict:
         'knowledge': {},
         'variantSessions': [],
         'retests': [],
+        'dailySessions': [],
         'plan': None,
     }
 
@@ -421,7 +424,7 @@ def _normalize_state(raw) -> dict:
     for key in ('masteryHistory', 'reviews', 'knowledge'):
         if isinstance(raw.get(key), dict):
             state[key] = raw[key]
-    for key in ('variantSessions', 'retests'):
+    for key in ('variantSessions', 'retests', 'dailySessions'):
         if isinstance(raw.get(key), list):
             state[key] = raw[key]
     if isinstance(raw.get('plan'), dict):
@@ -663,8 +666,9 @@ def _append_history(state: dict, knowledge: str, value: float, source: str, toda
         del points[:-MAX_HISTORY_POINTS]
 
 
-def _seed_history(state: dict, progress: dict, today: date):
+def _seed_history(state: dict, progress: dict, today: date) -> bool:
     """Give existing archive mastery a first observation point so the history view is not empty."""
+    changed = False
     for name, value in progress.get('mastery', {}).items():
         if not isinstance(value, (int, float)) or name in state['masteryHistory']:
             continue
@@ -672,20 +676,102 @@ def _seed_history(state: dict, progress: dict, today: date):
             'date': today.isoformat(), 'at': _stamp(), 'value': round(float(value), 2),
             'source': '学习档案', 'delta': 0.0,
         }]
+        changed = True
+    return changed
 
 
-def _state_for(root, progress: dict, today: date, now: datetime | None = None) -> dict:
-    """Load state, seed mastery history from the archive once and persist the seed so it ages."""
+def _prepare_state(root, progress: dict, mistakes: list[dict], today: date) -> dict:
+    """Load state, seed the mastery history and bring memory records in line with the archive.
+
+    Callers hold the lock and save, so anything created here is persisted.
+    """
+    state = _load_state(root)
+    _seed_history(state, progress, today)
+    _sync_memories(state, progress, mistakes, today)
+    return state
+
+
+def _state_for(root, progress: dict, mistakes: list[dict], today: date,
+               now: datetime | None = None) -> dict:
+    """Prepared state for read-only views; a first sight of the archive is persisted so it ages."""
     with _lock(root):
         state = _load_state(root)
-        before = json.dumps(state.get('masteryHistory', {}), sort_keys=True)
-        _seed_history(state, progress, today)
-        if json.dumps(state.get('masteryHistory', {}), sort_keys=True) != before:
+        changed = _seed_history(state, progress, today)
+        changed = _sync_memories(state, progress, mistakes, today) or changed
+        if changed:
             try:
                 _save_state(root, state, now)
             except CoachError:
                 logger.warning('Could not persist the seeded mastery history.')
         return state
+
+
+def _sync_memories(state: dict, progress: dict, mistakes: list[dict], today: date) -> bool:
+    """Give every knowledge point and mistake a memory record and fold in outside observations.
+
+    A knowledge point the coach has not seen gets a cold-start record (strength from mastery,
+    anchored on the latest real observation). A mastery value that changed in the study archive
+    behind the coach's back (practice loop, study-coach conversation) counts as one observation.
+    """
+    changed = False
+    mastery = progress.get('mastery') if isinstance(progress.get('mastery'), dict) else {}
+    by_kp = _kp_mistakes(mistakes)
+    task_dates: dict[str, list[date]] = {}
+    latest_task: date | None = None
+    tasks = progress.get('tasks') if isinstance(progress.get('tasks'), list) else []
+    for task in tasks:
+        if not isinstance(task, dict):
+            continue
+        parsed = _parse_date(task.get('date'))
+        if parsed is None or parsed > today:
+            continue
+        latest_task = parsed if latest_task is None or parsed > latest_task else latest_task
+        name = resolve_concept(str(task.get('topic') or ''))
+        if name:
+            task_dates.setdefault(name, []).append(parsed)
+    for name in _all_knowledge(progress, state, mistakes):
+        value = mastery.get(name)
+        value = float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+        dates = [_parse_date(point.get('date')) for point in _history(state, name)
+                 if point.get('source') != '学习档案']
+        dates += [_parse_date(row.get('date')) for row in by_kp.get(name, [])]
+        dates += task_dates.get(name, [])
+        dates = [parsed for parsed in dates if parsed is not None and parsed <= today]
+        if dates:
+            anchor = max(dates)
+        elif latest_task is not None:
+            anchor = latest_task
+        else:
+            anchor = today - timedelta(days=fc.COLD_START_DAYS)
+        entry = state['knowledge'].get(name)
+        record = fc.ensure(entry, stability=fc.initial_stability(value), last_review=anchor)
+        if record is not entry:
+            record['knowledge'] = name
+            record['lastMastery'] = value
+            state['knowledge'][name] = record
+            changed = True
+            continue
+        previous = record.get('lastMastery')
+        if value is not None and (not isinstance(previous, (int, float)) or isinstance(previous, bool)
+                                  or abs(float(previous) - value) > 0.005):
+            # 练习闭环或学习教练对话改了掌握度：当作一次外部观测。
+            record = fc.review(record, value, today)
+            record['knowledge'] = name
+            record['lastMastery'] = value
+            state['knowledge'][name] = record
+            changed = True
+    for row in mistakes:
+        entry = state['reviews'].get(row['id'])
+        if fc.is_memory(entry):
+            continue
+        record = fc.ensure(entry, stability=fc.stability_for_stage(row.get('stage')),
+                           last_review=_parse_date(row.get('date')) or today,
+                           due=_parse_date(row.get('next_review')))
+        record['mistakeId'] = row['id']
+        record['knowledge'] = resolve_concept(row.get('topic') or '') or '未分类'
+        state['reviews'][row['id']] = record
+        changed = True
+    return changed
 
 
 def _apply_mastery(root, state: dict, progress: dict, updates: dict[str, tuple[float, str]],
@@ -708,6 +794,9 @@ def _apply_mastery(root, state: dict, progress: dict, updates: dict[str, tuple[f
         report[knowledge] = {'knowledge': knowledge, 'before': before, 'after': after,
                              'delta': round(after - before, 2) if before is not None else 0.0,
                              'level': _status_of(after)}
+        entry = state['knowledge'].get(knowledge)
+        if isinstance(entry, dict):
+            entry['lastMastery'] = after
     if blended:
         try:
             study.apply_study_ops(root, [{'op': 'progress', 'mastery': blended}])
@@ -719,75 +808,71 @@ def _apply_mastery(root, state: dict, progress: dict, updates: dict[str, tuple[f
 
 # --------------------------------------------------------------------------- risk & queue
 
-def _review_schedule(mistake: dict, state: dict) -> dict:
-    """Persisted schedule of a mistake, or one derived from the archive's stage / next_review."""
-    entry = state['reviews'].get(mistake['id'])
-    if isinstance(entry, dict):
-        return entry
-    stage = mistake.get('stage', 1)
-    stage = stage if isinstance(stage, int) and 0 <= stage <= 8 else 1
-    interval = min(120, max(1, 2 ** max(0, stage - 1)))
-    return {'due': mistake.get('next_review') or '', 'interval': interval, 'ease': 2.5,
-            'reps': max(0, stage - 1), 'lapses': 0, 'lastReview': '', 'lastResult': ''}
-
-
-def _due_date(mistake: dict, state: dict) -> str:
-    schedule = _review_schedule(mistake, state)
-    due = schedule.get('due') or mistake.get('next_review') or ''
-    return due if _parse_date(due) else (mistake.get('date') or '')
-
-
-def _kp_schedule(state: dict, knowledge: str) -> dict:
+def _kp_memory(state: dict, knowledge: str, today: date, mastery: float | None = None) -> dict:
+    """Memory record of a knowledge point; after syncing it always exists (fallback is not saved)."""
     entry = state['knowledge'].get(knowledge)
-    return entry if isinstance(entry, dict) else {}
+    if fc.is_memory(entry):
+        return entry
+    return fc.new_memory(fc.initial_stability(mastery), today - timedelta(days=fc.COLD_START_DAYS))
 
 
-def _risk_for(knowledge: str, mastery: float | None, hist: list[dict], mistakes: list[dict],
-              schedule: dict, today: date) -> dict:
-    last_dates = []
-    for point in hist[-3:]:
-        parsed = _parse_date(point.get('date'))
-        if parsed:
-            last_dates.append(parsed)
-    for row in mistakes:
-        parsed = _parse_date(row.get('date'))
-        if parsed:
-            last_dates.append(parsed)
-    if schedule.get('lastReview'):
-        parsed = _parse_date(schedule['lastReview'])
-        if parsed:
-            last_dates.append(parsed)
-    days_since = max(0, (today - max(last_dates)).days) if last_dates else 7
-    reps = schedule.get('reps', 0) if isinstance(schedule.get('reps'), int) else 0
-    interval = schedule.get('interval', 0) if isinstance(schedule.get('interval'), int) else 0
-    base = float(interval) if interval > 0 else 2.0
-    base = _clamp(base, 1.0, 30.0)
-    m = mastery if mastery is not None else 0.35
-    stability = base * (0.5 + 1.2 * m) * (1 + 0.35 * min(reps, 5))
-    retention = math.exp(-days_since / max(0.5, stability))
-    risk = 1 - retention * (0.55 + 0.45 * m)
-    if mastery is not None and mastery < WEAK:
-        risk += 0.08
-    risk += 0.04 * min(3, len(mistakes))
-    due = _parse_date(schedule.get('due')) if schedule.get('due') else None
-    if due is not None and due <= today:
-        risk += 0.05
-    risk = round(_clamp(risk, 0.02, 0.99), 2)
-    reasons = []
-    if days_since > 0:
-        reasons.append(f'已 {days_since} 天未复习')
+def _mistake_memory(state: dict, row: dict, today: date) -> dict:
+    """Memory record of a mistake; after syncing it always exists (fallback is not saved)."""
+    entry = state['reviews'].get(row['id'])
+    if fc.is_memory(entry):
+        return entry
+    return fc.ensure(entry, stability=fc.stability_for_stage(row.get('stage')),
+                     last_review=_parse_date(row.get('date')) or today,
+                     due=_parse_date(row.get('next_review')))
+
+
+def _mistake_memories(state: dict, mistakes: list[dict], today: date) -> dict[str, dict]:
+    return {row['id']: _mistake_memory(state, row, today) for row in mistakes}
+
+
+def _due_count(state: dict, mistakes: list[dict], today: date) -> int:
+    return sum(1 for row in mistakes if _mistake_memory(state, row, today)['due'] <= today.isoformat())
+
+
+def _observe_knowledge(state: dict, knowledge: str, score: float, today: date,
+                        mastery: float | None = None) -> dict:
+    """Fold one scored observation into a knowledge point's memory (caller saves)."""
+    memory = fc.review(_kp_memory(state, knowledge, today, mastery), score, today)
+    memory['knowledge'] = knowledge
+    state['knowledge'][knowledge] = memory
+    return memory
+
+
+def _expose_knowledge(state: dict, knowledge: str, mastery: float | None, today: date) -> dict:
+    """Learning something new: re-anchor the memory on today without counting a recall outcome."""
+    previous = state['knowledge'].get(knowledge)
+    stability = fc.initial_stability(mastery)
+    if fc.is_memory(previous):
+        stability = max(float(previous['stability']), stability)
+        interval = fc.interval_for(stability)
+        memory = {**previous, 'stability': round(stability, 2), 'lastReview': today.isoformat(),
+                  'interval': interval, 'due': (today + timedelta(days=interval)).isoformat()}
     else:
-        reasons.append('今天刚复习过')
+        memory = fc.new_memory(stability, today)
+    memory['knowledge'] = knowledge
     if mastery is not None:
-        reasons.append(f'掌握度 {round(mastery * 100)}%')
-    else:
-        reasons.append('暂无掌握度记录')
+        memory['lastMastery'] = mastery
+    state['knowledge'][knowledge] = memory
+    return memory
+
+
+def _risk_for(mastery: float | None, mistakes: list[dict], memory: dict, today: date) -> dict:
+    """What the forgetting curve says about one knowledge point today, plus a readable reason."""
+    info = fc.predict(memory, today)
+    reasons = ['今天刚复习过' if info['daysSince'] == 0 else f"已 {info['daysSince']} 天未复习"]
+    reasons.append(f"保留率 {round(info['retention'] * 100)}%")
+    reasons.append(f"记忆强度 {info['stability']} 天")
+    reasons.append(f'掌握度 {round(mastery * 100)}%' if mastery is not None else '暂无掌握度记录')
     if mistakes:
         reasons.append(f'有 {len(mistakes)} 道相关错题')
-    if due is not None and due <= today:
+    if info['dueToday']:
         reasons.append('已到复习日期')
-    return {'risk': risk, 'level': _risk_level(risk), 'retention': round(_clamp(retention, 0, 1), 2),
-            'daysSince': days_since, 'stability': round(stability, 1), 'reason': '，'.join(reasons)}
+    return {**info, 'reason': '，'.join(reasons)}
 
 
 def _kp_mistakes(mistakes: list[dict]) -> dict[str, list[dict]]:
@@ -810,30 +895,34 @@ def _all_knowledge(progress: dict, state: dict, mistakes: list[dict]) -> list[st
 
 
 def _risk_rows(progress: dict, state: dict, mistakes: list[dict], today: date) -> list[dict]:
+    """Knowledge points ordered by how likely they are forgotten today (most at risk first)."""
     by_kp = _kp_mistakes(mistakes)
-    rows = []
+    memories = _mistake_memories(state, mistakes, today)
+    ranked = []
     for knowledge in _all_knowledge(progress, state, mistakes):
         mastery = _current_mastery(progress, state, knowledge)
         hist = _history(state, knowledge)
         kp_mistakes = by_kp.get(knowledge, [])
-        schedule = _kp_schedule(state, knowledge)
-        info = _risk_for(knowledge, mastery, hist, kp_mistakes, schedule, today)
-        rows.append({
+        memory = _kp_memory(state, knowledge, today, mastery)
+        info = _risk_for(mastery, kp_mistakes, memory, today)
+        exact = 1 - fc.retention(memory['stability'], info['daysSince'])
+        ranked.append((exact, {
             'id': f'kp:{knowledge}', 'kind': 'knowledge', 'title': knowledge, 'knowledge': knowledge,
             'mastery': mastery, 'status': _status_of(mastery), 'statusLabel': STATUS_LABELS[_status_of(mastery)],
-            'mistakeCount': len(kp_mistakes), 'dueMistakes': sum(1 for m in kp_mistakes if _due_date(m, state) <= today.isoformat()),
-            'nextReview': schedule.get('due') or '', 'lastStudied': (hist[-1]['date'] if hist else ''),
+            'mistakeCount': len(kp_mistakes),
+            'dueMistakes': sum(1 for m in kp_mistakes if memories[m['id']]['due'] <= today.isoformat()),
+            'nextReview': memory['due'], 'lastStudied': (hist[-1]['date'] if hist else ''),
             'subject': _CONCEPTS[knowledge].subject if knowledge in _CONCEPTS else _SUBJECT_FALLBACK,
             **info,
-        })
-    rows.sort(key=lambda row: (-row['risk'], row['knowledge']))
-    return rows
+        }))
+    ranked.sort(key=lambda item: (-item[0], item[1]['knowledge']))
+    return [row for _exact, row in ranked]
 
 
 def forgetting_view(root, now: datetime | None = None) -> dict:
     today = _today(now)
     progress, mistakes = _read_study(root)
-    state = _state_for(root, progress, today, now)
+    state = _state_for(root, progress, mistakes, today, now)
     rows = _risk_rows(progress, state, mistakes, today)
     return {
         'items': rows[:60],
@@ -846,25 +935,20 @@ def forgetting_view(root, now: datetime | None = None) -> dict:
     }
 
 
-def review_queue(root, now: datetime | None = None) -> dict:
-    today = _today(now)
-    progress, mistakes = _read_study(root)
-    state = _state_for(root, progress, today, now)
+def _queue_items(state: dict, progress: dict, mistakes: list[dict], today: date) -> list[dict]:
+    """Due mistakes and knowledge points the curve flags, most urgent first."""
     by_kp = _kp_mistakes(mistakes)
+    memories = _mistake_memories(state, mistakes, today)
     items: list[dict] = []
     horizon = (today + timedelta(days=2)).isoformat()
-    seen_mistakes = set()
     for row in mistakes:
-        seen_mistakes.add(row['id'])
-        due = _due_date(row, state)
-        due_date = _parse_date(due)
-        if due_date is None or due > horizon:
+        memory = memories[row['id']]
+        if memory['due'] > horizon:
             continue
+        info = fc.predict(memory, today)
         knowledge = resolve_concept(row.get('topic') or '') or '未分类'
         mastery = _current_mastery(progress, state, knowledge)
-        overdue = (today - due_date).days
-        due_today = due_date <= today
-        schedule = _review_schedule(row, state)
+        overdue = info['overdue']
         question = (row.get('question') or '').strip()
         title = (row.get('topic') or '').strip() or question[:24] or '错题'
         reason_bits = []
@@ -874,47 +958,55 @@ def review_queue(root, now: datetime | None = None) -> dict:
             reason_bits.append('今天到期')
         else:
             reason_bits.append(f'{-overdue} 天后到期')
+        reason_bits.append(f"保留率 {round(info['retention'] * 100)}%")
         if row.get('error_type'):
             reason_bits.append(row['error_type'])
         if mastery is not None:
             reason_bits.append(f'掌握度 {round(mastery * 100)}%')
-        priority = 0.45 + 0.08 * min(max(overdue, 0), 7) + (1 - (mastery if mastery is not None else 0.4)) * 0.35
-        priority += 0.05 * min(len(by_kp.get(knowledge, [])), 3) + (0.1 if due_today else 0)
+        priority = 0.6 * info['risk'] + 0.4 * (1 - (mastery if mastery is not None else 0.35))
+        priority += 0.05 * min(len(by_kp.get(knowledge, [])), 3)
         items.append({
             'id': f"mistake:{row['id']}", 'kind': 'mistake', 'mistakeId': row['id'],
             'title': title[:60], 'knowledge': knowledge, 'topic': row.get('topic') or '',
             'question': question, 'myAnswer': row.get('my_answer') or '',
             'correctAnswer': row.get('correct_answer') or '', 'errorType': row.get('error_type') or '',
             'analysis': row.get('analysis') or '', 'source': row.get('source') or '',
-            'stage': row.get('stage', 1), 'interval': schedule.get('interval', 1),
-            'due': due, 'overdue': overdue, 'dueToday': due_today, 'upcoming': not due_today,
-            'mastery': mastery, 'risk': round(_clamp(0.4 + 0.1 * max(overdue, 0) + (1 - (mastery or 0.4)) * 0.3, 0, 0.99), 2),
+            'stage': row.get('stage', 1), 'interval': memory['interval'],
+            'due': memory['due'], 'overdue': overdue, 'dueToday': info['dueToday'],
+            'upcoming': not info['dueToday'], 'mastery': mastery, 'risk': info['risk'],
             'reason': '，'.join(reason_bits), 'minutes': 2, 'priority': round(priority, 3),
         })
     for row in _risk_rows(progress, state, mistakes, today):
         if row['mastery'] is None and row['mistakeCount'] == 0 and not row['lastStudied']:
             continue
         weak = row['mastery'] is not None and row['mastery'] < WEAK
-        if not (weak or row['risk'] >= 0.5 or (row['dueMistakes'] > 0)):
+        if not (row['dueToday'] or weak or row['risk'] >= 0.5 or row['dueMistakes'] > 0):
             continue
-        knowledge = row['knowledge']
-        priority = row['risk'] * 0.6 + (1 - (row['mastery'] if row['mastery'] is not None else 0.35)) * 0.4
+        priority = 0.6 * row['risk'] + 0.4 * (1 - (row['mastery'] if row['mastery'] is not None else 0.35))
         if row['dueMistakes']:
             priority += 0.08
-        if row['id'] in {item['id'] for item in items}:
-            continue
+        due_today = row['dueToday'] or weak or bool(row['dueMistakes'])
         items.append({
-            'id': row['id'], 'kind': 'knowledge', 'title': knowledge, 'knowledge': knowledge,
-            'topic': knowledge, 'question': '', 'myAnswer': '', 'correctAnswer': '', 'errorType': '',
-            'analysis': '', 'source': '', 'stage': 0, 'interval': 1,
-            'due': today.isoformat() if weak or row['dueMistakes'] else row['nextReview'],
-            'overdue': 0, 'dueToday': weak or bool(row['dueMistakes']), 'upcoming': False,
-            'mastery': row['mastery'], 'risk': row['risk'],
-            'reason': row['reason'], 'minutes': 3, 'priority': round(priority, 3),
+            'id': row['id'], 'kind': 'knowledge', 'mistakeId': '', 'title': row['knowledge'],
+            'knowledge': row['knowledge'], 'topic': row['knowledge'], 'question': '', 'myAnswer': '',
+            'correctAnswer': '', 'errorType': '', 'analysis': '', 'source': '', 'stage': 0,
+            'interval': row['interval'], 'due': row['due'], 'overdue': row['overdue'],
+            'dueToday': due_today, 'upcoming': not due_today, 'mastery': row['mastery'],
+            'risk': row['risk'], 'reason': row['reason'], 'minutes': 3, 'priority': round(priority, 3),
         })
     items.sort(key=lambda item: (-item['priority'], item['due'], item['id']))
-    items = items[:MAX_QUEUE_ITEMS]
-    today_str = today.isoformat()
+    return items[:MAX_QUEUE_ITEMS]
+
+
+_QUEUE_PREVIEW_KEYS = ('id', 'kind', 'title', 'knowledge', 'due', 'overdue', 'dueToday', 'mastery',
+                       'risk', 'reason', 'priority')
+
+
+def review_queue(root, now: datetime | None = None) -> dict:
+    today = _today(now)
+    progress, mistakes = _read_study(root)
+    state = _state_for(root, progress, mistakes, today, now)
+    items = _queue_items(state, progress, mistakes, today)
     return {
         'items': items,
         'counts': {
@@ -924,35 +1016,11 @@ def review_queue(root, now: datetime | None = None) -> dict:
             'knowledge': sum(1 for item in items if item['kind'] == 'knowledge'),
             'highRisk': sum(1 for item in items if item['risk'] >= RISK_HIGH),
         },
-        'date': today_str,
+        'date': today.isoformat(),
     }
 
 
 # --------------------------------------------------------------------------- review completion
-
-def _schedule_next(previous: dict, rating: str, today: date) -> dict:
-    ease = float(previous.get('ease', 2.5) or 2.5)
-    interval = int(previous.get('interval', 1) or 1)
-    reps = int(previous.get('reps', 0) or 0)
-    lapses = int(previous.get('lapses', 0) or 0)
-    if rating == 'again':
-        interval, reps, lapses = 1, 0, lapses + 1
-        ease = max(1.3, ease - 0.2)
-    elif rating == 'hard':
-        interval, reps = max(1, round(interval * 1.2)), reps + 1
-        ease = max(1.3, ease - 0.15)
-    elif rating == 'good':
-        interval = 1 if reps == 0 else max(1, round(interval * ease))
-        reps += 1
-    else:  # easy
-        interval = max(2, round(max(1, interval) * ease * 1.3) + 1) if reps else 3
-        reps += 1
-        ease = min(3.2, ease + 0.15)
-    interval = min(interval, 120)
-    due = today + timedelta(days=interval)
-    return {'due': due.isoformat(), 'interval': interval, 'ease': round(ease, 2), 'reps': reps,
-            'lapses': lapses, 'lastReview': today.isoformat(), 'lastResult': rating}
-
 
 def complete_review(root, item_id: str, rating: str, now: datetime | None = None) -> dict:
     if not isinstance(item_id, str) or not item_id.strip() or len(item_id) > 100:
@@ -961,39 +1029,41 @@ def complete_review(root, item_id: str, rating: str, now: datetime | None = None
         raise CoachError('复习反馈无效，请选择「忘记了」「有点模糊」「记得」或「很熟练」。')
     item_id = item_id.strip()
     today = _today(now)
-    now_dt = _local_now(now)
     progress, mistakes = _read_study(root)
     with _lock(root):
-        state = _load_state(root)
-        _seed_history(state, progress, today)
+        state = _prepare_state(root, progress, mistakes, today)
         score = RATING_SCORE[rating]
+
+        def already_reviewed(knowledge: str, memory: dict) -> dict:
+            # 同一天重复点击不重复推进间隔，也不重复计入掌握度。
+            plan, plan_changed = _sync_plan(root, state, progress, mistakes, today, now, save=False)
+            _save_state(root, state, now)
+            current = _current_mastery(progress, state, knowledge)
+            return {
+                'itemId': item_id, 'rating': rating, 'ratingLabel': RATING_LABELS[rating],
+                'knowledge': knowledge,
+                'mastery': {'knowledge': knowledge, 'before': current, 'after': current, 'delta': 0.0,
+                            'level': _status_of(current)},
+                'nextReview': memory.get('due', ''), 'interval': memory.get('interval', 1),
+                'dueCount': _due_count(state, mistakes, today), 'planChanged': plan_changed,
+                'alreadyReviewed': True, 'home': _home_payload(state, progress, mistakes, plan, today, now),
+            }
+
         if item_id.startswith('mistake:'):
             mistake_id = item_id.split(':', 1)[1]
             row = next((m for m in mistakes if m['id'] == mistake_id), None)
             if row is None:
                 raise CoachError('未找到这道错题，可能已删除。', 404)
             knowledge = resolve_concept(row.get('topic') or '') or '未分类'
-            previous = _review_schedule(row, state)
+            previous = _mistake_memory(state, row, today)
             if previous.get('lastReview') == today.isoformat():
-                # 同一天重复点击不重复推进间隔，也不重复计入掌握度。
-                updated = dict(previous)
-                report = {}
-                plan, plan_changed = _sync_plan(root, state, progress, mistakes, today, now, save=False)
-                return {
-                    'itemId': item_id, 'rating': rating, 'ratingLabel': RATING_LABELS[rating],
-                    'knowledge': knowledge,
-                    'mastery': {'knowledge': knowledge, 'before': _current_mastery(progress, state, knowledge),
-                                'after': _current_mastery(progress, state, knowledge), 'delta': 0.0,
-                                'level': _status_of(_current_mastery(progress, state, knowledge))},
-                    'nextReview': updated.get('due', ''), 'interval': updated.get('interval', 1),
-                    'dueCount': sum(1 for m in mistakes if _due_date(m, state) <= today.isoformat()),
-                    'planChanged': plan_changed, 'alreadyReviewed': True,
-                    'home': _home_payload(state, progress, mistakes, plan, today, now),
-                }
-            updated = _schedule_next(previous, rating, today)
+                return already_reviewed(knowledge, previous)
+            updated = fc.review(previous, score, today)
             updated['mistakeId'] = mistake_id
             updated['knowledge'] = knowledge
             state['reviews'][mistake_id] = updated
+            # 复习这道错题也是复习它所在的知识点。
+            _observe_knowledge(state, knowledge, score, today, _current_mastery(progress, state, knowledge))
             # 同步错题的复习阶段与下次复习日期到学习档案（Markdown front matter）。
             old_stage = row.get('stage', 1) if isinstance(row.get('stage'), int) else 1
             if rating in ('good', 'easy'):
@@ -1013,22 +1083,22 @@ def complete_review(root, item_id: str, rating: str, now: datetime | None = None
             knowledge = item_id.split(':', 1)[1].strip()[:MAX_KNOWLEDGE]
             if not knowledge:
                 raise CoachError('复习条目无效，请刷新后重试。')
-            previous = _kp_schedule(state, knowledge)
-            updated = _schedule_next(previous, rating, today)
-            updated['knowledge'] = knowledge
-            state['knowledge'][knowledge] = updated
+            previous = _kp_memory(state, knowledge, today, _current_mastery(progress, state, knowledge))
+            if previous.get('lastReview') == today.isoformat():
+                return already_reviewed(knowledge, previous)
+            updated = _observe_knowledge(state, knowledge, score, today,
+                                         _current_mastery(progress, state, knowledge))
             source = '无提示回忆'
         else:
             raise CoachError('复习条目无效，请刷新后重试。')
         report = _apply_mastery(root, state, progress, {knowledge: (score, source)}, today, now)
         plan, plan_changed = _sync_plan(root, state, progress, mistakes, today, now, save=False)
         _save_state(root, state, now)
-        due_count = sum(1 for m in mistakes if _due_date(m, state) <= today.isoformat())
         return {
             'itemId': item_id, 'rating': rating, 'ratingLabel': RATING_LABELS[rating],
             'knowledge': knowledge, 'mastery': report.get(knowledge),
             'nextReview': updated['due'], 'interval': updated['interval'],
-            'dueCount': due_count, 'planChanged': plan_changed,
+            'dueCount': _due_count(state, mistakes, today), 'planChanged': plan_changed,
             'home': _home_payload(state, progress, mistakes, plan, today, now),
         }
 
@@ -1039,8 +1109,7 @@ def complete_task(root, task_id: str, now: datetime | None = None) -> dict:
     today = _today(now)
     progress, mistakes = _read_study(root)
     with _lock(root):
-        state = _load_state(root)
-        _seed_history(state, progress, today)
+        state = _prepare_state(root, progress, mistakes, today)
         plan, _ = _sync_plan(root, state, progress, mistakes, today, now, save=False)
         task = next((t for t in plan['tasks'] if t.get('id') == task_id), None)
         if task is None:
@@ -1049,6 +1118,8 @@ def complete_task(root, task_id: str, now: datetime | None = None) -> dict:
             task['status'] = 'done'
             if task.get('kind') == 'learn' and task.get('knowledge'):
                 _apply_mastery(root, state, progress, {task['knowledge']: (0.45, '学习新知识')}, today, now)
+                _expose_knowledge(state, task['knowledge'],
+                                  _current_mastery(progress, state, task['knowledge']), today)
         _save_state(root, state, now)
         return _home_payload(state, progress, mistakes, plan, today, now)
 
@@ -1186,46 +1257,108 @@ def _insight(progress: dict, state: dict, mistakes: list[dict], today: date) -> 
     return '先完成一次入门诊断，我会根据结果为你安排今天的学习。'
 
 
+def _daily_count(minutes_budget: int) -> int:
+    """今日遗忘复习的题量：预算宽裕就多出几道，预算紧就少出几道。"""
+    if minutes_budget >= 45:
+        return 6
+    if minutes_budget <= 20:
+        return DAILY_MIN
+    return DAILY_COUNT
+
+
+def _common_error_type(mistakes: list[dict]) -> str:
+    """错题里出现最多的错因（并列时取最近一道的）。"""
+    counts: dict[str, tuple[int, str]] = {}
+    for row in sorted(mistakes, key=lambda m: (m.get('date', ''), m['id'])):
+        error_type = (row.get('error_type') or '').strip()
+        if error_type:
+            count, _latest = counts.get(error_type, (0, ''))
+            counts[error_type] = (count + 1, row.get('date', ''))
+    if not counts:
+        return ''
+    return max(counts, key=lambda name: (counts[name][0], counts[name][1]))
+
+
+# 预算不够时先删优先级最低的任务（数字越大越先删）。
+_PLAN_PRIORITY = {'diagnostic': 0, 'review': 1, 'forget': 2, 'variant': 3, 'recall': 4, 'learn': 5}
+
+
 def _generate_plan(state: dict, progress: dict, mistakes: list[dict], today: date,
                    minutes_budget: int = DEFAULT_MINUTES) -> dict:
+    """今天的任务：先按遗忘曲线复习该复习的，再学新的；超出预算时从低优先级删。"""
     yesterday = (today - timedelta(days=1)).isoformat()
+    rows = _risk_rows(progress, state, mistakes, today)
+    by_kp = _kp_mistakes(mistakes)
+    memories = _mistake_memories(state, mistakes, today)
     pattern = _error_pattern(state, mistakes, today)
     weak = _weak_knowledge(progress, state)
     mastery = _mastery_map(progress, state)
     tasks: list[dict] = []
 
-    due = [m for m in mistakes if _due_date(m, state) <= today.isoformat()]
-    due.sort(key=lambda m: (_due_date(m, state), m.get('date', ''), m['id']))
-    review_pool = due or [m for m in mistakes
-                          if (_parse_date(m.get('next_review')) is not None
-                              and (_parse_date(m['next_review']) - today).days <= 2)]
-    if review_pool:
-        picked = review_pool[:3]
+    # 1) 到期或两天内到期的错题，按遗忘风险从高到低。
+    horizon = (today + timedelta(days=2)).isoformat()
+    pool = []
+    for row in mistakes:
+        memory = memories[row['id']]
+        if memory['due'] <= horizon:
+            pool.append((fc.predict(memory, today)['risk'], memory['due'], row))
+    pool.sort(key=lambda item: (-item[0], item[1], item[2]['id']))
+    if pool:
+        picked = [row for _risk, _due, row in pool[:3]]
         ids = [m['id'] for m in picked]
         all_yesterday = all(m.get('date') == yesterday for m in picked)
-        count = len(ids)
-        title = f"复习{'昨天' if all_yesterday else '到期'}的{_cn_count(count)}道错题"
+        title = f"复习{'昨天' if all_yesterday else '到期'}的{_cn_count(len(ids))}道错题"
         topics = list(dict.fromkeys((m.get('topic') or '').strip() for m in picked if (m.get('topic') or '').strip()))
         detail = '、'.join(topics)[:60] or '逐题回忆思路，再对照正确答案'
         tasks.append({'id': 'review', 'kind': 'review', 'title': title, 'minutes': 5, 'detail': detail,
                       'knowledge': resolve_concept(picked[0].get('topic') or '') or '',
                       'mistakeIds': ids, 'errorType': '', 'status': 'pending'})
 
-    if pattern or weak:
-        if pattern:
-            target_kp, error_type, label = pattern['knowledge'], pattern['errorType'], pattern['label']
-            variant_mistakes = pattern['mistakeIds'][:3]
-        else:
-            target_kp, error_type, label = weak[0][0], '', _variant_label(weak[0][0])
-            variant_mistakes = []
-        if error_type and error_type != '未注明错因':
-            detail = f"从错题生成同类变式，重点纠正「{error_type}」"
-        else:
-            detail = '从错题生成同类变式，把易错步骤练熟'
-        tasks.append({'id': 'variant', 'kind': 'variant', 'title': f"针对{label}的变式训练", 'minutes': 12,
-                      'detail': detail, 'knowledge': target_kp, 'mistakeIds': variant_mistakes,
-                      'errorType': error_type, 'status': 'pending'})
+    # 2) 今日遗忘复习：保留率最低、今天还没复习过的知识点。
+    forget_rows = [row for row in rows if row['daysSince'] > 0][:DAILY_TARGETS]
+    if forget_rows:
+        names = [row['knowledge'] for row in forget_rows]
+        count = _daily_count(minutes_budget)
+        bits = '、'.join(f"{row['knowledge']}（保留率 {round(row['retention'] * 100)}%）" for row in forget_rows)
+        tasks.append({'id': 'forget', 'kind': 'forget', 'title': '今日遗忘复习', 'minutes': 2 * count,
+                      'detail': ('按遗忘曲线，今天最容易忘掉：' + bits)[:160], 'knowledge': names[0],
+                      'forgetKnowledge': names, 'count': count, 'mistakeIds': [], 'errorType': '',
+                      'status': 'pending'})
 
+    # 3) 变式训练：有错题且风险最高的知识点；都没有错题时退到风险最高的知识点。
+    with_mistakes = sorted((row for row in rows if row['mistakeCount'] > 0),
+                           key=lambda row: (-row['risk'], -row['mistakeCount'], row['knowledge']))
+    if with_mistakes:
+        kp = with_mistakes[0]['knowledge']
+        kp_mistakes = sorted(by_kp.get(kp, []), key=lambda m: (m.get('date', ''), m['id']), reverse=True)
+        error_type = pattern['errorType'] if pattern and pattern['knowledge'] == kp else _common_error_type(kp_mistakes)
+        if error_type == '未注明错因':
+            error_type = ''
+        detail = (f"从错题生成同类变式，重点纠正「{error_type}」" if error_type
+                  else '从错题生成同类变式，把易错步骤练熟')
+        tasks.append({'id': 'variant', 'kind': 'variant', 'title': f"针对{_variant_label(kp)}的变式训练",
+                      'minutes': 8, 'detail': detail, 'knowledge': kp,
+                      'mistakeIds': [m['id'] for m in kp_mistakes[:3]], 'errorType': error_type,
+                      'status': 'pending'})
+    elif rows:
+        kp = rows[0]['knowledge']
+        tasks.append({'id': 'variant', 'kind': 'variant', 'title': f"针对{_variant_label(kp)}的变式训练",
+                      'minutes': 8, 'detail': '按遗忘曲线，这个知识点今天最容易忘，出几道同类题巩固',
+                      'knowledge': kp, 'mistakeIds': [], 'errorType': '', 'status': 'pending'})
+
+    # 4) 无提示回忆：今日遗忘复习之外、保留率最低的几个知识点。
+    forget_names = {row['knowledge'] for row in forget_rows}
+    recall_kps = [row['knowledge'] for row in rows if row['knowledge'] not in forget_names][:3]
+    if len(recall_kps) < 2:
+        for row in rows:
+            if row['knowledge'] not in recall_kps:
+                recall_kps.append(row['knowledge'])
+            if len(recall_kps) >= 2:
+                break
+    if not recall_kps:
+        recall_kps = ['等式性质']
+
+    # 5) 学习新知识：先修没问题的下一个知识点。
     learn_kp = _next_learning_target(progress, state, pattern, weak)
     if learn_kp:
         concept = _CONCEPTS.get(learn_kp)
@@ -1240,27 +1373,11 @@ def _generate_plan(state: dict, progress: dict, mistakes: list[dict], today: dat
             detail = concept.summary
         else:
             detail = '跟着教练把这个知识点弄清楚，再做两道小练习。'
-        tasks.append({'id': 'learn', 'kind': 'learn', 'title': f"学习{learn_kp}", 'minutes': 10,
+        tasks.append({'id': 'learn', 'kind': 'learn', 'title': f"学习{learn_kp}", 'minutes': 8,
                       'detail': detail[:160], 'knowledge': learn_kp, 'mistakeIds': [], 'errorType': '',
                       'status': 'pending'})
 
-    recall_kps: list[str] = []
-    if learn_kp:
-        recall_kps.append(learn_kp)
-    for name, value in sorted(mastery.items(), key=lambda item: (-item[1], item[0])):
-        if value >= 0.7 and name not in recall_kps:
-            recall_kps.append(name)
-        if len(recall_kps) >= 3:
-            break
-    if len(recall_kps) < 2 and weak:
-        for name, _ in weak:
-            if name not in recall_kps:
-                recall_kps.append(name)
-            if len(recall_kps) >= 2:
-                break
-    if not recall_kps:
-        recall_kps = ['等式性质']
-    tasks.append({'id': 'recall', 'kind': 'recall', 'title': '无提示回忆测试', 'minutes': 5,
+    tasks.append({'id': 'recall', 'kind': 'recall', 'title': '无提示回忆测试', 'minutes': 3,
                   'detail': '合上笔记，回忆：' + '、'.join(recall_kps[:3]),
                   'knowledge': ', '.join(recall_kps[:3]), 'recallKnowledge': recall_kps[:3],
                   'mistakeIds': [], 'errorType': '', 'status': 'pending'})
@@ -1270,9 +1387,9 @@ def _generate_plan(state: dict, progress: dict, mistakes: list[dict], today: dat
                          'minutes': 10, 'detail': '用几道题测出你已经掌握和还不确定的知识点，作为计划的起点。',
                          'knowledge': '', 'mistakeIds': [], 'errorType': '', 'status': 'pending'})
 
-    # 预算控制：超出时从后往前删（保留复习与变式），至少保留一项。
+    # 预算控制：超出时删掉优先级最低的任务，至少保留一项。
     while len(tasks) > 1 and sum(t['minutes'] for t in tasks) > minutes_budget:
-        tasks.pop()
+        tasks.remove(max(tasks, key=lambda t: _PLAN_PRIORITY.get(t['kind'], 9)))
     return {'date': today.isoformat(), 'minutes': minutes_budget,
             'generatedAt': _stamp(), 'tasks': tasks}
 
@@ -1312,6 +1429,11 @@ def _sync_plan(root, state: dict, progress: dict, mistakes: list[dict], today: d
             knowledge = task.get('knowledge')
             if any(s.get('date') == today.isoformat() and s.get('status') == 'done'
                    and s.get('knowledge') == knowledge for s in state['variantSessions']):
+                task['status'] = 'done'
+                changed = True
+        elif kind == 'forget':
+            if any(s.get('date') == today.isoformat() and s.get('status') == 'done'
+                   for s in state['dailySessions']):
                 task['status'] = 'done'
                 changed = True
         elif kind == 'recall':
@@ -1374,7 +1496,7 @@ def _home_payload(state: dict, progress: dict, mistakes: list[dict], plan: dict,
         'allDone': all_done,
         'hasData': bool(mastery or mistakes),
         'streak': progress.get('streak', 0) if isinstance(progress.get('streak'), int) else 0,
-        'dueCount': sum(1 for m in mistakes if _due_date(m, state) <= today.isoformat()),
+        'dueCount': _due_count(state, mistakes, today),
         'weakCount': len(weak),
         'mistakeCount': len(mistakes),
         'nextRetest': next_retest,
@@ -1389,50 +1511,16 @@ def _home_payload(state: dict, progress: dict, mistakes: list[dict], plan: dict,
 
 def review_queue_from(state: dict, progress: dict, mistakes: list[dict], today: date) -> dict:
     """Queue computation on already-loaded data (avoids re-reading the archive for /coach/home)."""
-    by_kp = _kp_mistakes(mistakes)
-    items: list[dict] = []
-    horizon = (today + timedelta(days=2)).isoformat()
-    for row in mistakes:
-        due = _due_date(row, state)
-        due_date = _parse_date(due)
-        if due_date is None or due > horizon:
-            continue
-        knowledge = resolve_concept(row.get('topic') or '') or '未分类'
-        mastery = _current_mastery(progress, state, knowledge)
-        overdue = (today - due_date).days
-        due_today = due_date <= today
-        question = (row.get('question') or '').strip()
-        title = (row.get('topic') or '').strip() or question[:24] or '错题'
-        priority = 0.45 + 0.08 * min(max(overdue, 0), 7) + (1 - (mastery if mastery is not None else 0.4)) * 0.35
-        priority += 0.05 * min(len(by_kp.get(knowledge, [])), 3) + (0.1 if due_today else 0)
-        items.append({'id': f"mistake:{row['id']}", 'kind': 'mistake', 'title': title[:60],
-                      'knowledge': knowledge, 'due': due, 'overdue': overdue, 'dueToday': due_today,
-                      'mastery': mastery, 'risk': round(_clamp(0.4 + 0.1 * max(overdue, 0) + (1 - (mastery or 0.4)) * 0.3, 0, 0.99), 2),
-                      'reason': f"已逾期 {overdue} 天" if overdue > 0 else ('今天到期' if overdue == 0 else f'{-overdue} 天后到期'),
-                      'priority': round(priority, 3)})
-    for row in _risk_rows(progress, state, mistakes, today):
-        if row['mastery'] is None and row['mistakeCount'] == 0 and not row['lastStudied']:
-            continue
-        weak = row['mastery'] is not None and row['mastery'] < WEAK
-        if not (weak or row['risk'] >= 0.5 or row['dueMistakes'] > 0):
-            continue
-        priority = row['risk'] * 0.6 + (1 - (row['mastery'] if row['mastery'] is not None else 0.35)) * 0.4
-        if row['dueMistakes']:
-            priority += 0.08
-        items.append({'id': row['id'], 'kind': 'knowledge', 'title': row['knowledge'],
-                      'knowledge': row['knowledge'], 'due': today.isoformat() if weak or row['dueMistakes'] else row['nextReview'],
-                      'overdue': 0, 'dueToday': weak or bool(row['dueMistakes']), 'mastery': row['mastery'],
-                      'risk': row['risk'], 'reason': row['reason'], 'priority': round(priority, 3)})
-    items.sort(key=lambda item: (-item['priority'], item['due'], item['id']))
-    return {'items': items[:MAX_QUEUE_ITEMS],
-            'counts': {'total': len(items[:MAX_QUEUE_ITEMS]),
-                       'due': sum(1 for i in items[:MAX_QUEUE_ITEMS] if i['dueToday'])}}
+    items = [{key: item[key] for key in _QUEUE_PREVIEW_KEYS}
+             for item in _queue_items(state, progress, mistakes, today)]
+    return {'items': items,
+            'counts': {'total': len(items), 'due': sum(1 for item in items if item['dueToday'])}}
 
 
 def home_view(root, now: datetime | None = None) -> dict:
     today = _today(now)
     progress, mistakes = _read_study(root)
-    state = _state_for(root, progress, today, now)
+    state = _state_for(root, progress, mistakes, today, now)
     with _lock(root):
         plan, changed = _sync_plan(root, state, progress, mistakes, today, now, save=False)
         if changed:
@@ -1450,8 +1538,7 @@ def refresh_plan(root, minutes: int | None = None, now: datetime | None = None) 
             raise CoachError(f'学习时长需为 {MIN_MINUTES}–{MAX_MINUTES} 分钟。')
     progress, mistakes = _read_study(root)
     with _lock(root):
-        state = _load_state(root)
-        _seed_history(state, progress, today)
+        state = _prepare_state(root, progress, mistakes, today)
         budget = minutes if minutes is not None else DEFAULT_MINUTES
         plan = _generate_plan(state, progress, mistakes, today, budget)
         state['plan'] = plan
@@ -2072,7 +2159,8 @@ def _public_item(item: dict) -> dict:
 
 
 def _prune(state: dict):
-    for key, limit in (('variantSessions', MAX_SESSIONS), ('retests', MAX_RETESTS)):
+    for key, limit in (('variantSessions', MAX_SESSIONS), ('retests', MAX_RETESTS),
+                       ('dailySessions', MAX_DAILY)):
         rows = state.get(key)
         if isinstance(rows, list) and len(rows) > limit:
             rows.sort(key=lambda r: str(r.get('createdAt') or r.get('date') or ''))
@@ -2122,18 +2210,16 @@ def _compact_state(state: dict, level: int):
     sessions_limit, retests_limit, history_limit = _COMPACT_LIMITS.get(level, _COMPACT_LIMITS[4])
     _trim_rows_in_place(state.get('variantSessions'), sessions_limit)
     _trim_rows_in_place(state.get('retests'), retests_limit, keep_open=True)
+    _trim_rows_in_place(state.get('dailySessions'), sessions_limit, keep_open=True)
     _trim_history_in_place(state, history_limit)
     if level < 3:
         return
     keep = 2 if level == 3 else 1
-    sessions = state.get('variantSessions')
-    if isinstance(sessions, list):
-        done = [row for row in sessions if isinstance(row, dict) and row.get('status') == 'done']
-        for row in done[:-keep] if keep else done:
-            _strip_row_detail(row)
-    retests = state.get('retests')
-    if isinstance(retests, list):
-        done = [row for row in retests if isinstance(row, dict) and _retest_done(row)]
+    for key in ('variantSessions', 'retests', 'dailySessions'):
+        rows = state.get(key)
+        if not isinstance(rows, list):
+            continue
+        done = [row for row in rows if isinstance(row, dict) and row.get('status') == 'done']
         for row in done[:-keep] if keep else done:
             _strip_row_detail(row)
 
@@ -2158,9 +2244,9 @@ def _variant_context(root, mistake_id: str, knowledge: str, topic: str, error_ty
     return progress, mistakes, mistake, knowledge, topic, error_type
 
 
-def _save_variant_session(root, progress: dict, *, mistake: dict | None, knowledge: str, topic: str,
-                          error_type: str, items: list[dict], source: str, note: str,
-                          today: date, now: datetime | None) -> dict:
+def _save_variant_session(root, progress: dict, mistakes: list[dict], *, mistake: dict | None,
+                          knowledge: str, topic: str, error_type: str, items: list[dict], source: str,
+                          note: str, today: date, now: datetime | None) -> dict:
     session = {
         'id': 'vs_' + secrets.token_hex(5), 'date': today.isoformat(), 'createdAt': _stamp(now),
         'mistakeId': mistake['id'] if mistake else '', 'topic': topic[:80],
@@ -2168,8 +2254,7 @@ def _save_variant_session(root, progress: dict, *, mistake: dict | None, knowled
         'status': 'open', 'results': [], 'score': 0, 'correct': 0, 'total': len(items),
     }
     with _lock(root):
-        state = _load_state(root)
-        _seed_history(state, progress, today)
+        state = _prepare_state(root, progress, mistakes, today)
         state['variantSessions'].append(session)
         _prune(state)
         _save_state(root, state, now)
@@ -2194,7 +2279,7 @@ def variants_generate(root, *, mistake_id: str = '', knowledge: str = '', topic:
     for item in items:
         item.setdefault('source', 'template')
         item.setdefault('templateId', generator)
-    return _save_variant_session(root, progress, mistake=mistake, knowledge=knowledge, topic=topic,
+    return _save_variant_session(root, progress, mistakes, mistake=mistake, knowledge=knowledge, topic=topic,
                                  error_type=error_type, items=items, source='template',
                                  note='先独立作答，提交后查看逐题解析与掌握度变化。',
                                  today=today, now=now)
@@ -2245,7 +2330,7 @@ def variants_import(root, *, mistake_id: str = '', knowledge: str = '', topic: s
         note = 'AI 生成并通过数学验证。先独立作答，提交后查看逐题解析与掌握度变化。'
     if rejected:
         logger.info('Variant AI gate rejected %d candidate(s): %s', len(rejected), ','.join(rejected[:8]))
-    return _save_variant_session(root, progress, mistake=mistake, knowledge=knowledge, topic=topic,
+    return _save_variant_session(root, progress, mistakes, mistake=mistake, knowledge=knowledge, topic=topic,
                                  error_type=error_type, items=items, source=source, note=note,
                                  today=today, now=now)
 
@@ -2278,8 +2363,7 @@ def variants_submit(root, session_id: str, answers: list, now: datetime | None =
     today = _today(now)
     progress, mistakes = _read_study(root)
     with _lock(root):
-        state = _load_state(root)
-        _seed_history(state, progress, today)
+        state = _prepare_state(root, progress, mistakes, today)
         session = next((s for s in state['variantSessions'] if s.get('id') == session_id.strip()), None)
         if session is None:
             raise CoachError('未找到这次变式训练，请重新生成。', 404)
@@ -2304,15 +2388,16 @@ def variants_submit(root, session_id: str, answers: list, now: datetime | None =
         percent = round(score_points / total * 100) if total else 0
         knowledge = session.get('knowledge') or '未分类'
         observation = round(score_points / total, 2) if total else 0.0
+        _observe_knowledge(state, knowledge, observation, today, _current_mastery(progress, state, knowledge))
         report = _apply_mastery(root, state, progress, {knowledge: (observation, '变式训练')}, today, now)
         session.update(status='done', results=results, score=percent, correct=correct, total=total,
                        submittedAt=_stamp(now))
         if session.get('mistakeId'):
             row = next((m for m in mistakes if m['id'] == session['mistakeId']), None)
             if row is not None:
-                previous = _review_schedule(row, state)
+                previous = _mistake_memory(state, row, today)
                 rating = 'good' if percent >= 80 else ('hard' if percent >= 50 else 'again')
-                updated = _schedule_next(previous, rating, today)
+                updated = fc.review(previous, RATING_SCORE[rating], today)
                 updated['mistakeId'] = row['id']
                 updated['knowledge'] = knowledge
                 state['reviews'][row['id']] = updated
@@ -2352,7 +2437,7 @@ def graph_view(root, focus: str = '', subject: str = '', now: datetime | None = 
         raise CoachError('未知学科，请重新选择。')
     today = _today(now)
     progress, mistakes = _read_study(root)
-    state = _state_for(root, progress, today, now)
+    state = _state_for(root, progress, mistakes, today, now)
     mastery = _mastery_map(progress, state)
     by_kp = _kp_mistakes(mistakes)
     dynamic = [name for name in _all_knowledge(progress, state, mistakes) if name not in _CONCEPTS]
@@ -2363,7 +2448,7 @@ def graph_view(root, focus: str = '', subject: str = '', now: datetime | None = 
         value = mastery.get(name)
         hist = _history(state, name)
         kp_mistakes = by_kp.get(name, [])
-        info = _risk_for(name, value, hist, kp_mistakes, _kp_schedule(state, name), today)
+        info = _risk_for(value, kp_mistakes, _kp_memory(state, name, today, value), today)
         has_data = value is not None or bool(hist) or bool(kp_mistakes)
         all_nodes.append({
             'id': name, 'name': name, 'subject': concept.subject if concept else _SUBJECT_FALLBACK,
@@ -2427,7 +2512,7 @@ def graph_view(root, focus: str = '', subject: str = '', now: datetime | None = 
 def mastery_history(root, now: datetime | None = None) -> dict:
     today = _today(now)
     progress, mistakes = _read_study(root)
-    state = _state_for(root, progress, today, now)
+    state = _state_for(root, progress, mistakes, today, now)
     mastery = _mastery_map(progress, state)
     names = sorted(set(mastery) | set(state.get('masteryHistory', {})))
     series = []
@@ -2507,7 +2592,7 @@ def _retest_next(state: dict, today: date) -> str:
 def retest_list(root, now: datetime | None = None) -> dict:
     today = _today(now)
     progress, mistakes = _read_study(root)
-    state = _state_for(root, progress, today, now)
+    state = _state_for(root, progress, mistakes, today, now)
     mastery = _mastery_map(progress, state)
     rows = []
     for retest in sorted(_done_retests(state), key=lambda r: r.get('date', ''), reverse=True):
@@ -2574,8 +2659,7 @@ def retest_generate(root, *, knowledge: list | None = None, count: int = RETEST_
     today = _today(now)
     progress, mistakes = _read_study(root)
     with _lock(root):
-        state = _load_state(root)
-        _seed_history(state, progress, today)
+        state = _prepare_state(root, progress, mistakes, today)
         existing = _pending_retest(state)
         if existing is not None and not knowledge:
             # 继续未提交的复测：沿用原记录与原到期日，不新开一份、也不移动下次复测日期。
@@ -2628,8 +2712,7 @@ def retest_submit(root, retest_id: str, answers: list, now: datetime | None = No
     today = _today(now)
     progress, mistakes = _read_study(root)
     with _lock(root):
-        state = _load_state(root)
-        _seed_history(state, progress, today)
+        state = _prepare_state(root, progress, mistakes, today)
         retest = next((r for r in state['retests'] if r.get('id') == retest_id.strip()), None)
         if retest is None:
             raise CoachError('未找到这次复测，请重新生成。', 404)
@@ -2658,6 +2741,8 @@ def retest_submit(root, retest_id: str, answers: list, now: datetime | None = No
         for result in results:
             grouped.setdefault(result.get('knowledge') or '未分类', []).append(result['score'])
         updates = {kp: (sum(values) / len(values), '阶段复测') for kp, values in grouped.items() if values}
+        for kp, (observation, _source) in updates.items():
+            _observe_knowledge(state, kp, observation, today, _current_mastery(progress, state, kp))
         report = _apply_mastery(root, state, progress, updates, today, now)
         mastery_rows = [report[kp] for kp in grouped if kp in report]
         mastery_rows.sort(key=lambda row: (-(row['delta'] or 0), row['knowledge']))
@@ -2683,5 +2768,174 @@ def retest_submit(root, retest_id: str, answers: list, now: datetime | None = No
             'retestId': retest['id'], 'score': percent, 'correct': correct, 'total': total,
             'results': results, 'mastery': mastery_rows, 'summary': retest['summary'],
             'nextRetest': retest['nextRetest'],
+            'home': _home_payload(state, progress, mistakes, plan, today, now),
+        }
+
+
+# --------------------------------------------------------------------------- daily forgetting review
+
+def _daily_open(row) -> bool:
+    return (isinstance(row, dict) and row.get('status') == 'open'
+            and bool(row.get('id')) and bool(row.get('date')))
+
+
+def _daily_targets(rows: list[dict], planned: list[str]) -> list[dict]:
+    """知识点按「计划里写好的顺序 → 保留率从低到高」选足；今天已经复习过的不选。"""
+    by_name = {row['knowledge']: row for row in rows}
+    targets: list[dict] = []
+    for name in planned:
+        row = by_name.get(name)
+        if row is not None and row['daysSince'] > 0 and row not in targets:
+            targets.append(row)
+    for row in rows:
+        if len(targets) >= DAILY_TARGETS:
+            break
+        if row['daysSince'] > 0 and row not in targets:
+            targets.append(row)
+    return targets
+
+
+def _daily_questions(name: str, count: int, rng: random.Random, question: str,
+                     mistake: dict | None, start: int) -> list[dict]:
+    """一个知识点的本地模板题，并标记题目来源。"""
+    generated = _generate_questions(name, count, rng, question=question, start=start + 1, mistake=mistake)
+    generator = _generator_for(name, question)[0]
+    items = generated[:count]
+    for item in items:
+        item.setdefault('source', 'template')
+        item.setdefault('templateId', generator)
+    return items
+
+
+def daily_generate(root, count: int | None = None, now: datetime | None = None) -> dict:
+    """生成今天的遗忘复习题；当天已有没提交的题卷时直接续答。"""
+    if count is not None and (type(count) is not int or not DAILY_MIN <= count <= DAILY_MAX):
+        raise CoachError(f'遗忘复习题量需为 {DAILY_MIN}–{DAILY_MAX} 道。')
+    today = _today(now)
+    progress, mistakes = _read_study(root)
+    with _lock(root):
+        state = _prepare_state(root, progress, mistakes, today)
+        existing = next((s for s in state['dailySessions']
+                         if _daily_open(s) and s.get('date') == today.isoformat()), None)
+        if existing is not None:
+            items = existing.get('items', [])
+            return {'sessionId': existing['id'], 'title': f"今日遗忘复习 · {existing.get('date')}",
+                    'date': existing.get('date', ''), 'scope': existing.get('scope', []),
+                    'items': [_public_item(item) for item in items], 'total': len(items),
+                    'minutes': 2 * len(items), 'note': '继续今天没做完的遗忘复习。', 'resumed': True}
+        rows = _risk_rows(progress, state, mistakes, today)
+        plan = state.get('plan')
+        planned: list[str] = []
+        if isinstance(plan, dict) and plan.get('date') == today.isoformat():
+            task = next((t for t in plan.get('tasks', [])
+                         if isinstance(t, dict) and t.get('kind') == 'forget'), None)
+            if task is not None:
+                planned = [name for name in (task.get('forgetKnowledge') or []) if isinstance(name, str)]
+                if count is None and type(task.get('count')) is int:
+                    count = task['count']
+        count = count if count is not None else DAILY_COUNT
+        targets = _daily_targets(rows, planned)
+        if not targets:
+            raise CoachError('今天没有需要复习的内容，先完成一次练习或诊断。')
+        by_kp = _kp_mistakes(mistakes)
+        sources = []
+        for row in targets:
+            name = row['knowledge']
+            kp_mistakes = sorted(by_kp.get(name, []), key=lambda m: (m.get('date', ''), m['id']), reverse=True)
+            mistake = kp_mistakes[0] if kp_mistakes else None
+            sources.append((name, (mistake or {}).get('question', ''), mistake))
+        rng = random.Random()
+        items: list[dict] = []
+        base, extra = divmod(count, len(sources))
+        for index, (name, question, mistake) in enumerate(sources):
+            per = min(DAILY_PER_TARGET, base + (1 if index < extra else 0))
+            if per > 0:
+                items.extend(_daily_questions(name, per, rng, question, mistake, len(items)))
+        attempts = 0
+        while len(items) < count and attempts < count * 2:
+            name, question, mistake = sources[attempts % len(sources)]
+            attempts += 1
+            items.extend(_daily_questions(name, 1, rng, question, mistake, len(items)))
+        if not items:
+            raise CoachError('暂时无法生成遗忘复习题，请稍后再试。')
+        session = {'id': 'ds_' + secrets.token_hex(5), 'date': today.isoformat(), 'createdAt': _stamp(now),
+                   'scope': [name for name, _question, _mistake in sources], 'items': items, 'status': 'open',
+                   'results': [], 'score': 0, 'correct': 0, 'total': len(items), 'mastery': [],
+                   'summary': '', 'submittedAt': ''}
+        state['dailySessions'].append(session)
+        _prune(state)
+        _save_state(root, state, now)
+    return {'sessionId': session['id'], 'title': f'今日遗忘复习 · {today.isoformat()}',
+            'date': today.isoformat(), 'scope': session['scope'],
+            'items': [_public_item(item) for item in items], 'total': len(items),
+            'minutes': 2 * len(items),
+            'note': '按遗忘曲线挑出今天最容易忘掉的知识点，先独立作答，提交后查看解析与记忆强度变化。',
+            'resumed': False}
+
+
+def daily_submit(root, session_id: str, answers: list, now: datetime | None = None) -> dict:
+    """批改遗忘复习题：按知识点更新掌握度与记忆强度，并标记今日任务完成。"""
+    if not isinstance(session_id, str) or not session_id.strip():
+        raise CoachError('请先生成遗忘复习题。')
+    if not isinstance(answers, list) or len(answers) > 20:
+        raise CoachError('作答数据无效，请重新提交。')
+    today = _today(now)
+    progress, mistakes = _read_study(root)
+    with _lock(root):
+        state = _prepare_state(root, progress, mistakes, today)
+        session = next((s for s in state['dailySessions'] if s.get('id') == session_id.strip()), None)
+        if session is None:
+            raise CoachError('未找到这次遗忘复习，请重新生成。', 404)
+        if session.get('status') == 'done':
+            raise CoachError('这次遗忘复习已经提交过了。', 409)
+        by_id: dict[str, dict] = {}
+        for raw in answers:
+            if not isinstance(raw, dict):
+                continue
+            item_id = str(raw.get('id') or '').strip()
+            if item_id:
+                by_id[item_id] = {'answer': str(raw.get('answer') or '')[:MAX_ANSWER],
+                                  'selfRating': str(raw.get('selfRating') or '').strip().lower()}
+        results = []
+        for item in session.get('items', []):
+            given = by_id.get(item['id'], {'answer': '', 'selfRating': ''})
+            results.append(_grade_item(item, given['answer'], given['selfRating']))
+        total = len(results)
+        score_points = sum(r['score'] for r in results)
+        correct = sum(1 for r in results if r['correct'])
+        percent = round(score_points / total * 100) if total else 0
+        grouped: dict[str, list[float]] = {}
+        for result in results:
+            grouped.setdefault(result.get('knowledge') or '未分类', []).append(result['score'])
+        updates = {kp: (sum(values) / len(values), DAILY_SOURCE) for kp, values in grouped.items() if values}
+        for kp, (observation, _source) in updates.items():
+            _observe_knowledge(state, kp, observation, today, _current_mastery(progress, state, kp))
+        report = _apply_mastery(root, state, progress, updates, today, now)
+        mastery_rows = [report[kp] for kp in grouped if kp in report]
+        mastery_rows.sort(key=lambda row: (-(row['delta'] or 0), row['knowledge']))
+        schedule = [{'knowledge': kp, 'due': state['knowledge'][kp]['due'],
+                     'interval': state['knowledge'][kp]['interval'],
+                     'stability': state['knowledge'][kp]['stability']}
+                    for kp in grouped if kp in state['knowledge']]
+        improved = [row['knowledge'] for row in mastery_rows if row['delta'] > 0.02]
+        declined = [row['knowledge'] for row in mastery_rows if row['delta'] < -0.02]
+        bits = [f'今日遗忘复习 {correct}/{total}（{percent}%）']
+        if improved:
+            bits.append('记得牢：' + '、'.join(improved[:3]))
+        if declined:
+            bits.append('需要再练：' + '、'.join(declined[:3]))
+        if not improved and not declined:
+            bits.append('记忆强度保持稳定')
+        if schedule:
+            bits.append('下次复习：' + '、'.join(f"{row['knowledge']} {row['due']}" for row in schedule[:3]))
+        summary = '；'.join(bits) + '。'
+        session.update(status='done', results=results, score=percent, correct=correct, total=total,
+                       mastery=mastery_rows, summary=summary, submittedAt=_stamp(now))
+        plan, _ = _sync_plan(root, state, progress, mistakes, today, now, save=False)
+        _save_state(root, state, now)
+        return {
+            'sessionId': session['id'], 'date': session.get('date', today.isoformat()),
+            'scope': session.get('scope', []), 'score': percent, 'correct': correct, 'total': total,
+            'results': results, 'mastery': mastery_rows, 'schedule': schedule, 'summary': summary,
             'home': _home_payload(state, progress, mistakes, plan, today, now),
         }
