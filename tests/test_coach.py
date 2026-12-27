@@ -738,7 +738,7 @@ class CoachRetestTests(unittest.TestCase):
 
 
 class CoachTaskTests(unittest.TestCase):
-    def test_complete_learn_task_records_low_confidence_mastery(self):
+    def test_complete_learn_task_only_reanchors_memory(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             _seed(root)
@@ -747,11 +747,12 @@ class CoachTaskTests(unittest.TestCase):
             learn = next(t for t in home['tasks'] if t['kind'] == 'learn')
             self.assertEqual(learn['knowledge'], '判别式')
             self.assertEqual(learn['status'], 'done')
-            after = study.read_archive(root)['progress']['mastery']['判别式']
-            self.assertGreater(after, 0.0)
+            # 「学习新知识」不产生证据：不写掌握度、不留历史点，只把记忆锚点挪到今天。
+            self.assertNotIn('判别式', study.read_archive(root)['progress']['mastery'])
             history = lc.mastery_history(root, now=_dt('2026-12-25', 10))
-            series = next(s for s in history['series'] if s['knowledge'] == '判别式')
-            self.assertEqual(series['points'][-1]['source'], '学习新知识')
+            self.assertNotIn('判别式', [s['knowledge'] for s in history['series']])
+            record = lc._load_state(root)['knowledge']['判别式']
+            self.assertEqual(record['lastReview'], '2026-12-25')
             with self.assertRaises(lc.CoachError) as caught:
                 lc.complete_task(root, 'missing')
             self.assertEqual(caught.exception.status, 404)
@@ -978,6 +979,90 @@ class CoachApiTests(unittest.IsolatedAsyncioTestCase):
         # 离线令牌不能访问学习计划接口（离线只读学习档案）。
         state = (await self.client.get('/auth/state')).json()
         self.assertTrue(state['authenticated'])
+
+
+class CoachMasteryEvidenceTests(unittest.TestCase):
+    def test_variant_history_point_carries_evidence_fields(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            _seed(root)
+            generated = lc.variants_generate(root, knowledge='负数移项', count=3, now=_dt('2026-12-25', 9))
+            session = lc._load_state(root)['variantSessions'][-1]
+            answers = [{'id': item['id'], 'answer': item['answer']} for item in session['items']]
+            result = lc.variants_submit(root, generated['sessionId'], answers, now=_dt('2026-12-25', 9))
+            self.assertEqual(result['total'], 3)
+            point = lc._load_state(root)['masteryHistory']['负数移项'][-1]
+            self.assertEqual(point['source'], '变式训练')
+            self.assertEqual(point['model'], 'v2')
+            self.assertEqual(point['items'], 3)
+            self.assertEqual(point['selfItems'], 0)
+            self.assertGreater(point['quality'], 0.0)
+            self.assertIsNotNone(point['difficulty'])
+            self.assertEqual(sum(point['bands'].values()), point['items'])
+            self.assertGreater(point['info'], 0.0)
+            self.assertLessEqual(point['low'], point['value'])
+            self.assertGreaterEqual(point['high'], point['value'])
+            self.assertGreater(point['value'], 0.35)
+
+    def test_self_rating_review_is_unknown_difficulty_evidence(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            _seed(root)
+            lc.complete_review(root, 'kp:负数移项', 'good', now=_dt('2026-12-25', 10))
+            point = lc._load_state(root)['masteryHistory']['负数移项'][-1]
+            self.assertEqual(point['source'], '无提示回忆')
+            self.assertEqual(point['model'], 'v2')
+            self.assertEqual(point['items'], 0)
+            self.assertEqual(point['selfItems'], 1)
+            self.assertIsNone(point['difficulty'])
+            self.assertAlmostEqual(point['quality'], 0.4)
+            self.assertEqual(point['bands'], {'easy': 0, 'medium': 0, 'hard': 0, 'unknown': 0})
+
+    def test_all_blank_submission_updates_nothing_but_is_recorded(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            _seed(root)
+            generated = lc.variants_generate(root, knowledge='负数移项', count=3, now=_dt('2026-12-25', 9))
+            items = lc._load_state(root)['variantSessions'][-1]['items']
+            before = len(lc._load_state(root)['masteryHistory']['负数移项'])
+            result = lc.variants_submit(root, generated['sessionId'],
+                                        [{'id': item['id'], 'answer': '   '} for item in items],
+                                        now=_dt('2026-12-25', 9))
+            self.assertEqual(result['total'], 3)
+            self.assertIsNone(result['mastery'])
+            self.assertEqual(lc._load_state(root)['variantSessions'][-1]['status'], 'done')
+            self.assertEqual(len(lc._load_state(root)['masteryHistory']['负数移项']), before)
+            self.assertAlmostEqual(study.read_archive(root)['progress']['mastery']['负数移项'], 0.35)
+
+    def test_blank_daily_review_is_marked_done_without_mastery_change(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            _seed(root)
+            daily = lc.daily_generate(root, now=_dt('2026-12-25', 9))
+            before = study.read_archive(root)['progress']['mastery']
+            result = lc.daily_submit(root, daily['sessionId'], [], now=_dt('2026-12-25', 10))
+            self.assertEqual(result['total'], daily['total'])
+            self.assertEqual(result['mastery'], [])
+            self.assertEqual(study.read_archive(root)['progress']['mastery'], before)
+            home = lc.home_view(root, now=_dt('2026-12-25', 10))
+            self.assertEqual(next(t for t in home['tasks'] if t['kind'] == 'forget')['status'], 'done')
+
+    def test_same_day_same_source_merges_into_one_point(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            _seed(root)
+            for hour in (9, 10):
+                generated = lc.variants_generate(root, knowledge='负数移项', count=3, now=_dt('2026-12-25', hour))
+                session = lc._load_state(root)['variantSessions'][-1]
+                lc.variants_submit(root, generated['sessionId'],
+                                   [{'id': item['id'], 'answer': item['answer']} for item in session['items']],
+                                   now=_dt('2026-12-25', hour))
+            points = lc._load_state(root)['masteryHistory']['负数移项']
+            same_day = [point for point in points if point['source'] == '变式训练']
+            self.assertEqual(len(same_day), 1)
+            self.assertEqual(same_day[0]['items'], 6)
+            self.assertEqual(sum(same_day[0]['bands'].values()), 6)
+            self.assertGreater(same_day[0]['info'], 0.0)
 
 
 if __name__ == '__main__':

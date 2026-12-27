@@ -32,6 +32,7 @@ from pathlib import Path
 from . import forgetting_curve as fc
 from . import knowledge_graph as kg
 from . import math_equiv, study, variant_ai
+from . import mastery_model as mm
 
 logger = logging.getLogger(__name__)
 
@@ -80,9 +81,6 @@ DAILY_MAX = 8
 DAILY_PER_TARGET = 2
 DAILY_SOURCE = '遗忘复习'
 
-# 掌握度观测的融合权重：新观测 30%，旧值 70%；首次观测按 80% 折减。
-MASTERY_NEW_WEIGHT = 0.3
-FIRST_OBSERVATION_FACTOR = 0.8
 # 判断先修是否「已具备」的阈值。
 PREREQ_READY = 0.5
 MASTERED = 0.8
@@ -649,8 +647,25 @@ def _mastery_map(progress: dict, state: dict) -> dict[str, float]:
     return result
 
 
+def _confidence(state: dict, knowledge: str, today: date, value: float | None) -> dict:
+    """一个知识点当前的置信状态：θ 取当前掌握度，信息量由历史点重放得到。"""
+    snap = mm.state_for(value, _history(state, knowledge), today)
+    return {**snap, 'info': round(snap['info'], 4), 'sigma': round(snap['sigma'], 4),
+            'low': round(snap['low'], 3), 'high': round(snap['high'], 3)}
+
+
+def _evidence_for(item: dict, result: dict, answer: str, self_rating: str) -> mm.Evidence:
+    """一道题的一条证据：空白作答质量为 0（不计证据），自评题难度未知。"""
+    method = str(result.get('method') or '')
+    if not str(answer or '').strip() and not str(self_rating or '').strip():
+        return mm.Evidence(score=0.0, quality=0.0, difficulty=None,
+                           kind=mm.KIND_SELF if method == 'self-rating' else mm.KIND_GRADED)
+    difficulty = None if method == 'self-rating' else mm.infer_difficulty(item)
+    return mm.evidence_of(float(result.get('score') or 0.0), method, difficulty)
+
+
 def _append_history(state: dict, knowledge: str, value: float, source: str, today: date, at: str,
-                    previous: float | None):
+                    previous: float | None, detail: dict | None = None):
     points = state['masteryHistory'].setdefault(knowledge, [])
     if not isinstance(points, list):
         points = state['masteryHistory'][knowledge] = []
@@ -660,8 +675,13 @@ def _append_history(state: dict, knowledge: str, value: float, source: str, toda
         base = points[-2]['value'] if len(points) > 1 else None
         points[-1].update(value=value, at=at,
                           delta=round(value - base, 2) if isinstance(base, (int, float)) else 0.0)
+        if detail:
+            points[-1].update(mm.merge_detail(points[-1], detail))
     else:
-        points.append({'date': today.isoformat(), 'at': at, 'value': value, 'source': source, 'delta': delta})
+        point = {'date': today.isoformat(), 'at': at, 'value': value, 'source': source, 'delta': delta}
+        if detail:
+            point.update(detail)
+        points.append(point)
     if len(points) > MAX_HISTORY_POINTS:
         del points[:-MAX_HISTORY_POINTS]
 
@@ -774,22 +794,29 @@ def _sync_memories(state: dict, progress: dict, mistakes: list[dict], today: dat
     return changed
 
 
-def _apply_mastery(root, state: dict, progress: dict, updates: dict[str, tuple[float, str]],
+def _apply_mastery(root, state: dict, progress: dict, updates: dict[str, tuple[list, str]],
                    today: date, now: datetime | None) -> dict[str, dict]:
-    """Blend observations into progress mastery, record history and persist through the archive."""
+    """Blend per-item evidence into progress mastery, record history and persist through the archive.
+
+    ``updates`` maps a knowledge point to its per-item evidence and the history source. A knowledge
+    point whose evidence is all blank is skipped: no mastery change and no history point.
+    """
     at = _stamp(now)
     blended: dict[str, float] = {}
     report: dict[str, dict] = {}
-    for knowledge, (score, source) in updates.items():
+    for knowledge, (evidence, source) in updates.items():
         knowledge = str(knowledge).strip()[:MAX_KNOWLEDGE]
         if not knowledge:
             continue
+        evidence = [item for item in evidence if item.quality > 0]
+        if not evidence:
+            continue
         before = _current_mastery(progress, state, knowledge)
-        if before is None:
-            after = round(_clamp(score * FIRST_OBSERVATION_FACTOR, 0.0, 1.0), 2)
-        else:
-            after = round(_clamp((1 - MASTERY_NEW_WEIGHT) * before + MASTERY_NEW_WEIGHT * score, 0.0, 1.0), 2)
-        _append_history(state, knowledge, after, source, today, at, before)
+        prior = _confidence(state, knowledge, today, before)
+        result = mm.update(prior['theta'], prior['info'], evidence)
+        after = round(_clamp(result['value'], 0.0, 1.0), 2)
+        detail = mm.point_detail(evidence, mm.logit(after), result['info'])
+        _append_history(state, knowledge, after, source, today, at, before, detail)
         blended[knowledge] = after
         report[knowledge] = {'knowledge': knowledge, 'before': before, 'after': after,
                              'delta': round(after - before, 2) if before is not None else 0.0,
@@ -1091,7 +1118,8 @@ def complete_review(root, item_id: str, rating: str, now: datetime | None = None
             source = '无提示回忆'
         else:
             raise CoachError('复习条目无效，请刷新后重试。')
-        report = _apply_mastery(root, state, progress, {knowledge: (score, source)}, today, now)
+        evidence = [mm.evidence_of(score, 'self-rating', None)]
+        report = _apply_mastery(root, state, progress, {knowledge: (evidence, source)}, today, now)
         plan, plan_changed = _sync_plan(root, state, progress, mistakes, today, now, save=False)
         _save_state(root, state, now)
         return {
@@ -1117,7 +1145,7 @@ def complete_task(root, task_id: str, now: datetime | None = None) -> dict:
         if task.get('status') != 'done':
             task['status'] = 'done'
             if task.get('kind') == 'learn' and task.get('knowledge'):
-                _apply_mastery(root, state, progress, {task['knowledge']: (0.45, '学习新知识')}, today, now)
+                # 「学习新知识」不产生证据：只把记忆锚点挪到今天，不写掌握度、不留历史点。
                 _expose_knowledge(state, task['knowledge'],
                                   _current_mastery(progress, state, task['knowledge']), today)
         _save_state(root, state, now)
@@ -2379,9 +2407,12 @@ def variants_submit(root, session_id: str, answers: list, now: datetime | None =
             by_id[item_id] = {'answer': str(raw.get('answer') or '')[:MAX_ANSWER],
                               'selfRating': str(raw.get('selfRating') or '').strip().lower()}
         results = []
+        evidence: list[mm.Evidence] = []
         for item in session.get('items', []):
             given = by_id.get(item['id'], {'answer': '', 'selfRating': ''})
-            results.append(_grade_item(item, given['answer'], given['selfRating']))
+            result = _grade_item(item, given['answer'], given['selfRating'])
+            results.append(result)
+            evidence.append(_evidence_for(item, result, given['answer'], given['selfRating']))
         total = len(results)
         score_points = sum(r['score'] for r in results)
         correct = sum(1 for r in results if r['correct'])
@@ -2389,7 +2420,7 @@ def variants_submit(root, session_id: str, answers: list, now: datetime | None =
         knowledge = session.get('knowledge') or '未分类'
         observation = round(score_points / total, 2) if total else 0.0
         _observe_knowledge(state, knowledge, observation, today, _current_mastery(progress, state, knowledge))
-        report = _apply_mastery(root, state, progress, {knowledge: (observation, '变式训练')}, today, now)
+        report = _apply_mastery(root, state, progress, {knowledge: (evidence, '变式训练')}, today, now)
         session.update(status='done', results=results, score=percent, correct=correct, total=total,
                        submittedAt=_stamp(now))
         if session.get('mistakeId'):
@@ -2729,21 +2760,28 @@ def retest_submit(root, retest_id: str, answers: list, now: datetime | None = No
                 by_id[item_id] = {'answer': str(raw.get('answer') or '')[:MAX_ANSWER],
                                   'selfRating': str(raw.get('selfRating') or '').strip().lower()}
         results = []
+        evidence: list[mm.Evidence] = []
         for item in retest.get('items', []):
             given = by_id.get(item['id'], {'answer': '', 'selfRating': ''})
-            results.append(_grade_item(item, given['answer'], given['selfRating']))
+            result = _grade_item(item, given['answer'], given['selfRating'])
+            results.append(result)
+            evidence.append(_evidence_for(item, result, given['answer'], given['selfRating']))
         total = len(results)
         score_points = sum(r['score'] for r in results)
         correct = sum(1 for r in results if r['correct'])
         percent = round(score_points / total * 100) if total else 0
-        # 按知识点聚合观测值。
+        # 按知识点聚合：记忆强度按全部题目的平均得分更新，掌握度只吃逐题证据。
         grouped: dict[str, list[float]] = {}
-        for result in results:
-            grouped.setdefault(result.get('knowledge') or '未分类', []).append(result['score'])
-        updates = {kp: (sum(values) / len(values), '阶段复测') for kp, values in grouped.items() if values}
-        for kp, (observation, _source) in updates.items():
+        evidence_by_kp: dict[str, list[mm.Evidence]] = {}
+        for result, item_evidence in zip(results, evidence):
+            kp = result.get('knowledge') or '未分类'
+            grouped.setdefault(kp, []).append(result['score'])
+            evidence_by_kp.setdefault(kp, []).append(item_evidence)
+        observations = {kp: sum(values) / len(values) for kp, values in grouped.items() if values}
+        for kp, observation in observations.items():
             _observe_knowledge(state, kp, observation, today, _current_mastery(progress, state, kp))
-        report = _apply_mastery(root, state, progress, updates, today, now)
+        report = _apply_mastery(root, state, progress,
+                                {kp: (evidence_by_kp[kp], '阶段复测') for kp in observations}, today, now)
         mastery_rows = [report[kp] for kp in grouped if kp in report]
         mastery_rows.sort(key=lambda row: (-(row['delta'] or 0), row['knowledge']))
         retest.update(status='done', results=results, score=percent, correct=correct, total=total,
@@ -2897,20 +2935,27 @@ def daily_submit(root, session_id: str, answers: list, now: datetime | None = No
                 by_id[item_id] = {'answer': str(raw.get('answer') or '')[:MAX_ANSWER],
                                   'selfRating': str(raw.get('selfRating') or '').strip().lower()}
         results = []
+        evidence: list[mm.Evidence] = []
         for item in session.get('items', []):
             given = by_id.get(item['id'], {'answer': '', 'selfRating': ''})
-            results.append(_grade_item(item, given['answer'], given['selfRating']))
+            result = _grade_item(item, given['answer'], given['selfRating'])
+            results.append(result)
+            evidence.append(_evidence_for(item, result, given['answer'], given['selfRating']))
         total = len(results)
         score_points = sum(r['score'] for r in results)
         correct = sum(1 for r in results if r['correct'])
         percent = round(score_points / total * 100) if total else 0
         grouped: dict[str, list[float]] = {}
-        for result in results:
-            grouped.setdefault(result.get('knowledge') or '未分类', []).append(result['score'])
-        updates = {kp: (sum(values) / len(values), DAILY_SOURCE) for kp, values in grouped.items() if values}
-        for kp, (observation, _source) in updates.items():
+        evidence_by_kp: dict[str, list[mm.Evidence]] = {}
+        for result, item_evidence in zip(results, evidence):
+            kp = result.get('knowledge') or '未分类'
+            grouped.setdefault(kp, []).append(result['score'])
+            evidence_by_kp.setdefault(kp, []).append(item_evidence)
+        observations = {kp: sum(values) / len(values) for kp, values in grouped.items() if values}
+        for kp, observation in observations.items():
             _observe_knowledge(state, kp, observation, today, _current_mastery(progress, state, kp))
-        report = _apply_mastery(root, state, progress, updates, today, now)
+        report = _apply_mastery(root, state, progress,
+                                {kp: (evidence_by_kp[kp], DAILY_SOURCE) for kp in observations}, today, now)
         mastery_rows = [report[kp] for kp in grouped if kp in report]
         mastery_rows.sort(key=lambda row: (-(row['delta'] or 0), row['knowledge']))
         schedule = [{'knowledge': kp, 'due': state['knowledge'][kp]['due'],
