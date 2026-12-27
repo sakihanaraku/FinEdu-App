@@ -726,6 +726,20 @@ def _state_for(root, progress: dict, mistakes: list[dict], today: date,
         return state
 
 
+def _record_external_mastery(state: dict, knowledge: str, value: float, today: date) -> None:
+    """档案里的掌握度被外部改了：采用新值作为 θ，按「未知难度、质量 0.6」累加一次信息量并刷新锚点日期。"""
+    points = _history(state, knowledge)
+    theta = mm.logit(value)
+    evidence = mm.evidence_of(value, 'external', None)
+    info = mm.replay(points, today)['info'] + mm.information(theta, [evidence])
+    detail = {'model': mm.MODEL_V2, 'items': 0, 'selfItems': 0, 'quality': round(evidence.quality, 2),
+              'difficulty': None, 'bands': {'easy': 0, 'medium': 0, 'hard': 0, 'unknown': 0},
+              **mm.point_fields(theta, info)}
+    _append_history(state, knowledge, value, '学习档案', today, _stamp(),
+                    points[-1]['value'] if points else None, detail)
+
+
+
 def _sync_memories(state: dict, progress: dict, mistakes: list[dict], today: date) -> bool:
     """Give every knowledge point and mistake a memory record and fold in outside observations.
 
@@ -779,6 +793,7 @@ def _sync_memories(state: dict, progress: dict, mistakes: list[dict], today: dat
             record['knowledge'] = name
             record['lastMastery'] = value
             state['knowledge'][name] = record
+            _record_external_mastery(state, name, value, today)
             changed = True
     for row in mistakes:
         entry = state['reviews'].get(row['id'])
@@ -2540,6 +2555,24 @@ def graph_view(root, focus: str = '', subject: str = '', now: datetime | None = 
     return result
 
 
+def _evidence_summary(points: list[dict]) -> dict:
+    """历史点里的证据构成：总题数、判分题数、自评题数、难度分档与旧算法点数。"""
+    graded = self_items = legacy = 0
+    bands = {'easy': 0, 'medium': 0, 'hard': 0, 'unknown': 0}
+    for point in points:
+        if point.get('model') != mm.MODEL_V2:
+            legacy += 1
+            continue
+        graded += int(point.get('items') or 0)
+        self_items += int(point.get('selfItems') or 0)
+        point_bands = point.get('bands')
+        if isinstance(point_bands, dict):
+            for name in bands:
+                bands[name] += int(point_bands.get(name) or 0)
+    return {'total': graded + self_items, 'graded': graded, 'self': self_items, 'bands': bands, 'legacy': legacy}
+
+
+
 def mastery_history(root, now: datetime | None = None) -> dict:
     today = _today(now)
     progress, mistakes = _read_study(root)
@@ -2558,7 +2591,9 @@ def mastery_history(root, now: datetime | None = None) -> dict:
             previous = points[-1]['value'] if points else None
             points.append({'date': today.isoformat(), 'at': _stamp(now), 'value': current,
                            'source': '学习档案', 'delta': round(current - previous, 2) if previous is not None else 0.0})
+        trace = mm.replay(points, today)['trace']
         points = points[-30:]
+        trace = trace[-len(points):]
         cutoff = today - timedelta(days=7)
         base = None
         for point in points:
@@ -2571,11 +2606,20 @@ def mastery_history(root, now: datetime | None = None) -> dict:
             base = points[0]['value'] if points else current
         change = round(current - base, 2)
         trend = 'up' if change >= 0.03 else ('down' if change <= -0.03 else 'flat')
+        confidence = _confidence(state, name, today, current)
+        for index, point in enumerate(points):
+            point['model'] = str(point.get('model') or '')
+            if point['model'] == mm.MODEL_V2 and isinstance(point.get('low'), (int, float)):
+                continue
+            low, high = mm.interval(mm.logit(point['value']), mm.sigma_of(trace[index]))
+            point['low'], point['high'] = round(low, 3), round(high, 3)
         series.append({
             'knowledge': name, 'current': current, 'status': _status_of(current),
             'statusLabel': STATUS_LABELS[_status_of(current)],
             'change7d': change, 'trend': trend, 'points': points,
             'subject': _CONCEPTS[name].subject if name in _CONCEPTS else _SUBJECT_FALLBACK,
+            'interval': [confidence['low'], confidence['high']], 'confidence': confidence['confidence'],
+            'sigma': confidence['sigma'], 'info': confidence['info'], 'evidence': _evidence_summary(points),
         })
     series.sort(key=lambda row: (-abs(row['change7d']), -row['current'], row['knowledge']))
     return {'series': series, 'updatedAt': state.get('updatedAt', ''), 'date': today.isoformat()}

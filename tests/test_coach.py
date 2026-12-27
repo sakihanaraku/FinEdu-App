@@ -1065,5 +1065,66 @@ class CoachMasteryEvidenceTests(unittest.TestCase):
             self.assertGreater(same_day[0]['info'], 0.0)
 
 
+class CoachExternalMasteryTests(unittest.TestCase):
+    def test_external_mastery_write_adds_v2_point_and_information(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            _seed(root)
+            lc.forgetting_view(root, now=_dt('2026-12-25', 9))  # 先让教练看见档案
+            study.apply_study_ops(root, [{'op': 'progress', 'mastery': {'公式法': 0.9}}])
+            lc.forgetting_view(root, now=_dt('2026-12-26', 9))
+            points = lc._load_state(root)['masteryHistory']['公式法']
+            self.assertEqual(points[-1]['source'], '学习档案')
+            self.assertEqual(points[-1]['model'], 'v2')
+            self.assertEqual(points[-1]['value'], 0.9)
+            self.assertEqual(points[-1]['items'], 0)
+            self.assertEqual(points[-1]['selfItems'], 0)
+            self.assertIsNone(points[-1]['difficulty'])
+            self.assertAlmostEqual(points[-1]['quality'], 0.48)
+            self.assertGreater(points[-1]['info'], 0.0)
+            self.assertLessEqual(points[-1]['low'], 0.9)
+            self.assertGreaterEqual(points[-1]['high'], 0.9)
+            # 再读一次不会重复记点。
+            lc.forgetting_view(root, now=_dt('2026-12-26', 10))
+            self.assertEqual(len(lc._load_state(root)['masteryHistory']['公式法']), len(points))
+
+
+class CoachHistoryOutputTests(unittest.TestCase):
+    def test_history_series_exposes_interval_confidence_and_evidence(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            _seed(root)
+            generated = lc.variants_generate(root, knowledge='负数移项', count=3, now=_dt('2026-12-25', 9))
+            session = lc._load_state(root)['variantSessions'][-1]
+            lc.variants_submit(root, generated['sessionId'],
+                               [{'id': item['id'], 'answer': item['answer']} for item in session['items']],
+                               now=_dt('2026-12-25', 9))
+            history = lc.mastery_history(root, now=_dt('2026-12-25', 10))
+            series = next(s for s in history['series'] if s['knowledge'] == '负数移项')
+            self.assertEqual(len(series['interval']), 2)
+            self.assertLessEqual(series['interval'][0], series['current'])
+            self.assertGreaterEqual(series['interval'][1], series['current'])
+            self.assertIn(series['confidence'], ('high', 'medium', 'low'))
+            self.assertGreater(series['sigma'], 0.0)
+            self.assertGreaterEqual(series['info'], 0.0)
+            self.assertEqual(series['evidence']['graded'], 3)
+            self.assertEqual(series['evidence']['total'], 3)
+            self.assertEqual(series['evidence']['self'], 0)
+            self.assertEqual(series['evidence']['legacy'], 1)  # 档案种子点
+            self.assertEqual(sum(series['evidence']['bands'].values()), 3)
+            last = series['points'][-1]
+            self.assertEqual(last['model'], 'v2')
+            self.assertIn('difficulty', last)
+            self.assertIn('quality', last)
+            self.assertIn('items', last)
+            self.assertLessEqual(last['low'], last['value'])
+            self.assertGreaterEqual(last['high'], last['value'])
+            first = series['points'][0]
+            self.assertEqual(first['model'], '')
+            # 旧点也给出区间端点，折线图的区间带才连续。
+            self.assertLessEqual(first['low'], first['value'])
+            self.assertGreaterEqual(first['high'], first['value'])
+
+
 if __name__ == '__main__':
     unittest.main()
