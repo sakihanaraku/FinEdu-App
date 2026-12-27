@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+from datetime import date
 import math
 import re
 from typing import NamedTuple
@@ -347,3 +348,91 @@ def merge_detail(old: dict, new: dict) -> dict:
             'difficulty': round(difficulty, 2) if isinstance(difficulty, (int, float)) else None,
             'bands': bands, 'info': new.get('info'), 'sigma': new.get('sigma'),
             'low': new.get('low'), 'high': new.get('high')}
+
+
+# --------------------------------------------------------------------------- legacy points & replay
+
+LEGACY_NEW_WEIGHT = 0.3
+LEGACY_SOURCES_SELF = frozenset({'错题复习', '无提示回忆'})
+LEGACY_SOURCES_GRADED = frozenset({'变式训练', '阶段复测', '遗忘复习'})
+LEGACY_SOURCE_ARCHIVE = '学习档案'
+LEGACY_QUALITY_SELF = 0.5
+LEGACY_QUALITY_GRADED = 0.9
+LEGACY_QUALITY_ARCHIVE = 0.6
+
+
+def legacy_score(value: float, delta: float) -> float:
+    """反解旧算法当时的观测得分：s = clamp((value − 0.7 · before) / 0.3)，before = value − delta。"""
+    before = float(value) - float(delta or 0.0)
+    return clamp((float(value) - (1 - LEGACY_NEW_WEIGHT) * before) / LEGACY_NEW_WEIGHT)
+
+
+def legacy_quality(source: str) -> float:
+    """旧点按来源映射证据质量：自评 0.5、判分 0.9、学习档案 0.6；其余（含「学习新知识」）不产生证据。"""
+    if source in LEGACY_SOURCES_SELF:
+        return LEGACY_QUALITY_SELF
+    if source in LEGACY_SOURCES_GRADED:
+        return LEGACY_QUALITY_GRADED
+    if source == LEGACY_SOURCE_ARCHIVE:
+        return LEGACY_QUALITY_ARCHIVE
+    return 0.0
+
+
+def legacy_info(point: dict) -> float:
+    """一个旧历史点贡献的信息量：难度未知（质量 ×0.8），p 取更新前的掌握度。"""
+    quality = legacy_quality(str(point.get('source') or '')) * UNKNOWN_DIFFICULTY_FACTOR
+    if quality <= 0:
+        return 0.0
+    value = float(point.get('value'))
+    before = clamp(value - float(point.get('delta') or 0.0))
+    return quality * before * (1 - before)
+
+
+def _point_day(point: dict) -> date | None:
+    raw = point.get('date')
+    if not isinstance(raw, str):
+        return None
+    try:
+        return date.fromisoformat(raw[:10])
+    except ValueError:
+        return None
+
+
+def replay(points: list, today: date) -> dict:
+    """按时间顺序重放历史点，累计并老化信息量。
+
+    返回 ``info``（今天的 J）与 ``trace``（每个点之后的 J，与输入等长）。v2 点以存下来的 ``info``
+    为准；旧点按 :func:`legacy_info` 折算。历史数值不改写。缺日期的点不参与老化。
+    """
+    info = 0.0
+    trace: list[float] = []
+    last: date | None = None
+    for point in points:
+        value = point.get('value') if isinstance(point, dict) else None
+        if not isinstance(value, (int, float)) or isinstance(value, bool):
+            trace.append(info)
+            continue
+        day = _point_day(point)
+        if last is not None and day is not None:
+            info = decay(info, (day - last).days)
+        stored = point.get('info')
+        if point.get('model') == MODEL_V2 and isinstance(stored, (int, float)) and not isinstance(stored, bool):
+            info = max(0.0, float(stored))
+        else:
+            info += legacy_info(point)
+        trace.append(info)
+        if day is not None:
+            last = day
+    if last is not None:
+        info = decay(info, (today - last).days)
+    return {'info': info, 'trace': trace}
+
+
+def state_for(value: float | None, points: list, today: date) -> dict:
+    """一个知识点当前的置信状态：θ 取当前掌握度，J 由历史点重放得到。
+
+    没有掌握度也没有历史时退回先验（θ₀ = logit(0.35)、J = 0）。``trace`` 是每个点之后的 J。
+    """
+    replayed = replay(points, today)
+    theta = PRIOR_THETA if value is None else logit(value)
+    return {**snapshot(theta, replayed['info']), 'trace': replayed['trace']}

@@ -1,3 +1,4 @@
+from datetime import date, timedelta
 import unittest
 
 from backend import mastery_model as mm
@@ -233,3 +234,73 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual(merged['items'], 1)
         self.assertEqual(merged['info'], new['info'])
         self.assertAlmostEqual(merged['quality'], new['quality'])
+
+
+class LegacyTests(unittest.TestCase):
+    def test_legacy_score_inverts_the_old_blend(self):
+        # 旧算法：value = 0.7 × before + 0.3 × s，before = value − delta。
+        self.assertAlmostEqual(mm.legacy_score(0.5, 0.1), (0.5 - 0.7 * 0.4) / 0.3)
+        self.assertAlmostEqual(mm.legacy_score(0.35, 0.0), 0.35)
+        self.assertEqual(mm.legacy_score(0.0, 0.0), 0.0)
+        self.assertEqual(mm.legacy_score(1.0, 0.5), 1.0)
+
+    def test_legacy_quality_by_source(self):
+        self.assertEqual(mm.legacy_quality('错题复习'), 0.5)
+        self.assertEqual(mm.legacy_quality('无提示回忆'), 0.5)
+        self.assertEqual(mm.legacy_quality('变式训练'), 0.9)
+        self.assertEqual(mm.legacy_quality('阶段复测'), 0.9)
+        self.assertEqual(mm.legacy_quality('遗忘复习'), 0.9)
+        self.assertEqual(mm.legacy_quality('学习档案'), 0.6)
+        self.assertEqual(mm.legacy_quality('学习新知识'), 0.0)
+        self.assertEqual(mm.legacy_quality('s59'), 0.0)
+
+    def test_legacy_info_uses_unknown_difficulty_and_prior_mastery(self):
+        point = {'date': '2026-12-01', 'value': 0.6, 'source': '错题复习', 'delta': 0.1}
+        # 质量 0.5 × 0.8 = 0.4，p 取更新前的掌握度 0.5。
+        self.assertAlmostEqual(mm.legacy_info(point), 0.4 * 0.5 * 0.5)
+        self.assertEqual(mm.legacy_info({'value': 0.6, 'source': '学习新知识', 'delta': 0.1}), 0.0)
+
+
+class ReplayTests(unittest.TestCase):
+    def test_replay_accumulates_and_ages(self):
+        points = [
+            {'date': '2026-12-01', 'value': 0.5, 'source': '学习档案', 'delta': 0.0},
+            {'date': '2026-12-11', 'value': 0.6, 'source': '错题复习', 'delta': 0.1},
+        ]
+        result = mm.replay(points, date(2026, 12, 11))
+        first = 0.48 * 0.5 * 0.5
+        second = mm.decay(first, 10) + 0.4 * 0.5 * 0.5
+        self.assertAlmostEqual(result['trace'][0], first)
+        self.assertAlmostEqual(result['trace'][1], second)
+        self.assertAlmostEqual(result['info'], second)
+
+    def test_replay_prefers_stored_v2_information(self):
+        points = [
+            {'date': '2026-12-01', 'value': 0.5, 'source': '学习档案', 'delta': 0.0},
+            {'date': '2026-12-02', 'value': 0.55, 'source': '变式训练', 'delta': 0.05,
+             'model': 'v2', 'info': 1.25},
+        ]
+        same_day = mm.replay(points, date(2026, 12, 2))
+        self.assertAlmostEqual(same_day['trace'][1], 1.25)
+        self.assertAlmostEqual(same_day['info'], 1.25)
+        later = mm.replay(points, date(2026, 12, 2) + timedelta(days=45))
+        self.assertAlmostEqual(later['info'], 1.25 / 2)
+
+    def test_replay_ignores_broken_points(self):
+        points = [None, 'x', {'value': 'oops'},
+                  {'date': 'not-a-date', 'value': 0.5, 'source': '学习档案', 'delta': 0}]
+        result = mm.replay(points, date(2026, 12, 27))
+        self.assertEqual(len(result['trace']), 4)
+        self.assertGreaterEqual(result['info'], 0.0)
+
+    def test_state_for_uses_prior_without_evidence(self):
+        empty = mm.state_for(None, [], date(2026, 12, 27))
+        self.assertAlmostEqual(empty['theta'], mm.PRIOR_THETA)
+        self.assertAlmostEqual(empty['sigma'], mm.PRIOR_SIGMA)
+        self.assertAlmostEqual(empty['uncertainty'], 1.0)
+        self.assertEqual(empty['confidence'], 'low')
+        self.assertEqual(empty['trace'], [])
+        known = mm.state_for(0.8, [], date(2026, 12, 27))
+        self.assertAlmostEqual(known['value'], 0.8)
+        self.assertLess(known['low'], 0.8)
+        self.assertGreater(known['high'], 0.8)
