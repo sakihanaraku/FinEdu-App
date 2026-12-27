@@ -781,6 +781,11 @@ public partial class CoachHomeView : UserControl
 
         var right = new StackPanel { VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Right };
         right.Children.Add(Txt(Math.Round(series.Current * 100) + "%", 20, InkBrush, semibold: true));
+        if (series.Interval is { Length: 2 })
+            right.Children.Add(Txt($"{Math.Round(series.Interval[0] * 100)}–{Math.Round(series.Interval[1] * 100)}%",
+                11.5, MutedBrush, margin: new Thickness(0, 2, 0, 0)));
+        right.Children.Add(Chip(ConfidenceLabel(series.Confidence), ConfidenceBg(series.Confidence),
+            ConfidenceInk(series.Confidence), new Thickness(0, 4, 0, 0)));
         var (arrow, color, text) = series.Trend switch
         {
             "up" => ("▲", GreenBrush, $"+{Math.Round(series.Change7d * 100)}%"),
@@ -793,7 +798,13 @@ public partial class CoachHomeView : UserControl
         right.Children.Add(deltaRow);
         Grid.SetColumn(right, 2);
         grid.Children.Add(right);
-        card.Child = grid;
+
+        var stack = new StackPanel();
+        stack.Children.Add(grid);
+        var evidence = EvidenceLine(series.Evidence);
+        if (evidence.Length > 0)
+            stack.Children.Add(Txt(evidence, 12, MutedBrush, wrap: true, margin: new Thickness(0, 6, 0, 0)));
+        card.Child = stack;
         return card;
     }
 
@@ -802,32 +813,66 @@ public partial class CoachHomeView : UserControl
         const double width = 220, height = 38, padX = 5, padY = 5;
         var canvas = new Canvas { Width = width, Height = height, Background = Brushes.Transparent, ClipToBounds = false };
         if (points.Length == 0) return canvas;
+        double X(int i) => points.Length == 1 ? width / 2 : padX + (width - padX * 2) * i / (points.Length - 1);
+        double Y(double value) => height - padY - Math.Clamp(value, 0, 1) * (height - padY * 2);
+
+        // 半透明区间带：上沿 high、下沿 low。
+        var bandFill = new SolidColorBrush(((SolidColorBrush)TealBrush).Color) { Opacity = 0.18 };
+        var band = new Polygon { Fill = bandFill };
+        for (var i = 0; i < points.Length; i++) band.Points.Add(new Point(X(i), Y(points[i].High)));
+        for (var i = points.Length - 1; i >= 0; i--) band.Points.Add(new Point(X(i), Y(points[i].Low)));
+        canvas.Children.Add(band);
+
         var line = new Polyline { Stroke = TealBrush, StrokeThickness = 2, StrokeLineJoin = PenLineJoin.Round };
-        for (var i = 0; i < points.Length; i++)
-        {
-            var x = points.Length == 1 ? width / 2 : padX + (width - padX * 2) * i / (points.Length - 1);
-            var y = height - padY - Math.Clamp(points[i].Value, 0, 1) * (height - padY * 2);
-            line.Points.Add(new Point(x, y));
-        }
+        for (var i = 0; i < points.Length; i++) line.Points.Add(new Point(X(i), Y(points[i].Value)));
         canvas.Children.Add(line);
         for (var i = 0; i < points.Length; i++)
         {
-            var x = points.Length == 1 ? width / 2 : padX + (width - padX * 2) * i / (points.Length - 1);
-            var y = height - padY - Math.Clamp(points[i].Value, 0, 1) * (height - padY * 2);
+            var legacy = points[i].Model != "v2";
+            var last = i == points.Length - 1;
             var dot = new Ellipse
             {
-                Width = i == points.Length - 1 ? 7 : 4,
-                Height = i == points.Length - 1 ? 7 : 4,
-                Fill = i == points.Length - 1 ? TealBrush : Brushes.White,
+                Width = last ? 7 : 4,
+                Height = last ? 7 : 4,
+                Fill = legacy ? Brushes.Transparent : (last ? TealBrush : Brushes.White),
                 Stroke = TealBrush,
                 StrokeThickness = 1.4,
-                ToolTip = $"{points[i].Date} · {points[i].Source} · 掌握度 {Math.Round(points[i].Value * 100)}%",
+                ToolTip = PointTooltip(points[i]),
             };
-            Canvas.SetLeft(dot, x - dot.Width / 2);
-            Canvas.SetTop(dot, y - dot.Height / 2);
+            Canvas.SetLeft(dot, X(i) - dot.Width / 2);
+            Canvas.SetTop(dot, Y(points[i].Value) - dot.Height / 2);
             canvas.Children.Add(dot);
         }
         return canvas;
+    }
+
+    private static string PointTooltip(CoachHistoryPoint point)
+    {
+        var head = $"{point.Date} · {point.Source} · 掌握度 {Math.Round(point.Value * 100)}%";
+        if (point.Model != "v2") return head + " · 旧算法";
+        var difficulty = point.Difficulty is double value ? DifficultyLabel(value) : "难度未知";
+        var count = point.Items > 0 ? $"{point.Items} 题" : point.Source == "学习档案" ? "档案更新" : "自评";
+        return $"{head} · {difficulty} · {count} · 证据质量 {Math.Round((point.Quality ?? 0) * 100)}%";
+    }
+
+    private static string EvidenceLine(CoachEvidence? evidence)
+    {
+        if (evidence == null) return "";
+        var parts = new List<string>();
+        if (evidence.Graded > 0)
+        {
+            var bits = new List<string>();
+            if (evidence.Bands != null)
+            {
+                if (evidence.Bands.Hard > 0) bits.Add($"挑战 {evidence.Bands.Hard}");
+                if (evidence.Bands.Medium > 0) bits.Add($"中档 {evidence.Bands.Medium}");
+                if (evidence.Bands.Easy > 0) bits.Add($"基础 {evidence.Bands.Easy}");
+            }
+            parts.Add(bits.Count > 0 ? $"判分 {evidence.Graded} 题（{string.Join(" / ", bits)}）" : $"判分 {evidence.Graded} 题");
+        }
+        if (evidence.Self > 0) parts.Add($"自评 {evidence.Self} 次");
+        if (evidence.Legacy > 0) parts.Add($"旧算法 {evidence.Legacy} 次");
+        return string.Join(" · ", parts);
     }
 
     private void RenderRisk()
@@ -852,6 +897,7 @@ public partial class CoachHomeView : UserControl
         head.Children.Add(Txt(item.Title, 14.5, InkBrush, semibold: true));
         head.Children.Add(Chip("风险 " + RiskLevelLabel(item.Level), RiskBg(item.Risk), RiskInk(item.Risk), new Thickness(8, 0, 0, 0)));
         head.Children.Add(Chip(Math.Round(item.Risk * 100) + "%", "#EEF1F2", "#5B727B", new Thickness(6, 0, 0, 0)));
+        head.Children.Add(Chip(ConfidenceLabel(item.Confidence), ConfidenceBg(item.Confidence), ConfidenceInk(item.Confidence), new Thickness(6, 0, 0, 0)));
         stack.Children.Add(head);
         stack.Children.Add(Txt(item.Reason, 12.5, MutedBrush, wrap: true, margin: new Thickness(0, 5, 0, 0)));
         if (item.Due.Length > 0)
@@ -2286,6 +2332,20 @@ public partial class CoachHomeView : UserControl
     private static Brush RiskBg(double risk) => risk >= 0.65 ? WarnSoft : risk >= 0.4 ? AmberBrush : GreenSoft;
     private static Brush RiskInk(double risk) => risk >= 0.65 ? WarnBrush : risk >= 0.4 ? AmberInk : GreenBrush;
     private static string RiskLevelLabel(string level) => level switch { "high" => "高", "medium" => "中", _ => "低" };
+    private static string ConfidenceLabel(string confidence) => confidence switch
+    {
+        "high" => "置信 高", "medium" => "置信 中", _ => "置信 低",
+    };
+    private static string ConfidenceBg(string confidence) => confidence switch
+    {
+        "high" => "#E8F5EE", "medium" => "#FDF3DE", _ => "#EEF1F2",
+    };
+    private static string ConfidenceInk(string confidence) => confidence switch
+    {
+        "high" => "#1F6B45", "medium" => "#8A5A00", _ => "#5B727B",
+    };
+    private static string DifficultyLabel(double difficulty) =>
+        difficulty < 0.35 ? "基础" : difficulty <= 0.65 ? "中档" : "挑战";
     private static Brush StatusBg(string status) => status switch
     {
         "mastered" => GreenSoft,

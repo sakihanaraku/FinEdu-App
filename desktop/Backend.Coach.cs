@@ -49,14 +49,21 @@ internal record CoachGraphSubject(string Name, string Title, string Description,
     int Learned = 0, int Mistakes = 0);
 internal record CoachGraph(CoachGraphNode[] Nodes, CoachGraphEdge[] Edges, string Focus,
     CoachTraceItem[] Trace, string Advice, string Subject = "", CoachGraphSubject[]? Subjects = null);
-internal record CoachHistoryPoint(string Date, string At, double Value, string Source, double Delta);
+internal record CoachHistoryPoint(string Date, string At, double Value, string Source, double Delta,
+    string Model = "", double? Difficulty = null, double? Quality = null, int Items = 0,
+    double Low = 0, double High = 0);
+internal record CoachEvidenceBands(int Easy, int Medium, int Hard, int Unknown);
+internal record CoachEvidence(int Total, int Graded, int Self, CoachEvidenceBands? Bands, int Legacy = 0);
 internal record CoachHistorySeries(string Knowledge, double Current, string Status, string StatusLabel,
-    double Change7d, string Trend, CoachHistoryPoint[] Points, string Subject);
+    double Change7d, string Trend, CoachHistoryPoint[] Points, string Subject,
+    double[]? Interval = null, string Confidence = "", double Sigma = 0, double Info = 0,
+    CoachEvidence? Evidence = null);
 internal record CoachHistory(CoachHistorySeries[] Series, string UpdatedAt, string Date);
 internal record CoachRiskItem(string Id, string Kind, string Title, string Knowledge, double? Mastery,
     string Status, string StatusLabel, int MistakeCount, int DueMistakes, string NextReview,
     string LastStudied, string Subject, double Risk, string Level, double Retention, int DaysSince,
-    double Stability, string Reason, string Due = "", int Interval = 0);
+    double Stability, string Reason, string Due = "", int Interval = 0, string Confidence = "",
+    double[]? ConfidenceInterval = null);
 internal record CoachRiskSummary(int High, int Medium, int Low);
 internal record CoachForgetting(CoachRiskItem[] Items, CoachRiskSummary Summary, string UpdatedAt);
 internal record CoachRetestSummary(string Id, string Date, string[] Scope, int Score, int Correct, int Total,
