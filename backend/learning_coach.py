@@ -54,6 +54,8 @@ RATING_SCORE = {'again': 0.2, 'hard': 0.5, 'good': 0.8, 'easy': 1.0}
 
 RISK_HIGH = fc.RISK_HIGH
 RISK_MEDIUM = fc.RISK_MEDIUM
+# 遗忘风险里「不确定度」的权重：risk = 1 − R + RISK_UNCERTAINTY × u。
+RISK_UNCERTAINTY = 0.25
 RISK_LABELS = {'high': '高', 'medium': '中', 'low': '低'}
 
 DEFAULT_MINUTES = 32
@@ -903,9 +905,17 @@ def _expose_knowledge(state: dict, knowledge: str, mastery: float | None, today:
     return memory
 
 
-def _risk_for(mastery: float | None, mistakes: list[dict], memory: dict, today: date) -> dict:
-    """What the forgetting curve says about one knowledge point today, plus a readable reason."""
+def _risk_for(mastery: float | None, mistakes: list[dict], memory: dict, today: date,
+              uncertainty: float = 0.0) -> dict:
+    """What the forgetting curve says about one knowledge point today, plus a readable reason.
+
+    ``uncertainty`` is the mastery model's u (1 = no evidence yet). It lifts the risk a little, so
+    knowledge we know nothing about is not treated as safely remembered.
+    """
     info = fc.predict(memory, today)
+    base = 1 - fc.retention(memory['stability'], info['daysSince'])
+    risk = round(_clamp(base + RISK_UNCERTAINTY * _clamp(uncertainty, 0.0, 1.0), 0.0, 1.0), 2)
+    info = {**info, 'risk': risk, 'level': fc.risk_level(risk)}
     reasons = ['今天刚复习过' if info['daysSince'] == 0 else f"已 {info['daysSince']} 天未复习"]
     reasons.append(f"保留率 {round(info['retention'] * 100)}%")
     reasons.append(f"记忆强度 {info['stability']} 天")
@@ -946,8 +956,10 @@ def _risk_rows(progress: dict, state: dict, mistakes: list[dict], today: date) -
         hist = _history(state, knowledge)
         kp_mistakes = by_kp.get(knowledge, [])
         memory = _kp_memory(state, knowledge, today, mastery)
-        info = _risk_for(mastery, kp_mistakes, memory, today)
-        exact = 1 - fc.retention(memory['stability'], info['daysSince'])
+        confidence = _confidence(state, knowledge, today, mastery)
+        info = _risk_for(mastery, kp_mistakes, memory, today, confidence['uncertainty'])
+        exact = (1 - fc.retention(memory['stability'], info['daysSince'])
+                 + RISK_UNCERTAINTY * confidence['uncertainty'])
         ranked.append((exact, {
             'id': f'kp:{knowledge}', 'kind': 'knowledge', 'title': knowledge, 'knowledge': knowledge,
             'mastery': mastery, 'status': _status_of(mastery), 'statusLabel': STATUS_LABELS[_status_of(mastery)],
@@ -956,6 +968,8 @@ def _risk_rows(progress: dict, state: dict, mistakes: list[dict], today: date) -
             'nextReview': memory['due'], 'lastStudied': (hist[-1]['date'] if hist else ''),
             'subject': _CONCEPTS[knowledge].subject if knowledge in _CONCEPTS else _SUBJECT_FALLBACK,
             **info,
+            'confidence': confidence['confidence'],
+            'confidenceInterval': [confidence['low'], confidence['high']],
         }))
     ranked.sort(key=lambda item: (-item[0], item[1]['knowledge']))
     return [row for _exact, row in ranked]
@@ -2494,7 +2508,9 @@ def graph_view(root, focus: str = '', subject: str = '', now: datetime | None = 
         value = mastery.get(name)
         hist = _history(state, name)
         kp_mistakes = by_kp.get(name, [])
-        info = _risk_for(value, kp_mistakes, _kp_memory(state, name, today, value), today)
+        confidence = _confidence(state, name, today, value)
+        info = _risk_for(value, kp_mistakes, _kp_memory(state, name, today, value), today,
+                         confidence['uncertainty'])
         has_data = value is not None or bool(hist) or bool(kp_mistakes)
         all_nodes.append({
             'id': name, 'name': name, 'subject': concept.subject if concept else _SUBJECT_FALLBACK,
@@ -2708,7 +2724,8 @@ def _retest_scope(progress: dict, state: dict, mistakes: list[dict], today: date
     candidates: list[tuple[float, str]] = []
     for name in set(mastery) | set(by_kp):
         value = mastery.get(name, 0.35)
-        score = (1 - value) + 0.15 * min(len(by_kp.get(name, [])), 3)
+        uncertainty = _confidence(state, name, today, mastery.get(name))['uncertainty']
+        score = (1 - value) + 0.15 * min(len(by_kp.get(name, [])), 3) + RISK_UNCERTAINTY * uncertainty
         if value >= MASTERED:
             score -= 0.25
         candidates.append((score, name))

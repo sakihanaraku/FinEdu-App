@@ -141,21 +141,24 @@ class CoachPlanTests(unittest.TestCase):
 
 
 class CoachQueueTests(unittest.TestCase):
-    def test_queue_orders_due_mistakes_before_risky_knowledge(self):
+    def test_queue_lists_due_mistakes_and_risky_knowledge(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             _seed(root)
             queue = lc.review_queue(root, now=_dt('2026-12-25', 9))
-            self.assertGreaterEqual(len(queue['items']), 2)
-            first = queue['items'][0]
-            self.assertEqual(first['kind'], 'mistake')
-            self.assertTrue(first['dueToday'])
-            self.assertEqual(first['correctAnswer'], 'x = 4')
+            self.assertGreaterEqual(len(queue['items']), 3)
             due_mistakes = [item for item in queue['items'] if item['kind'] == 'mistake' and item['dueToday']]
             self.assertEqual(len(due_mistakes), 2)
+            self.assertEqual({item['correctAnswer'] for item in due_mistakes}, {'x = 4', 'x = 3'})
             ids = [item['id'] for item in queue['items']]
             self.assertIn('kp:负数移项', ids)
+            self.assertIn('mistake:001', ids)
+            self.assertIn('mistake:002', ids)
             self.assertTrue(all('reason' in item for item in queue['items']))
+            # 队列按优先级降序；知识点条目的风险含不确定度，这里排到了到期错题前面。
+            priorities = [item['priority'] for item in queue['items']]
+            self.assertEqual(priorities, sorted(priorities, reverse=True))
+            self.assertEqual(queue['items'][0]['id'], 'kp:负数移项')
 
     def test_complete_review_updates_schedule_archive_and_mastery(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -240,9 +243,11 @@ class CoachRiskHistoryTests(unittest.TestCase):
             _seed(root)
             before = lc.forgetting_view(root, now=_dt('2026-12-25', 9))
             row = next(r for r in before['items'] if r['title'] == '负数移项')
-            # 昨天刚练过：保留率 72%，风险还低；六天没碰之后才会高。
+            # 昨天刚练过：保留率 72%；档案里只有一条种子记录，不确定度接近 1，风险升到「中」。
             self.assertEqual(row['retention'], 0.72)
-            self.assertEqual(row['level'], 'low')
+            self.assertEqual(row['level'], 'medium')
+            self.assertEqual(row['confidence'], 'low')
+            self.assertEqual(len(row['confidenceInterval']), 2)
             later = lc.forgetting_view(root, now=_dt('2026-12-30', 9))
             later_row = next(r for r in later['items'] if r['title'] == '负数移项')
             self.assertGreater(later_row['risk'], row['risk'])
@@ -1124,6 +1129,54 @@ class CoachHistoryOutputTests(unittest.TestCase):
             # 旧点也给出区间端点，折线图的区间带才连续。
             self.assertLessEqual(first['low'], first['value'])
             self.assertGreaterEqual(first['high'], first['value'])
+
+
+class CoachRiskConfidenceTests(unittest.TestCase):
+    def test_risk_rows_expose_confidence_interval_and_keep_order(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            _seed(root)
+            view = lc.forgetting_view(root, now=_dt('2026-12-25', 9))
+            row = next(r for r in view['items'] if r['title'] == '负数移项')
+            self.assertEqual(row['confidence'], 'low')
+            self.assertEqual(len(row['confidenceInterval']), 2)
+            self.assertLessEqual(row['confidenceInterval'][0], 0.35)
+            self.assertGreaterEqual(row['confidenceInterval'][1], 0.35)
+            # 风险 = 1 − R + 0.25 × u：只多了一条档案种子点时 u 接近 1。
+            self.assertGreater(row['risk'], 1 - row['retention'])
+            self.assertLessEqual(row['risk'], 1.0)
+            self.assertEqual([r['title'] for r in view['items'][:3]], ['负数移项', '公式法', '因式分解'])
+
+    def test_uncertainty_lifts_risk(self):
+        today = _dt('2026-12-25', 9).date()
+        memory = lc.fc.new_memory(5.0, _dt('2026-12-24', 9).date())
+        sure = lc._risk_for(0.6, [], memory, today, 0.1)
+        unsure = lc._risk_for(0.6, [], memory, today, 1.0)
+        self.assertGreater(unsure['risk'], sure['risk'])
+        self.assertAlmostEqual(unsure['risk'], round(min(1.0, 1 - sure['retention'] + 0.25), 2), delta=0.01)
+
+    def test_retest_scope_prefers_low_confidence_knowledge(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            _seed(root)
+            # 让「公式法」和「移项」掌握度相同、都没有错题，差别只在证据多少。
+            study.apply_study_ops(root, [{'op': 'progress', 'mastery': {'公式法': 0.8, '移项': 0.8}}])
+            lc.forgetting_view(root, now=_dt('2026-12-25', 9))  # 首次看见档案：建种子点
+            progress, mistakes = lc._read_study(root)
+            today = _dt('2026-12-25', 9).date()
+            point = {'date': '2026-12-25', 'at': '2026-12-25T09:00:00', 'value': 0.8, 'source': '变式训练',
+                     'delta': 0.0, 'model': 'v2', 'items': 3, 'selfItems': 0, 'quality': 0.9, 'difficulty': 0.5,
+                     'bands': {'easy': 0, 'medium': 3, 'hard': 0, 'unknown': 0},
+                     'info': 5.0, 'sigma': 0.42, 'low': 0.5, 'high': 0.85}
+            confident = lc._load_state(root)
+            confident['masteryHistory']['公式法'] = [dict(point)]
+            unsure = lc._load_state(root)
+            unsure['masteryHistory']['公式法'] = [dict(point, info=0.0)]
+            high = lc._retest_scope(progress, confident, mistakes, today, None, 9)
+            low = lc._retest_scope(progress, unsure, mistakes, today, None, 9)
+            # 证据多（u 小）的「公式法」排在「移项」后面；抹掉信息量后它排到「移项」前面。
+            self.assertGreater(high.index('公式法'), high.index('移项'))
+            self.assertLess(low.index('公式法'), low.index('移项'))
 
 
 if __name__ == '__main__':
