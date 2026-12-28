@@ -154,6 +154,47 @@
                                         <StackPanel x:Name="TodayTrendList" Margin="0,6,0,0"/>
                                     </StackPanel>
                                 </Grid>
+                                <Border Height="1" Background="{StaticResource Line}" Margin="0,14,0,10"/>
+                                <StackPanel x:Name="EvidencePanel" AutomationProperties.AutomationId="EvidencePanel">
+                                    <TextBlock Text="学习证据与更正" FontSize="14" FontWeight="SemiBold"/>
+                                    <TextBlock Style="{StaticResource CoachHint}" Margin="0,4,0,0"
+                                               Text="只记录真实作答与来源：聊天讨论只记接触，不算掌握。模型对某题的更正只是建议，先由你查看影响并确认后才会改动。"/>
+                                    <TextBlock x:Name="EvidenceSummary" Style="{StaticResource CoachHint}" Margin="0,6,0,0"
+                                               AutomationProperties.AutomationId="EvidenceSummary"/>
+                                    <TextBlock x:Name="EvidenceNotice" TextWrapping="Wrap" FontSize="12.5" Foreground="{StaticResource Teal}"
+                                               Margin="0,4,0,0" Visibility="Collapsed" AutomationProperties.AutomationId="EvidenceNotice"/>
+                                    <StackPanel x:Name="EvidenceList" Margin="0,6,0,0" AutomationProperties.AutomationId="EvidenceList"/>
+                                    <StackPanel x:Name="EvidenceCandidates" Margin="0,6,0,0" AutomationProperties.AutomationId="EvidenceCandidates"/>
+                                    <Border x:Name="EvidencePreviewPanel" Visibility="Collapsed" Background="#FFF9EC"
+                                            BorderBrush="#F0DFB4" BorderThickness="1" CornerRadius="8" Padding="12,10" Margin="0,8,0,0">
+                                        <StackPanel>
+                                            <TextBlock Text="待你确认的更正" FontSize="12.5" FontWeight="SemiBold" Foreground="#8A5A00"/>
+                                            <TextBlock x:Name="EvidencePreviewText" TextWrapping="Wrap" LineHeight="20" FontSize="12.5"
+                                                       Margin="0,4,0,0" AutomationProperties.AutomationId="EvidencePreviewText"/>
+                                            <WrapPanel Orientation="Horizontal" Margin="0,8,0,0">
+                                                <Button x:Name="EvidenceConfirmButton" Content="确认更正" Click="EvidenceConfirmClick"
+                                                        Style="{StaticResource PrimaryCompact}" Margin="0,0,8,4"
+                                                        AutomationProperties.Name="确认更正" AutomationProperties.AutomationId="EvidenceConfirm"/>
+                                                <Button x:Name="EvidenceKeepButton" Content="暂时保留原判断" Click="EvidenceKeepClick"
+                                                        Style="{StaticResource SecondaryCompact}" Margin="0,0,8,4"
+                                                        AutomationProperties.Name="暂时保留原判断" AutomationProperties.AutomationId="EvidenceKeep"/>
+                                            </WrapPanel>
+                                        </StackPanel>
+                                    </Border>
+                                </StackPanel>
+                            </StackPanel>
+
+                            <!-- 第二轮第 9 阶段：个人成长反馈（只读既有证据；跳过/忽略只写偏好，不写能力判断） -->
+                            <Border Height="1" Background="{StaticResource Line}" Margin="0,14,0,10"/>
+                            <StackPanel x:Name="GrowthPanel" AutomationProperties.AutomationId="GrowthPanel">
+                                <TextBlock Text="个人成长反馈" FontSize="14" FontWeight="SemiBold"/>
+                                <TextBlock Style="{StaticResource CoachHint}" Margin="0,4,0,0"
+                                           Text="只引用真实学习记录：任务完成度、自评、实际作答与是否使用提示分开呈现；记录不足或条件不同就不判断变化，也不按连续学习天数判断能力。验证可以跳过，提醒可以停止。"/>
+                                <TextBlock x:Name="GrowthSummary" Style="{StaticResource CoachHint}" Margin="0,6,0,0"
+                                           AutomationProperties.AutomationId="GrowthSummary"/>
+                                <TextBlock x:Name="GrowthNotice" TextWrapping="Wrap" FontSize="12.5" Foreground="{StaticResource Teal}"
+                                           Margin="0,4,0,0" Visibility="Collapsed" AutomationProperties.AutomationId="GrowthNotice"/>
+                                <StackPanel x:Name="GrowthBody" Margin="0,6,0,0" AutomationProperties.AutomationId="GrowthBody"/>
                             </StackPanel>
 
                             <!-- 智能复习队列 -->
@@ -163,19 +204,61 @@
                                 <StackPanel x:Name="QueueList"/>
                             </StackPanel>
 
-                            <!-- 知识图谱 -->
+                            <!-- 知识图谱：个人成长地图（默认）与学科知识图谱双视图 -->
                             <StackPanel x:Name="GraphPage" Visibility="Collapsed">
-                                <TextBlock Text="知识点关联与前置追溯" FontSize="21" FontWeight="Bold"/>
+                                <TextBlock Text="知识图谱" FontSize="21" FontWeight="Bold"/>
                                 <TextBlock Style="{StaticResource CoachHint}" Margin="0,6,0,8"
-                                           Text="上方按学科筛选知识点；点击任一知识点，查看它的前置知识和当前掌握度，前置有缺漏时会提示先补哪一块。"/>
-                                <WrapPanel x:Name="GraphSubjects" Margin="0,2,0,2"/>
-                                <TextBlock x:Name="GraphSubjectInfo" Style="{StaticResource CoachHint}" Margin="0,0,0,10"
-                                           Visibility="Collapsed"/>
-                                <Border Background="#FBFDFD" BorderBrush="{StaticResource Line}" BorderThickness="1"
-                                        CornerRadius="10" Padding="12,12,6,6" Margin="0,0,0,12">
-                                    <WrapPanel x:Name="GraphList"/>
-                                </Border>
-                                <StackPanel x:Name="GraphDetail"/>
+                                           Text="默认打开你的个人成长地图：只显示有真实学习记录的知识点。可切换到学科知识图谱查看完整学科列表、先修关系和详情；切换视图与浏览都不会新增学习记录，也不会请求模型。"/>
+                                <WrapPanel x:Name="GraphViewTabs" Margin="0,2,0,8">
+                                    <Button x:Name="GrowthViewPersonalButton" Content="个人成长地图" Click="GraphViewClick" Tag="personal"
+                                            Style="{StaticResource SecondaryCompact}" Margin="0,0,8,4"
+                                            AutomationProperties.Name="个人成长地图" AutomationProperties.AutomationId="GrowthView_personal"/>
+                                    <Button x:Name="GrowthViewSubjectButton" Content="学科知识图谱" Click="GraphViewClick" Tag="subject"
+                                            Style="{StaticResource SecondaryCompact}" Margin="0,0,8,4"
+                                            AutomationProperties.Name="学科知识图谱" AutomationProperties.AutomationId="GrowthView_subject"/>
+                                </WrapPanel>
+                                <StackPanel x:Name="PersonalGraphPanel" AutomationProperties.AutomationId="PersonalGraphPanel">
+                                    <TextBlock x:Name="GrowthMapSummary" Style="{StaticResource CoachHint}" Margin="0,0,0,6"
+                                               AutomationProperties.AutomationId="GrowthMapSummary"/>
+                                    <TextBlock x:Name="GrowthMapNotice" TextWrapping="Wrap" FontSize="12.5" Foreground="{StaticResource Teal}"
+                                               Margin="0,0,0,6" Visibility="Collapsed" AutomationProperties.AutomationId="GrowthMapNotice"/>
+                                    <WrapPanel x:Name="GrowthMapSubjects" Margin="0,2,0,2" AutomationProperties.AutomationId="GrowthMapSubjects"/>
+                                    <WrapPanel x:Name="GrowthMapToolbar" Margin="0,4,0,4">
+                                        <TextBlock Text="筛选知识点" VerticalAlignment="Center" FontSize="12.5"
+                                                   Foreground="{StaticResource Muted}" Margin="0,0,6,0"/>
+                                        <TextBox x:Name="GrowthQueryBox" Width="170" MinWidth="110" VerticalAlignment="Center"
+                                                 Padding="6,3" TextChanged="GrowthQueryChanged"
+                                                 AutomationProperties.Name="筛选个人成长地图知识点"
+                                                 AutomationProperties.AutomationId="GrowthQuery"/>
+                                        <Button x:Name="GrowthClearQueryButton" Content="清空筛选" Click="GrowthClearQueryClick"
+                                                Style="{StaticResource SecondaryCompact}" Margin="8,0,8,4"
+                                                AutomationProperties.Name="清空筛选" AutomationProperties.AutomationId="GrowthClearQuery"/>
+                                        <Button x:Name="GrowthRebuildButton" Content="重建地图" Click="GrowthRebuildClick"
+                                                Style="{StaticResource SecondaryCompact}" Margin="0,0,8,4"
+                                                AutomationProperties.Name="按现有证据重建个人成长地图"
+                                                AutomationProperties.AutomationId="GrowthRebuild"/>
+                                    </WrapPanel>
+                                    <Border Background="#FBFDFD" BorderBrush="{StaticResource Line}" BorderThickness="1"
+                                            CornerRadius="10" Padding="12,12,6,6" Margin="0,0,0,12">
+                                        <StackPanel x:Name="GrowthNodeList" AutomationProperties.AutomationId="GrowthNodeList"/>
+                                    </Border>
+                                    <StackPanel x:Name="GrowthNodeDetail" AutomationProperties.AutomationId="GrowthNodeDetail"/>
+                                    <StackPanel x:Name="GrowthCorrectionPanel" Margin="0,10,0,0"
+                                                AutomationProperties.AutomationId="GrowthCorrectionPanel"/>
+                                </StackPanel>
+                                <StackPanel x:Name="SubjectGraphPanel" Visibility="Collapsed" AutomationProperties.AutomationId="SubjectGraphPanel">
+                                    <TextBlock Text="知识点关联与前置追溯" FontSize="15" FontWeight="SemiBold"/>
+                                    <TextBlock Style="{StaticResource CoachHint}" Margin="0,4,0,8"
+                                               Text="上方按学科筛选知识点；点击任一知识点，查看它的前置知识和当前掌握度，前置有缺漏时会提示先补哪一块。"/>
+                                    <WrapPanel x:Name="GraphSubjects" Margin="0,2,0,2"/>
+                                    <TextBlock x:Name="GraphSubjectInfo" Style="{StaticResource CoachHint}" Margin="0,0,0,10"
+                                               Visibility="Collapsed"/>
+                                    <Border Background="#FBFDFD" BorderBrush="{StaticResource Line}" BorderThickness="1"
+                                            CornerRadius="10" Padding="12,12,6,6" Margin="0,0,0,12">
+                                        <WrapPanel x:Name="GraphList"/>
+                                    </Border>
+                                    <StackPanel x:Name="GraphDetail"/>
+                                </StackPanel>
                             </StackPanel>
 
                             <!-- 掌握度历史 -->

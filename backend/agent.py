@@ -24,6 +24,74 @@ from .workspace import BATCH, GRADE_NOTE, REPORT_ROLE, STORAGE_ERRORS, Workspace
 
 logger = logging.getLogger(__name__)
 
+
+def record_review_evidence(workspace, end, grade, *, turn_id: str = '', job_id: str = '') -> dict:
+    """第 8 阶段：评分落库后的真实副作用入口（旧 /jobs 与在线 Studio 主路径共用）。
+
+    顺序：先以 pending 状态把逐题证据登记进 Round2Store（评分轮 + 题序为稳定 key，DPAPI 加密，
+    不写明文文件）→ 写错题 Markdown（同 key 的 origin）→ 写带 refs 的薄弱点记忆 → activate
+    生效并补 links。任何一步失败都不回滚已保存成绩，pending 事件与旧档案 origin 由重启/对账
+    恢复，不重复计分也不伪造评价。
+    """
+    root = getattr(workspace, 'root', None)
+    if root is None or not isinstance(end, int):
+        return {'evidence': 0}
+    store = getattr(workspace, 'round2_store', None)
+    try:
+        from .round2 import evidence as ev
+    except Exception:
+        ev = None
+    try:
+        from . import study as study_store
+    except Exception:
+        study_store = None
+    docs: list[dict] = []
+    staged = False
+    if ev is not None:
+        try:
+            docs = ev.grading_docs(end, grade, turn_id=turn_id, job_id=job_id)
+            if docs and store is not None:
+                ev.stage_evidence(store, docs)
+                staged = True
+        except Exception:
+            docs, staged = docs if isinstance(docs, list) else [], False
+    mistake_by_origin: dict[str, str] = {}
+    if getattr(grade, 'mistakes', None):
+        try:
+            record_grade_mistakes(root, end, grade)
+        except Exception:
+            logger.warning('Could not archive the AI review mistakes to Markdown.')
+        if study_store is not None:
+            try:
+                for row in study_store._read_mistakes(study_store.archive_root(root) / 'mistakes'):
+                    if row.get('origin') and not row.get('voided'):
+                        mistake_by_origin[str(row['origin'])] = str(row.get('id'))
+            except Exception:
+                pass
+    refs_by_topic: dict[str, list[str]] = {}
+    for doc in docs:
+        if doc.get('topic'):
+            refs_by_topic.setdefault(doc['topic'], []).append(doc['id'])
+    remembered: list[dict] = []
+    if getattr(grade, 'mistakes', None):
+        try:
+            remembered = record_weaknesses(workspace, end, grade, refs_by_topic=refs_by_topic) or []
+        except Exception:
+            remembered = []
+    patches: dict[str, dict] = {}
+    for doc in docs:
+        links = dict(doc.get('links') or {})
+        links['mistakeIds'] = [mistake_by_origin[doc['id']]] if doc['id'] in mistake_by_origin else []
+        links['memoryIds'] = [m['id'] for m in remembered
+                              if m.get('topic') == doc.get('topic') and m.get('id')]
+        patches[doc['id']] = {'id': doc['id'], 'links': links}
+    if ev is not None and store is not None and docs and staged:
+        try:
+            ev.activate_evidence(store, patches, [])
+        except Exception:
+            logger.warning('Review evidence activation could not finish; it will replay later.')
+    return {'evidence': len(docs), 'memories': len(remembered), 'mistakes': len(mistake_by_origin)}
+
 ROLES = {
     'tutor': '你是耐心的学科导师。先提炼关键概念，再用例子分步解释，指出易错点，最后给一个自测问题。',
     'coach': '你是 FinEdu 的学习教练。具体知识问题先直接答疑，用例子分步解释，不强制诊断。学生想系统学习时，按「学习方法论」组织七步学习闭环（目标诊断→周计划→每日学习→主动回忆→批改归档→间隔复习→周复盘）。只依据真实作答判断掌握度，不因提问判错。',
@@ -316,6 +384,9 @@ async def upload_file(client: httpx.AsyncClient, key, attachment: AttachmentDraf
     return file_id
 
 
+EMPTY_ANSWER_ERROR = '模型未返回有效答案，请调整问题后重试。'
+
+
 async def generate(client: httpx.AsyncClient, key, mode: str, prompt: str, options: Generation,
                    history: Sequence[Mapping[str, str]] = (), *, grading=False, memory='',
                    memory_capture=False, coach='', references='', delegate=False, lesson_discussion=False,
@@ -464,7 +535,7 @@ async def generate(client: httpx.AsyncClient, key, mode: str, prompt: str, optio
     if finish_reason == 'length' and not answer:
         raise AgentError('已达到模型输出上限，请降低思考等级或缩小问题范围。')
     if not isinstance(answer, str) or not answer.strip():
-        raise AgentError('模型未返回有效答案，请调整问题后重试。')
+        raise AgentError(EMPTY_ANSWER_ERROR)
     if grading and finish_reason != 'stop':
         answer = answer.partition('\nFINEDU_GRADE:')[0]
     if finish_reason == 'length':
@@ -535,6 +606,7 @@ class PracticeJob:
     payload: dict = field(default_factory=dict, repr=False)
     workspace: Any = field(default=None, repr=False)
     result: dict | None = None
+    control: Any = field(default=None, repr=False)
 
 
 @dataclass
@@ -707,11 +779,12 @@ class Scheduler:
                history: Sequence[Mapping[str, str]] = (), *, owner=None, workspace: Workspace | None = None,
                workflow: bool = False, attachments: Sequence[AttachmentDraft] = (),
                studio: StudioJob | None = None, on_job_done: Callable[[Job], None] | None = None,
-               practice: PracticeJob | None = None) -> Job:
+               practice: PracticeJob | None = None, job_id: str | None = None) -> Job:
         self.prune()
         if sum(j.finished is None for j in self.jobs.values()) >= self.capacity:
             raise asyncio.QueueFull
-        job = Job(owner=owner, studio=studio, on_job_done=on_job_done, practice=practice)
+        job = Job(id=job_id or uuid4().hex, owner=owner, studio=studio, on_job_done=on_job_done,
+                  practice=practice)
         if workflow:
             job.steps = [WorkflowStep('main')]
         self.jobs[job.id] = job
@@ -808,11 +881,40 @@ class Scheduler:
                             final_answer += '\n\n成绩保存失败，请检查本地工作区。'
                         finally:
                             job.saving = False
-                        if end and grade.mistakes:
+                        if end and grade is not None:
                             try:
-                                await asyncio.to_thread(record_weaknesses, workspace, end, grade)
+                                # 第 8 阶段：评分后的真实副作用（错题 origin、带来源的薄弱点记忆、统一证据）
+                                await asyncio.to_thread(record_review_evidence, workspace, end, grade,
+                                                        turn_id=studio.turn_id, job_id=job.id)
                             except Exception:
-                                pass
+                                logger.warning('Review evidence hook failed; it will replay on reconcile.')
+                # 第 8 阶段：本轮聊天/追问记为“接触”证据（不计掌握）；追问里的更正候选只登记待学生预览。
+                if studio.role == 'student' and workspace is not None:
+                    try:
+                        chat_store = getattr(workspace, 'round2_store', None)
+                        if chat_store is not None:
+                            from .round2 import evidence as ev_chat
+                            target_turn_id, quote = '', ''
+                            try:
+                                # Round2Store.get_turn 返回 {'turn': view} 信封；兼容替身/旧实现直接返回 turn 的形态。
+                                raw_turn = studio.store.get_turn(studio.turn_id)
+                                turn = (raw_turn.get('turn') if isinstance(raw_turn, dict)
+                                        and isinstance(raw_turn.get('turn'), dict) else raw_turn)
+                                if isinstance(turn, dict) and turn.get('isFollowUp') and turn.get('targetTurnId'):
+                                    target_turn_id = str(turn.get('targetTurnId') or '')
+                                    user_message = turn.get('userMessage')
+                                    if isinstance(user_message, dict):
+                                        quote = str(user_message.get('quote') or '')
+                            except Exception:
+                                target_turn_id, quote = '', ''
+                            corrections = list(details.get('corrections') or []) if target_turn_id else []
+                            await asyncio.to_thread(
+                                ev_chat.record_chat_evidence, chat_store, turn_id=studio.turn_id,
+                                prompt=studio.prompt, action=studio.action, mode='studio', job_id=job.id,
+                                corrections=corrections, target_turn_id=target_turn_id,
+                                quote=quote or studio.prompt, session_id=studio.session_id)
+                    except Exception:
+                        logger.warning('Chat evidence could not be recorded; it will replay on reconcile.')
                 job.answer = final_answer
                 job.suggestion = suggestion
                 job.meta = meta
@@ -894,50 +996,56 @@ class Scheduler:
                         # 复核是加分项：模型不可用或超时不影响确定性判分结论。
                         practice.result = grader_loop.fallback(deterministic, '模型复核不可用或超时，保留确定性判分。')
                 elif practice.kind == 'variant':
-                    from . import learning_coach as coach_loop
-                    from . import variant_ai
-                    brief = practice.payload
-                    candidates: list[dict] = []
-                    # 只有数学题型有确定性验证闸门；物理、化学等概念题直接由本地模板生成自述题。
-                    ai_supported = brief.get('aiSupported', True)
-                    if ai_supported:
-                        try:
-                            prompt = variant_ai.build_prompt(brief)
-                            raw, _ = await generate(self.client, provider, 'practice', prompt, options,
-                                                    system_override=variant_ai.ROLE,
-                                                    append_suggestion=False, usage=job.usage)
-                            candidates = variant_ai.parse_candidates(raw)
-                            if not candidates:
-                                raw, _ = await generate(self.client, provider, 'practice',
-                                                        prompt + '\n\n' + variant_ai.RETRY_HINT, options,
+                    if practice.control is not None:
+                        # Round2 变式任务：授权、尝试计数、取消与结果持久化都由任务控制器负责。
+                        practice.result = await practice.control.run_variant(job, provider, options)
+                    else:
+                        from . import learning_coach as coach_loop
+                        from . import variant_ai
+                        brief = practice.payload
+                        candidates: list[dict] = []
+                        # 只有数学题型有确定性验证闸门；物理、化学等概念题直接由本地模板生成自述题。
+                        ai_supported = brief.get('aiSupported', True)
+                        if ai_supported:
+                            try:
+                                prompt = variant_ai.build_prompt(brief)
+                                raw, _ = await generate(self.client, provider, 'practice', prompt, options,
                                                         system_override=variant_ai.ROLE,
                                                         append_suggestion=False, usage=job.usage)
                                 candidates = variant_ai.parse_candidates(raw)
-                        except (AgentError, TimeoutError, httpx.TimeoutException):
-                            candidates = []  # 模型不可用时全部由本地模板补足，任务仍然成功。
-                    try:
-                        if ai_supported:
-                            practice.result = await asyncio.to_thread(
-                                coach_loop.variants_import, practice.workspace.root,
-                                mistake_id=brief.get('mistakeId', ''), knowledge=brief.get('knowledge', ''),
-                                topic=brief.get('topic', ''), error_type=brief.get('errorType', ''),
-                                candidates=candidates, count=brief.get('count', 3))
-                        else:
+                                if not candidates:
+                                    raw, _ = await generate(self.client, provider, 'practice',
+                                                            prompt + '\n\n' + variant_ai.RETRY_HINT, options,
+                                                            system_override=variant_ai.ROLE,
+                                                            append_suggestion=False, usage=job.usage)
+                                    candidates = variant_ai.parse_candidates(raw)
+                            except (AgentError, TimeoutError, httpx.TimeoutException):
+                                candidates = []  # 模型不可用时全部由本地模板补足，任务仍然成功。
+                        try:
+                            if ai_supported:
+                                practice.result = await asyncio.to_thread(
+                                    coach_loop.variants_import, practice.workspace.root,
+                                    mistake_id=brief.get('mistakeId', ''), knowledge=brief.get('knowledge', ''),
+                                    topic=brief.get('topic', ''), error_type=brief.get('errorType', ''),
+                                    candidates=candidates, count=brief.get('count', 3))
+                            else:
+                                practice.result = await asyncio.to_thread(
+                                    coach_loop.variants_generate, practice.workspace.root,
+                                    mistake_id=brief.get('mistakeId', ''), knowledge=brief.get('knowledge', ''),
+                                    topic=brief.get('topic', ''), error_type=brief.get('errorType', ''),
+                                    count=brief.get('count', 3))
+                        except Exception:
+                            logger.exception('Variant import failed; falling back to template questions.')
                             practice.result = await asyncio.to_thread(
                                 coach_loop.variants_generate, practice.workspace.root,
                                 mistake_id=brief.get('mistakeId', ''), knowledge=brief.get('knowledge', ''),
                                 topic=brief.get('topic', ''), error_type=brief.get('errorType', ''),
                                 count=brief.get('count', 3))
-                    except Exception:
-                        logger.exception('Variant import failed; falling back to template questions.')
-                        practice.result = await asyncio.to_thread(
-                            coach_loop.variants_generate, practice.workspace.root,
-                            mistake_id=brief.get('mistakeId', ''), knowledge=brief.get('knowledge', ''),
-                            topic=brief.get('topic', ''), error_type=brief.get('errorType', ''),
-                            count=brief.get('count', 3))
                 else:
                     # 先把诊断结果交给教练记忆（错题本、掌握度、薄弱点），再让教练读档案分析。
-                    handoff = await asyncio.to_thread(practice_loop.hand_off, workspace, practice.payload)
+                    handoff = await asyncio.to_thread(
+                        practice_loop.hand_off, workspace, practice.payload, run_id=job.id,
+                        round2_store=getattr(workspace, 'round2_store', None))
                     system = await asyncio.to_thread(practice_loop.build_coach_system, workspace.root)
                     prompt = practice_loop.build_coach_prompt(practice.payload, handoff)
                     raw, _ = await generate(self.client, provider, 'practice', prompt, options,
@@ -1028,6 +1136,13 @@ class Scheduler:
                 answer, model_memories = strip_memory_markers(answer)
                 # Hidden study archive ops are removed from every answer; only coach applies them.
                 answer, study_ops = strip_study_markers(answer)
+                # 第 8 阶段：模型追问里的更正候选（隐藏行始终剥离；只登记待预览候选，不改证据）。
+                correction_candidates: list[dict] = []
+                try:
+                    from .round2.evidence import strip_correction_markers
+                    answer, correction_candidates = strip_correction_markers(answer)
+                except Exception:
+                    correction_candidates = []
                 end = None
                 grade = None
                 if workspace and mode == 'review':
@@ -1051,23 +1166,32 @@ class Scheduler:
                         await asyncio.to_thread(record_model_memories, workspace, model_memories)
                     except Exception:
                         pass
-                if workspace and end and grade is not None and grade.mistakes:
-                    try:
-                        # Per-topic weaknesses are best-effort: a failure never touches the saved grade.
-                        await asyncio.to_thread(record_weaknesses, workspace, end, grade)
-                    except Exception:
-                        pass
-                if workspace and end and grade is not None and grade.mistakes:
-                    # One AI review result = one Markdown file per wrong item. The archive hook
-                    # is best-effort and finishes before the task completes so the notebook is
-                    # immediately refreshable; it never changes the saved grade or the answer.
+                if workspace and end and grade is not None:
+                    # 第 8 阶段：旧 /jobs 评分与 Studio 共用同一副作用入口（错题 origin、带来源
+                    # 的薄弱点记忆、统一证据）；失败若发生在旧档案写入前后，由 pending 事件 +
+                    # 对账重放/回填恢复，不重复计分也不回滚已保存成绩。
                     job.saving = True
                     try:
-                        await asyncio.to_thread(record_grade_mistakes, workspace.root, end, grade)
+                        await asyncio.to_thread(record_review_evidence, workspace, end, grade,
+                                                turn_id='', job_id=job.id)
                     except Exception:
-                        logger.warning('Could not archive the AI review mistakes to Markdown.')
+                        logger.warning('Review evidence hook failed; it will replay on reconcile.')
                     finally:
                         job.saving = False
+                # 第 8 阶段：本轮聊天/追问记为“接触”证据（不计掌握）；旧入口无回合指向，
+                # 更正候选只在同题对应唯一一条可信作答（或提问写明评分轮次）时可定位。
+                if workspace is not None:
+                    try:
+                        chat_store = getattr(workspace, 'round2_store', None)
+                        if chat_store is not None:
+                            from .round2 import evidence as ev_chat
+                            await asyncio.to_thread(
+                                ev_chat.record_chat_evidence, chat_store, turn_id=job.id, prompt=prompt,
+                                action=mode, mode='legacy', job_id=job.id,
+                                corrections=correction_candidates if mode == 'review' else [],
+                                target_turn_id='', quote=str(prompt or '')[:800])
+                    except Exception:
+                        logger.warning('Legacy chat evidence could not be recorded; it will replay on reconcile.')
                 if workspace and mode == 'coach' and study_ops:
                     job.saving = True
                     try:
@@ -1095,6 +1219,11 @@ class Scheduler:
                             report, _ = _strip_suggestion_safely(report)
                             report, _ = strip_memory_markers(report)
                             report, _ = strip_study_markers(report)
+                            try:
+                                from .round2.evidence import strip_correction_markers
+                                report, _ = strip_correction_markers(report)
+                            except Exception:
+                                pass
                             await asyncio.to_thread(workspace.publish, end, report)
                         except (Exception, asyncio.CancelledError):
                             # Persisted grades and the last successful report survive outages and shutdown.
@@ -1133,6 +1262,13 @@ class Scheduler:
                         job.on_job_done(job)
                     except Exception as exc:
                         job.studio_error = safe_error_text(exc, '保存失败，请稍后重试。')
+            control = getattr(job.practice, 'control', None) if job.practice is not None else None
+            if control is not None and job.state == 'cancelled':
+                try:
+                    # Idempotent: queued jobs never entered the controller, running jobs already saved it.
+                    control.on_cancelled(job)
+                except Exception:
+                    logger.exception('Could not persist the cancelled task.')
 
     async def cancel_all(self):
         await asyncio.gather(*(self.cancel(j, shutdown=True) for j in self.jobs.values() if j.task))

@@ -18,7 +18,7 @@ using FinEduTests;
 
 namespace DrawerChecks;
 
-internal static class Program
+internal static partial class Program
 {
     private const BindingFlags AnyInstance = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
     private static readonly string RepoRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", ".."));
@@ -63,6 +63,9 @@ internal static class Program
             Test("Student account also gets the file drawer toggle", () => StudentDrawerCheck(server, profile));
             Test("Delivery auto-opens the right drawer preview in a single hand-off tab", () => DeliveryPreviewChecks(server, profile));
             Test("Collapsed sidebar rail hides the filter/edit tools row", () => SidebarCollapseChecks(server, profile));
+            Test("Tabs: closing the last tab keeps the drawer open; closing active restores state; workspace re-entry reuses the tab", () => TabLifecycleChecks(server, profile));
+            Test("Drawer narrow layout: 950x660 keeps preview/input/collapse reachable without clipping", () => NarrowDrawerLayoutChecks(server, profile));
+            Test("TopBar mode stays complete and caption-safe for teacher/student across drawer states and widths", () => TopBarCaptionClearanceChecks(server, profile));
 
             shell.Close();
             app.Shutdown();
@@ -317,7 +320,7 @@ y = 2.4x + 2.8
                 new System.Windows.Point(main.DrawerToggle.ActualWidth, 0), main).X;
             Assert(Math.Abs(openDrawerLeft - openHandleRight) < 1.0 &&
                    Math.Abs(drawer.DrawerOffset.X) < 0.5 && Math.Abs(main.DrawerGlyphFlip.ScaleX + 1) < 0.05,
-                "open drawer handle rides on its inner edge and points right like mirrored left rail");
+                $"open drawer handle rides on its inner edge and points right like mirrored left rail (drawerLeft={openDrawerLeft:0.#}, handleRight={openHandleRight:0.#}, offset={drawer.DrawerOffset.X:0.#}, flip={main.DrawerGlyphFlip.ScaleX:0.##}, width={drawer.ActualWidth:0.#})");
             double openDrawerRight = openDrawerLeft + drawer.ActualWidth;
             Assert(Math.Abs(openDrawerRight - main.ActualWidth) < 1.5, "open drawer is docked to the window's right edge");
             Assert(Math.Abs(main.WorkspaceHost.Margin.Right - drawer.ActualWidth) < 1.0,

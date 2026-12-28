@@ -63,6 +63,26 @@ public partial class CoachHomeView : UserControl
     private CoachVariantSession? variantSession;
     private int variantIndex;
     private readonly Dictionary<string, (string Answer, string SelfRating)> variantAnswers = new();
+    private Round2VariantPreview? variantPreview;
+    private Round2DependencyChoices? variantChoices;
+    private Round2DependencyOption? variantOption;
+    private (string? MistakeId, string? Knowledge, string? Topic, string? ErrorType) variantSource;
+    private string variantTaskId = "";
+    private string variantWaiterId = "";
+    private bool variantBusy;
+    private bool variantCancelRequested;
+    private TextBlock? variantRunningText;
+    // 变式任务一经用户确认就开始/消费授权，离开页面只停靠不取消；完成或失败后保留结果供返回恢复。
+    private bool variantGenerationActive;
+    private bool variantPreserve;
+
+    internal Round2VariantPreview? VariantPreview => variantPreview;
+    internal Round2DependencyChoices? VariantChoices => variantChoices;
+    internal string VariantPhase { get; private set; } = "";
+    internal string VariantTaskId => variantTaskId;
+    internal string VariantWaiterId => variantWaiterId;
+    internal bool IsGenerating => variantGenerationActive;
+    internal string GeneratingLabel => "错题变式训练";
     private CoachRetestSession? retestSession;
     private int retestIndex;
     private readonly Dictionary<string, (string Answer, string SelfRating)> retestAnswers = new();
@@ -85,6 +105,10 @@ public partial class CoachHomeView : UserControl
     public event Action<string>? AskRequested;
     /// <summary>今日计划 / 掌握度发生变化，主窗口可据此刷新侧栏与欢迎区摘要。</summary>
     public event Action? Changed;
+    /// <summary>后台任务开始/结束或可取消状态变化，主窗口据此更新托盘提示与退出确认。</summary>
+    internal event Action? BackgroundChanged;
+    /// <summary>后台变式任务到达终态时通知主窗口轻提示；主动取消不触发。</summary>
+    internal event Action<string, string, bool, string, string>? TaskCompleted;
 
     public CoachHomeView()
     {
@@ -102,6 +126,16 @@ public partial class CoachHomeView : UserControl
     internal void Open(Backend backend, CancellationToken lifetime, string tab = "today",
         string? modelId = null, string? effort = null)
     {
+        if (variantPreserve && (variantGenerationActive || variantTaskId.Length > 0 || variantWaiterId.Length > 0 ||
+            VariantPhase is "running" or "question" or "error" or "cancelled" or "waiting"))
+        {
+            // 返回时恢复原任务/结果，不重新发起请求，也不重置本页已渲染的状态。
+            service = backend;
+            owner = backend.Username;
+            this.modelId = modelId;
+            this.effort = string.IsNullOrWhiteSpace(effort) ? "none" : effort;
+            return;
+        }
         closed?.Cancel();
         closed?.Dispose();
         closed = CancellationTokenSource.CreateLinkedTokenSource(lifetime);
@@ -123,6 +157,8 @@ public partial class CoachHomeView : UserControl
         graphFocus = "";
         graphSubject = "";
         busy = false;
+        ResetEvidenceState();
+        ResetGrowthState();
         ResetSession();
         HideSession();
         ErrorPanel.Visibility = Visibility.Collapsed;
@@ -139,8 +175,14 @@ public partial class CoachHomeView : UserControl
         this.effort = string.IsNullOrWhiteSpace(effort) ? "none" : effort;
     }
 
-    public void Close()
+    public void Close(bool force = false)
     {
+        if (!force && (variantGenerationActive || variantPreserve))
+        {
+            // 停靠：轮询/等待仍使用原会话令牌继续；主窗口仅隐藏本页。
+            variantPreserve = true;
+            return;
+        }
         closed?.Cancel();
         closed?.Dispose();
         closed = null;
@@ -148,9 +190,14 @@ public partial class CoachHomeView : UserControl
         sessionCts?.Dispose();
         sessionCts = null;
         loadVersion++;
+        AbandonVariantRun();
+        variantGenerationActive = false;
+        variantPreserve = false;
         service = null;
         owner = null;
         busy = false;
+        ResetEvidenceState();
+        ResetGrowthState();
         home = null;
         queue = null;
         graph = null;
@@ -210,6 +257,8 @@ public partial class CoachHomeView : UserControl
             LoadingPanel.Visibility = Visibility.Collapsed;
             ContentScroll.Visibility = Visibility.Visible;
             RenderAll();
+            _ = LoadEvidenceAsync(version);
+            _ = LoadGrowthAsync(version);
         }
         catch (OperationCanceledException) { }
         catch (AuthRequired)
@@ -243,7 +292,14 @@ public partial class CoachHomeView : UserControl
 
     private void CloseClick(object sender, RoutedEventArgs e)
     {
-        Close();
+        if (variantGenerationActive)
+        {
+            variantPreserve = true;
+        }
+        else
+        {
+            Close(force: true);
+        }
         Back?.Invoke();
     }
 
@@ -252,6 +308,11 @@ public partial class CoachHomeView : UserControl
     private void TabClick(object sender, RoutedEventArgs e)
     {
         if (sender is not Button { Tag: string tab } || !Current) return;
+        if (variantGenerationActive)
+        {
+            SessionStatus.Text = "变式题仍在后台生成，完成后会自动显示；如需停止请点「取消本次生成」。";
+            return;
+        }
         ExitSessionInternal(reload: false);
         activeTab = NormalizeTab(tab);
         ShowActiveTab();
@@ -281,6 +342,7 @@ public partial class CoachHomeView : UserControl
         RenderToday();
         RenderQueue();
         RenderGraph();
+        RenderGrowth();
         RenderMastery();
         RenderRisk();
         RenderRetest();
@@ -554,6 +616,7 @@ public partial class CoachHomeView : UserControl
             GraphList.Children.Add(GraphNodeButton(node));
         }
         RenderGraphDetail();
+        RenderGrowthViews();
     }
 
     private void RenderGraphSubjects()
@@ -1447,6 +1510,33 @@ public partial class CoachHomeView : UserControl
 
     // ---------------------------------------------------------------- session: variant training
 
+    private Dictionary<string, object?> VariantBody(string? mistakeId, string? knowledge, string? topic, string? errorType) =>
+        new()
+        {
+            ["mistakeId"] = mistakeId ?? "",
+            ["knowledge"] = knowledge ?? "",
+            ["topic"] = topic ?? "",
+            ["errorType"] = errorType ?? "",
+            ["count"] = 3,
+            ["model"] = modelId ?? "",
+            ["effort"] = string.IsNullOrWhiteSpace(effort) ? "none" : effort,
+        };
+
+    private string VariantPrimaryLabel() => variantOption?.Mode switch
+    {
+        "use" => "使用这个已有版本",
+        "wait" when variantOption.Kind == "diagnosis" => "确认授权并等待本次诊断",
+        "wait" => "等待这个任务完成",
+        _ => "确认授权并生成",
+    };
+
+    private void SelectVariantOption(Round2DependencyOption? option)
+    {
+        if (variantBusy || !Current) return;
+        variantOption = option;
+        if (variantPreview != null) RenderVariantPreview(variantPreview, variantChoices);
+    }
+
     private async Task StartVariantAsync(string? mistakeId, string? knowledge, string? topic, string? errorType, bool fromGuided)
     {
         if (!Current || service is not { } backend) return;
@@ -1458,42 +1548,611 @@ public partial class CoachHomeView : UserControl
         }
         SessionTitle.Text = "错题变式训练";
         SessionProgress.Text = "";
-        SessionStatus.Text = "正在生成同类变式题…";
         SessionBody.Children.Clear();
+        variantSource = (mistakeId, knowledge, topic, errorType);
+        variantOption = null;
+        variantChoices = null;
+        variantPreview = null;
+        variantTaskId = "";
+        variantWaiterId = "";
+        variantCancelRequested = false;
+        variantRunningText = null;
+        var ct = Token;
         try
         {
-            var ct = Token;
-            CoachVariantSession? session = null;
-            // 在线且有可用模型时优先让模型出题（服务端逐题数学验证，不合格由模板补足）；
-            // 模型不可用、离线或任务失败时静默回退到本地规则模板。
-            if (!string.IsNullOrWhiteSpace(modelId) && !backend.Offline)
+            // 离线或未选择模型：明确告知使用本地模板（不调用模型、不产生费用），不伪造授权。
+            if (backend.Offline || string.IsNullOrWhiteSpace(modelId))
             {
-                SessionStatus.Text = "正在调用模型生成并验证变式题…";
-                session = await backend.CoachVariantsAi(mistakeId, knowledge, topic, errorType, 3,
-                    modelId!, effort, ct);
-                if (!Current || ct.IsCancellationRequested) return;
+                VariantPhase = "local";
+                RenderVariantLocalNotice("当前离线或未选择模型：将使用本地模板出题，不调用模型，不产生费用。");
+                await LoadTemplateVariantAsync(mistakeId, knowledge, topic, errorType, ct);
+                return;
             }
-            if (session == null)
+            VariantPhase = "previewing";
+            SessionStatus.Text = "正在读取发送说明与费用提示…";
+            var body = VariantBody(mistakeId, knowledge, topic, errorType);
+            var preview = await backend.TaskVariantPreview(body, ct);
+            if (!Current || ct.IsCancellationRequested) return;
+            variantPreview = preview;
+            if (!preview.AiSupported || !preview.RequiresAuthorization)
             {
-                SessionStatus.Text = "正在生成同类变式题…";
-                session = await backend.CoachVariants(mistakeId, knowledge, topic, errorType, 3, ct);
-                if (!Current || ct.IsCancellationRequested) return;
+                VariantPhase = "local";
+                RenderVariantLocalNotice(string.IsNullOrWhiteSpace(preview.CostNotice)
+                    ? "本题型使用本地模板生成，不调用模型，不产生费用。" : preview.CostNotice);
+                await LoadTemplateVariantAsync(mistakeId, knowledge, topic, errorType, ct);
+                return;
             }
-            variantSession = session;
-            variantIndex = 0;
-            variantAnswers.Clear();
+            Round2DependencyChoices? choices = null;
+            try { choices = await backend.TaskDependencyChoices(body, ct); }
+            catch (Exception ex) when (ex is ServiceError or AuthRequired) { choices = null; }
+            if (!Current || ct.IsCancellationRequested) return;
+            variantChoices = choices;
+            VariantPhase = "confirm";
             SessionStatus.Text = "";
-            RenderVariantQuestion();
+            RenderVariantPreview(preview, choices);
         }
         catch (Exception ex) when (ex is ServiceError or AuthRequired)
         {
-            SessionStatus.Text = ex.Message;
-            SessionBody.Children.Clear();
-            var actions = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 12, 0, 0) };
-            actions.Children.Add(Btn("返回", "SecondaryCompact", () => ExitSession(activeTab)));
-            SessionBody.Children.Add(actions);
+            if (Current) ShowVariantError(ex.Message);
         }
         catch (OperationCanceledException) { }
+    }
+
+    private async Task LoadTemplateVariantAsync(string? mistakeId, string? knowledge, string? topic, string? errorType, CancellationToken ct)
+    {
+        if (service is not { } backend) return;
+        SessionStatus.Text = "正在用本地模板生成同类变式题…";
+        try
+        {
+            var session = await backend.CoachVariants(mistakeId, knowledge, topic, errorType, 3, ct);
+            if (!Current || ct.IsCancellationRequested) return;
+            ShowVariantSession(session);
+        }
+        catch (Exception ex) when (ex is ServiceError or AuthRequired)
+        {
+            if (Current) ShowVariantError(ex.Message);
+        }
+        catch (OperationCanceledException) { }
+    }
+
+    private void ShowVariantSession(CoachVariantSession session)
+    {
+        variantSession = session;
+        variantIndex = 0;
+        variantAnswers.Clear();
+        variantRunningText = null;
+        variantTaskId = "";
+        variantWaiterId = "";
+        SessionStatus.Text = "";
+        VariantPhase = "question";
+        RenderVariantQuestion();
+    }
+
+    private void ShowVariantError(string message)
+    {
+        VariantPhase = "error";
+        variantRunningText = null;
+        variantTaskId = "";
+        variantWaiterId = "";
+        SessionStatus.Text = message;
+        SessionBody.Children.Clear();
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 12, 0, 0) };
+        var src = variantSource;
+        if (!string.IsNullOrWhiteSpace(src.Knowledge ?? src.Topic))
+        {
+            var retry = Btn("重新查看发送说明", "PrimaryCompact",
+                () => _ = StartVariantAsync(src.MistakeId, src.Knowledge, src.Topic, src.ErrorType, flow == SessionFlow.Guided),
+                "CoachVariantRetryPreview");
+            retry.Margin = new Thickness(0, 0, 8, 0);
+            actions.Children.Add(retry);
+        }
+        actions.Children.Add(Btn("返回", "SecondaryCompact", () => ExitSession(activeTab), "CoachVariantErrorBack"));
+        SessionBody.Children.Add(actions);
+    }
+
+    private void ShowVariantCancelled()
+    {
+        VariantPhase = "cancelled";
+        variantRunningText = null;
+        variantTaskId = "";
+        variantWaiterId = "";
+        SessionStatus.Text = "已取消生成。不会继续调用模型，也不会自动改用本地模板。";
+        SessionBody.Children.Clear();
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 12, 0, 0) };
+        var src = variantSource;
+        var again = Btn("重新查看发送说明", "PrimaryCompact",
+            () => _ = StartVariantAsync(src.MistakeId, src.Knowledge, src.Topic, src.ErrorType, flow == SessionFlow.Guided),
+            "CoachVariantCancelledAgain");
+        again.Margin = new Thickness(0, 0, 8, 0);
+        actions.Children.Add(again);
+        actions.Children.Add(Btn("返回", "SecondaryCompact", () => ExitSession(activeTab), "CoachVariantCancelledBack"));
+        SessionBody.Children.Add(actions);
+    }
+
+    private void RenderVariantLocalNotice(string notice)
+    {
+        SessionStatus.Text = "";
+        SessionBody.Children.Clear();
+        var card = new Border
+        {
+            Background = ChipBrush, CornerRadius = new CornerRadius(10), Padding = new Thickness(16, 12, 16, 14),
+            Margin = new Thickness(0, 0, 0, 10),
+        };
+        card.Child = Txt(notice, 13.5, InkBrush, wrap: true);
+        SessionBody.Children.Add(card);
+    }
+
+    private void RenderVariantPreview(Round2VariantPreview preview, Round2DependencyChoices? choices)
+    {
+        SessionTitle.Text = "错题变式训练";
+        SessionProgress.Text = "";
+        SessionStatus.Text = "";
+        variantRunningText = null;
+        SessionBody.Children.Clear();
+        var card = new Border
+        {
+            Background = ChipBrush, CornerRadius = new CornerRadius(10), Padding = new Thickness(16, 12, 16, 14),
+        };
+        var stack = new StackPanel();
+        stack.Children.Add(Txt("模型生成前，请确认接收方、资料范围与费用", 16, InkBrush, semibold: true, wrap: true));
+        if (preview.Recipient is { } r)
+        {
+            stack.Children.Add(Txt($"接收方：{r.ProviderName}（{r.ModelName} · {r.Model}）", 13.5, InkBrush, wrap: true, margin: new Thickness(0, 8, 0, 0)));
+            if (!string.IsNullOrWhiteSpace(r.Endpoint))
+                stack.Children.Add(Txt($"接口地址：{r.Endpoint}", 12.5, MutedBrush, wrap: true, margin: new Thickness(0, 3, 0, 0)));
+        }
+        stack.Children.Add(Txt($"发送次数上限：{preview.RequestLimit} 次 · 本次授权有效 {Math.Max(1, preview.ExpiresInSeconds)} 秒",
+            13.5, InkBrush, wrap: true, margin: new Thickness(0, 8, 0, 0)));
+        card.Child = stack;
+        SessionBody.Children.Add(card);
+
+        SessionBody.Children.Add(Txt("将发送的资料", 13, TealBrush, semibold: true, margin: new Thickness(0, 14, 0, 6)));
+        foreach (var field in preview.Fields ?? Array.Empty<Round2Field>())
+        {
+            var row = RowCard();
+            var inner = new StackPanel();
+            inner.Children.Add(Txt(field.Label, 12.5, MutedBrush, semibold: true));
+            inner.Children.Add(Txt(field.Value, 13.5, InkBrush, wrap: true, margin: new Thickness(0, 3, 0, 0)));
+            row.Child = inner;
+            SessionBody.Children.Add(row);
+        }
+        foreach (var notice in new[] { preview.CostNotice, preview.DataNotice, preview.RetryNotice, preview.FallbackNotice })
+            if (!string.IsNullOrWhiteSpace(notice))
+                SessionBody.Children.Add(Txt(notice, 12.5, MutedBrush, wrap: true, margin: new Thickness(0, 5, 0, 0)));
+
+        var options = choices?.Options ?? Array.Empty<Round2DependencyOption>();
+        if (options.Length > 0)
+        {
+            SessionBody.Children.Add(Txt("相关任务与已有版本", 13, TealBrush, semibold: true, margin: new Thickness(0, 14, 0, 6)));
+            if (!string.IsNullOrWhiteSpace(choices!.Reason))
+                SessionBody.Children.Add(Txt(choices.Reason, 12.5, MutedBrush, wrap: true, margin: new Thickness(0, 0, 0, 6)));
+            var direct = Btn((variantOption == null ? "✓ " : "") + "直接生成新的变式题", "SecondaryCompact",
+                () => SelectVariantOption(null), "CoachVariantOptionDirect");
+            direct.Margin = new Thickness(0, 0, 0, 6);
+            direct.HorizontalAlignment = HorizontalAlignment.Left;
+            SessionBody.Children.Add(direct);
+            for (var i = 0; i < options.Length; i++)
+            {
+                var option = options[i];
+                var chosen = variantOption?.Id == option.Id;
+                var button = Btn((chosen ? "✓ " : "") + option.Label, "SecondaryCompact",
+                    () => SelectVariantOption(option), "CoachVariantOption_" + i);
+                button.Margin = new Thickness(0, 0, 0, 6);
+                button.HorizontalAlignment = HorizontalAlignment.Left;
+                SessionBody.Children.Add(button);
+            }
+        }
+
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 16, 0, 0) };
+        var confirm = Btn(VariantPrimaryLabel(), "PrimaryCompact", () => _ = ConfirmVariantAsync(), "CoachVariantConfirm");
+        confirm.Margin = new Thickness(0, 0, 8, 0);
+        actions.Children.Add(confirm);
+        actions.Children.Add(Btn("取消", "SecondaryCompact", () => ExitSession(activeTab), "CoachVariantPreviewCancel"));
+        SessionBody.Children.Add(actions);
+    }
+
+    private void RenderVariantRunning(Round2TaskView task)
+    {
+        var label = task.State switch
+        {
+            "queued" => $"已排队（第 {Math.Max(1, task.QueuePosition)} 位），等待运行中的任务完成…",
+            "running" => "正在调用模型生成并验证变式题…",
+            _ => "正在等待生成结果…",
+        };
+        if (variantRunningText != null && variantTaskId == task.Id)
+        {
+            variantRunningText.Text = label;
+            return;
+        }
+        SessionTitle.Text = "错题变式训练";
+        SessionProgress.Text = "";
+        SessionStatus.Text = "";
+        SessionBody.Children.Clear();
+        var card = RowCard();
+        var stack = new StackPanel();
+        variantRunningText = Txt(label, 14, InkBrush, wrap: true);
+        stack.Children.Add(variantRunningText);
+        stack.Children.Add(Txt("生成任务在后台运行，可切换到其他页面；完成后会提示，回来可继续查看和作答。只有点「取消本次生成」或停止退出才会取消。", 12.5, MutedBrush, wrap: true, margin: new Thickness(0, 6, 0, 0)));
+        card.Child = stack;
+        SessionBody.Children.Add(card);
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 14, 0, 0) };
+        actions.Children.Add(Btn("取消本次生成", "SecondaryCompact", () => _ = CancelVariantTaskAsync(), "CoachVariantCancelTask"));
+        SessionBody.Children.Add(actions);
+    }
+
+    private async Task ConfirmVariantAsync()
+    {
+        if (!Current || service is not { } backend || variantPreview is not { } preview || variantBusy) return;
+        if (!preview.RequiresAuthorization) return;
+        variantBusy = true;
+        variantCancelRequested = false;
+        variantGenerationActive = true;
+        variantPreserve = false;
+        BackgroundChanged?.Invoke();
+        var src = variantSource;
+        try
+        {
+            var ct = Token;
+            var option = variantOption;
+            var body = VariantBody(src.MistakeId, src.Knowledge, src.Topic, src.ErrorType);
+            if (option?.Mode == "use")
+            {
+                body["dependency"] = new Dictionary<string, object?>
+                {
+                    ["mode"] = "use", ["kind"] = "version", ["taskId"] = option.TaskId, ["versionId"] = option.VersionId,
+                };
+                SessionStatus.Text = "正在读取已有版本…";
+                var used = await backend.TaskVariantSubmit(body, ct);
+                if (!Current || ct.IsCancellationRequested) return;
+                if (used.Task?.Result is { } reusedSession)
+                {
+                    variantTaskId = used.Task.Id;
+                    ShowVariantSession(reusedSession);
+                }
+                else ShowVariantError("所选版本暂无可用结果，请重新选择。");
+                EndVariantGeneration(notify: false, isError: used.Task?.Result == null, keepResult: false);
+                return;
+            }
+            if (option?.Mode == "wait" && option.Kind == "task")
+            {
+                body["dependency"] = new Dictionary<string, object?>
+                {
+                    ["mode"] = "wait", ["kind"] = "task", ["taskId"] = option.TaskId,
+                };
+                SessionStatus.Text = "正在登记等待…";
+                var waiting = await backend.TaskVariantSubmit(body, ct);
+                if (!Current || ct.IsCancellationRequested) return;
+                if (waiting.Waiter is { } waiter) { variantWaiterId = waiter.Id; await WaitForWaiterAsync(waiter, ct); }
+                else if (waiting.Task?.Result is { } readySession)
+                {
+                    ShowVariantSession(readySession);
+                    EndVariantGeneration(notify: false, isError: false, keepResult: false);
+                }
+                else
+                {
+                    ShowVariantError("等待登记失败，请重新选择。");
+                    EndVariantGeneration(notify: false, isError: true, keepResult: false);
+                }
+                return;
+            }
+            // 直接生成，或等待本次诊断：等待诊断的授权指纹绑定依赖，须按依赖重新预览后再确认授权。
+            var previewForAuth = preview;
+            if (option?.Mode == "wait" && option.Kind == "diagnosis")
+            {
+                body["dependency"] = new Dictionary<string, object?>
+                {
+                    ["mode"] = "wait", ["kind"] = "diagnosis", ["jobId"] = option.JobId, ["itemId"] = option.ItemId,
+                };
+                SessionStatus.Text = "正在读取等待诊断的发送说明…";
+                previewForAuth = await backend.TaskVariantPreview(body, ct);
+                if (!Current || ct.IsCancellationRequested) return;
+                variantPreview = previewForAuth;
+            }
+            SessionStatus.Text = "正在创建授权…";
+            var authBody = new Dictionary<string, object?>(body)
+            {
+                ["confirm"] = true,
+                ["fingerprint"] = previewForAuth.Fingerprint,
+            };
+            var auth = await backend.TaskVariantAuthorize(authBody, ct);
+            if (!Current || ct.IsCancellationRequested) return;
+            if (!auth.Authorized || string.IsNullOrEmpty(auth.AuthorizationId))
+            {
+                RenderVariantLocalNotice(string.IsNullOrWhiteSpace(auth.Message)
+                    ? "本题型使用本地模板生成，不调用模型，不产生费用。" : auth.Message);
+                await LoadTemplateVariantAsync(src.MistakeId, src.Knowledge, src.Topic, src.ErrorType, ct);
+                EndVariantGeneration(notify: false, isError: false, keepResult: false);
+                return;
+            }
+            SessionStatus.Text = "正在提交生成任务…";
+            body["authorizationId"] = auth.AuthorizationId;
+            body["submissionId"] = Guid.NewGuid().ToString("N");
+            body["newVersion"] = false;
+            variantTaskId = "";
+            var submit = await backend.TaskVariantSubmit(body, ct);
+            if (!Current || ct.IsCancellationRequested) return;
+            if (submit.Waiting && submit.Waiter is { } w) { variantWaiterId = w.Id; await WaitForWaiterAsync(w, ct); return; }
+            if (submit.Task is not { } task)
+            {
+                ShowVariantError("提交后未返回任务，请稍后重试。");
+                EndVariantGeneration(notify: true, isError: true, keepResult: true);
+                return;
+            }
+            variantTaskId = task.Id;
+            VariantPhase = "running";
+            variantRunningText = null;
+            RenderVariantRunning(task);
+            await PollVariantTaskAsync(task.Id, ct);
+        }
+        catch (Exception ex) when (ex is ServiceError or AuthRequired)
+        {
+            if (Current) ShowVariantError(ex.Message);
+            if (variantGenerationActive) EndVariantGeneration(notify: true, isError: true, keepResult: true);
+        }
+        catch (OperationCanceledException) { }
+        finally { variantBusy = false; }
+    }
+
+    private async Task PollVariantTaskAsync(string taskId, CancellationToken ct)
+    {
+        if (service is not { } backend) return;
+        while (!ct.IsCancellationRequested && variantGenerationActive && variantTaskId == taskId)
+        {
+            await Task.Delay(300, ct);
+            if (variantCancelRequested || variantTaskId != taskId) return;
+            Round2TaskView task;
+            try { task = await backend.TaskGet(taskId, ct); }
+            catch (AuthRequired ex)
+            {
+                if (Current) ShowVariantError(ex.Message);
+                EndVariantGeneration(notify: true, isError: true, keepResult: true);
+                return;
+            }
+            catch (ServiceError ex)
+            {
+                if (variantCancelRequested || variantTaskId != taskId) return;
+                // 临时查询失败不能清掉任务 id：服务端任务仍在排队/运行，保留跟踪并退避重试。
+                if (Current) SessionStatus.Text = "暂时无法读取任务状态，任务仍在后台，稍后自动重试：" + ex.Message;
+                try { await Task.Delay(1000, ct); } catch (OperationCanceledException) { return; }
+                continue;
+            }
+            if (!variantGenerationActive || variantCancelRequested || variantTaskId != taskId || ct.IsCancellationRequested) return;
+            if (task.State == "completed")
+            {
+                variantTaskId = "";
+                if (task.Result is { } session) ShowVariantSession(session);
+                else ShowVariantError("任务已完成，但没有返回可用的变式题。");
+                EndVariantGeneration(notify: true, isError: task.Result == null, keepResult: true);
+                return;
+            }
+            if (task.State == "cancelled")
+            {
+                variantTaskId = "";
+                ShowVariantCancelled();
+                EndVariantGeneration(notify: true, isError: true, keepResult: true);
+                return;
+            }
+            if (task.State == "failed")
+            {
+                variantTaskId = "";
+                ShowVariantError(string.IsNullOrWhiteSpace(task.Error)
+                    ? "变式生成未完成，未自动改用本地模板。请稍后重试。" : task.Error);
+                EndVariantGeneration(notify: true, isError: true, keepResult: true);
+                return;
+            }
+            RenderVariantRunning(task);
+        }
+    }
+
+    private async Task CancelVariantTaskAsync()
+    {
+        if (service is not { } backend || string.IsNullOrEmpty(variantTaskId)) return;
+        var id = variantTaskId;
+        SessionStatus.Text = "正在取消生成…";
+        try
+        {
+            var result = await backend.TaskCancel(id, CancellationToken.None);
+            variantCancelRequested = true;
+            variantTaskId = "";
+            if (result?.Task is { State: "completed", Result: { } completed } &&
+                (service is null || ReferenceEquals(backend, service)))
+            {
+                variantCancelRequested = false;
+                ShowVariantSession(completed);
+                EndVariantGeneration(notify: true, isError: false, keepResult: true);
+                return;
+            }
+            if (!Current) { EndVariantGeneration(notify: false, isError: false, keepResult: false); return; }
+            ShowVariantCancelled();
+            EndVariantGeneration(notify: false, isError: false, keepResult: false);
+        }
+        catch (Exception ex) when (ex is ServiceError or AuthRequired)
+        {
+            if (Current) SessionStatus.Text = ex.Message;
+        }
+    }
+
+    private async Task WaitForWaiterAsync(Round2WaiterView waiter, CancellationToken ct)
+    {
+        if (service is not { } backend) return;
+        VariantPhase = "waiting";
+        variantWaiterId = waiter.Id;
+        var id = waiter.Id;
+        SessionTitle.Text = "错题变式训练";
+        SessionProgress.Text = "";
+        SessionStatus.Text = "";
+        variantRunningText = null;
+        SessionBody.Children.Clear();
+        var card = RowCard();
+        var stack = new StackPanel();
+        var text = Txt($"等待中：{waiter.Title}", 14, InkBrush, wrap: true);
+        stack.Children.Add(text);
+        stack.Children.Add(Txt("等待不会占用生成队列；前置任务完成且结果可用时才会继续，失败、取消或被新版本取代时会暂停并说明原因。",
+            12.5, MutedBrush, wrap: true, margin: new Thickness(0, 6, 0, 0)));
+        card.Child = stack;
+        SessionBody.Children.Add(card);
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 14, 0, 0) };
+        actions.Children.Add(Btn("取消等待", "SecondaryCompact", () => _ = CancelWaiterAsync(), "CoachVariantCancelWait"));
+        SessionBody.Children.Add(actions);
+        while (!ct.IsCancellationRequested && variantGenerationActive && variantWaiterId == id)
+        {
+            await Task.Delay(300, ct);
+            if (variantCancelRequested || variantWaiterId != id) return;
+            Round2DependencyList list;
+            try { list = await backend.TaskDependencies(waiter.SourceKey.Length > 0 ? waiter.SourceKey : null, ct); }
+            catch (AuthRequired ex)
+            {
+                if (Current) SessionStatus.Text = ex.Message;
+                EndVariantGeneration(notify: true, isError: true, keepResult: true);
+                return;
+            }
+            catch (ServiceError ex)
+            {
+                if (variantCancelRequested || variantWaiterId != id) return;
+                if (Current) SessionStatus.Text = "暂时无法读取等待状态，仍保留等待，稍后自动重试：" + ex.Message;
+                try { await Task.Delay(1000, ct); } catch (OperationCanceledException) { return; }
+                continue;
+            }
+            var current = list.Items?.FirstOrDefault(item => item.Id == id);
+            if (!variantGenerationActive || variantCancelRequested || variantWaiterId != id || ct.IsCancellationRequested) return;
+            if (current == null)
+            {
+                ShowVariantError("等待记录已不可用，请重新选择。");
+                EndVariantGeneration(notify: true, isError: true, keepResult: true);
+                return;
+            }
+            if (current.State == "released")
+            {
+                variantWaiterId = "";
+                text.Text = "前置步骤已完成，正在读取生成结果…";
+                if (string.IsNullOrEmpty(current.TaskId))
+                {
+                    ShowVariantError("等待已释放，但没有找到对应任务。");
+                    EndVariantGeneration(notify: true, isError: true, keepResult: true);
+                    return;
+                }
+                variantTaskId = current.TaskId;
+                Round2TaskView task;
+                try { task = await backend.TaskGet(current.TaskId, ct); }
+                catch (Exception ex) when (ex is ServiceError or AuthRequired)
+                {
+                    if (Current) ShowVariantError(ex.Message);
+                    EndVariantGeneration(notify: true, isError: true, keepResult: true);
+                    return;
+                }
+                if (!variantGenerationActive || variantCancelRequested || variantTaskId != current.TaskId || ct.IsCancellationRequested) return;
+                if (task.State == "completed" && task.Result is { } session)
+                {
+                    variantTaskId = "";
+                    ShowVariantSession(session);
+                    EndVariantGeneration(notify: true, isError: false, keepResult: true);
+                    return;
+                }
+                variantRunningText = null;
+                RenderVariantRunning(task);
+                await PollVariantTaskAsync(current.TaskId, ct);
+                return;
+            }
+            if (current.State == "cancelled")
+            {
+                variantWaiterId = "";
+                ShowVariantCancelled();
+                EndVariantGeneration(notify: true, isError: true, keepResult: true);
+                return;
+            }
+            if (current.State == "paused")
+            {
+                variantWaiterId = "";
+                ShowVariantError(string.IsNullOrWhiteSpace(current.Reason) ? "等待已暂停，未发起后续生成。" : current.Reason);
+                EndVariantGeneration(notify: true, isError: true, keepResult: true);
+                return;
+            }
+        }
+    }
+
+    private async Task CancelWaiterAsync()
+    {
+        if (service is not { } backend || string.IsNullOrEmpty(variantWaiterId)) return;
+        var id = variantWaiterId;
+        SessionStatus.Text = "正在取消等待…";
+        try
+        {
+            var result = await backend.TaskCancelWaiter(id, CancellationToken.None);
+            variantWaiterId = "";
+            if (result is { Cancelled: false, Waiter.State: "released" } && Current)
+            {
+                // 用户点取消时前置任务刚好释放：不丢已完成/已排队的原任务，恢复原等待链路由用户继续决定。
+                await WaitForWaiterAsync(result.Waiter, Token);
+                return;
+            }
+            if (!Current) { EndVariantGeneration(notify: false, isError: false, keepResult: false); return; }
+            ShowVariantCancelled();
+            EndVariantGeneration(notify: false, isError: false, keepResult: false);
+        }
+        catch (Exception ex) when (ex is ServiceError or AuthRequired)
+        {
+            if (Current) SessionStatus.Text = ex.Message;
+        }
+    }
+
+    /// <summary>一次已确认的后台变式操作到达终态；只通知一次，并保留结果供返回恢复。</summary>
+    private void EndVariantGeneration(bool notify, bool isError, bool keepResult)
+    {
+        if (!variantGenerationActive) return;
+        variantGenerationActive = false;
+        variantPreserve = keepResult;
+        BackgroundChanged?.Invoke();
+        if (notify) TaskCompleted?.Invoke("variant", "错题变式训练", isError, "", "variant");
+    }
+
+    /// <summary>显式停止并退出：取消当前变式任务或等待，取消后不重试、不回退模板。</summary>
+    internal async Task CancelBackground()
+    {
+        var backend = service;
+        var taskId = variantTaskId;
+        var waiterId = variantWaiterId;
+        variantCancelRequested = true;
+        variantTaskId = "";
+        variantWaiterId = "";
+        variantGenerationActive = false;
+        variantPreserve = false;
+        BackgroundChanged?.Invoke();
+        try
+        {
+            if (backend != null && taskId.Length > 0) await backend.TaskCancel(taskId, CancellationToken.None);
+            if (backend != null && waiterId.Length > 0) await backend.TaskCancelWaiter(waiterId, CancellationToken.None);
+        }
+        catch (Exception ex) when (ex is ServiceError or System.Net.Http.HttpRequestException or AuthRequired) { }
+        if (Current && flow == SessionFlow.Variant && VariantPhase is "running" or "waiting")
+            ShowVariantCancelled();
+    }
+
+    internal void ForceClose() => Close(force: true);
+
+    private void AbandonVariantRun()
+    {
+        var taskId = variantTaskId;
+        var waiterId = variantWaiterId;
+        variantTaskId = "";
+        variantWaiterId = "";
+        var wasActive = variantGenerationActive;
+        var wasPreserved = variantPreserve;
+        variantGenerationActive = false;
+        variantPreserve = false;
+        if (wasActive || wasPreserved) BackgroundChanged?.Invoke();
+        if (service is not { } backend) return;
+        if (!string.IsNullOrEmpty(taskId)) _ = CancelVariantQuietlyAsync(backend, taskId, null);
+        if (!string.IsNullOrEmpty(waiterId)) _ = CancelVariantQuietlyAsync(backend, null, waiterId);
+    }
+
+    private static async Task CancelVariantQuietlyAsync(Backend backend, string? taskId, string? waiterId)
+    {
+        try
+        {
+            if (taskId != null) await backend.TaskCancel(taskId, CancellationToken.None);
+            if (waiterId != null) await backend.TaskCancelWaiter(waiterId, CancellationToken.None);
+        }
+        catch (Exception ex) when (ex is ServiceError or System.Net.Http.HttpRequestException or AuthRequired) { }
     }
 
     private void RenderVariantQuestion()
@@ -1506,7 +2165,7 @@ public partial class CoachHomeView : UserControl
         {
             "ai" => " · AI 生成 · 已验证",
             "hybrid" => " · AI + 模板 · 已验证",
-            _ => "",
+            _ => " · 本地模板，不调用模型、不产生费用",
         };
         SessionProgress.Text = $"{variantSession.Knowledge} · 第 {variantIndex + 1}/{items.Length} 题 · 约 {variantSession.Minutes} 分钟{sourceTag}";
         SessionBody.Children.Clear();
@@ -2219,6 +2878,7 @@ public partial class CoachHomeView : UserControl
 
     private void BeginSession()
     {
+        CollapseGrowthRemindersForNewTask();
         sessionCts?.Cancel();
         sessionCts?.Dispose();
         sessionCts = closed != null ? CancellationTokenSource.CreateLinkedTokenSource(closed.Token) : new CancellationTokenSource();
@@ -2231,6 +2891,18 @@ public partial class CoachHomeView : UserControl
 
     private void ResetSession()
     {
+        // 离开会话时，仍在运行/等待的变式任务要显式取消，绝不在后台无人查看时继续调用模型。
+        AbandonVariantRun();
+        variantPreview = null;
+        variantChoices = null;
+        variantOption = null;
+        variantSource = (null, null, null, null);
+        variantTaskId = "";
+        variantWaiterId = "";
+        variantBusy = false;
+        variantCancelRequested = false;
+        variantRunningText = null;
+        VariantPhase = "";
         flow = SessionFlow.None;
         guidedTasks = new List<CoachTask>();
         guidedIndex = 0;

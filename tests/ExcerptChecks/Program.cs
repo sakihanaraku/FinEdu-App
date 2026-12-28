@@ -21,7 +21,7 @@ namespace ExcerptChecks;
 /// append/cancel/failure/duplicate handling and the real StudioApi wire payload. No backend process,
 /// login, real keys or user data are used; the loopback stub only returns fixture JSON.
 /// </summary>
-internal static class Program
+internal static partial class Program
 {
     private const BindingFlags AnyStatic = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
     private const BindingFlags AnyInstance = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
@@ -36,7 +36,7 @@ internal static class Program
     private static readonly List<string> failed = new();
 
     [STAThread]
-    private static int Main()
+    private static int Main(string[] args)
     {
         Console.OutputEncoding = Encoding.UTF8;
         try
@@ -56,6 +56,22 @@ internal static class Program
             };
             shell.Show();
             Pump(80);
+            if (args.Contains("--real-input"))
+            {
+                try
+                {
+                    Test("real OS input on actual FinEdu MainWindow (synthetic): drag-select → 加入整理本 saves only selected text / cancel keeps nothing new", RealInputAcceptance);
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine("HARNESS ERROR: " + ex);
+                    failed.Add("real-input");
+                }
+                Console.WriteLine();
+                Console.WriteLine($"ExcerptChecks(real-input): {passed} passed, {failed.Count} failed");
+                try { shell.Close(); app.Shutdown(); } catch { }
+                return failed.Count > 0 ? 1 : 0;
+            }
 
             Test("half sentence is saved alone; draft, quote, provenance, edit and tags", PartialExactSave);
             Test("teacher gets only the conversation quote action and cannot open or save an excerpt", TeacherIsolation);
@@ -189,7 +205,28 @@ internal static class Program
                     }
                 Pump(20);
             }
-            throw new Exception($"assistant MarkdownView {index} did not render");
+            var diag = new StringBuilder();
+            var hist = (ListBox)Main.FindName("History")!;
+            diag.Append($"selected={hist.SelectedItem != null} selectedIsEntry={ReferenceEquals(hist.SelectedItem, conv.Entry)} ");
+            var src = list.ItemsSource as IList;
+            diag.Append($"itemsSource={(src == null ? "null" : src.Count.ToString())} ");
+            var c2 = list.ItemContainerGenerator.ContainerFromIndex(index);
+            diag.Append($"container={(c2 == null ? "null" : c2.GetType().Name)} ");
+            if (c2 != null)
+                foreach (var v in Descendants<MarkdownView>(c2))
+                {
+                    var vv = Viewer(v);
+                    diag.Append($"view[dc={ReferenceEquals(v.DataContext, expected)},role={(v.DataContext == null ? "null" : GetProp(v.DataContext, "Role"))},vis={v.IsVisible},w={v.ActualWidth:F0},rendering={(bool)GetProp(v, "Rendering")!},doc={(vv.Document != null)},sel={vv.IsSelectionEnabled},text={v.Text?.Length ?? -1}] ");
+                    DependencyObject? up = v;
+                    while (up != null)
+                    {
+                        if (up is FrameworkElement fe)
+                            diag.Append($"<{fe.GetType().Name}:{fe.Name}:{fe.Visibility}:{fe.IsVisible}>");
+                        up = up is Visual ? VisualTreeHelper.GetParent(up) : LogicalTreeHelper.GetParent(up);
+                    }
+                    diag.Append(' ');
+                }
+            throw new Exception($"assistant MarkdownView {index} did not render ({diag})");
         }
 
         public static FlowDocumentScrollViewer Viewer(MarkdownView view) =>

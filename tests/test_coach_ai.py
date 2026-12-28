@@ -3,6 +3,7 @@ import json
 import os
 import tempfile
 import unittest
+from uuid import uuid4
 from pathlib import Path
 from unittest.mock import patch
 
@@ -57,6 +58,17 @@ class CoachAiApiTests(unittest.IsolatedAsyncioTestCase):
                                                      'message': {'content': reply}}]})
 
     async def run_job(self, path, payload):
+        if path == '/coach/variants/ai-generate':
+            # 旧入口现在也要求先预览授权；测试按真实客户端步骤取得授权与幂等标识。
+            preview = await self.client.post('/round2/tasks/variant/preview', json=payload)
+            self.assertEqual(preview.status_code, 200, preview.text)
+            authorized = preview.json()
+            if authorized['requiresAuthorization']:
+                auth = await self.client.post('/round2/tasks/variant/authorize', json=dict(
+                    payload, confirm=True, fingerprint=authorized['fingerprint']))
+                self.assertEqual(auth.status_code, 200, auth.text)
+                payload = dict(payload, authorizationId=auth.json()['authorizationId'])
+            payload = dict(payload, submissionId='coach-' + uuid4().hex)
         response = await self.client.post(path, json=payload)
         self.assertEqual(response.status_code, 202, response.text)
         job_path = '/jobs/' + response.json()['id']

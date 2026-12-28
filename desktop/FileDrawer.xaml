@@ -14,8 +14,12 @@
         </Border.Effect>
         <DockPanel>
             <!-- Header (top padding keeps clear of the custom caption buttons) -->
-            <Grid DockPanel.Dock="Top" Margin="16,44,16,0">
-                <StackPanel>
+            <Grid DockPanel.Dock="Top" Margin="16,44,10,0">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <StackPanel Grid.Column="0">
                     <StackPanel Orientation="Horizontal">
                         <TextBlock Text="文件与产物" FontSize="19" FontWeight="Bold" VerticalAlignment="Center"/>
                         <Border Background="#E7F5F1" CornerRadius="7" Padding="7,2" Margin="8,0,0,0" VerticalAlignment="Center">
@@ -25,6 +29,16 @@
                     <TextBlock x:Name="RootHint" FontSize="11" Foreground="{StaticResource Muted}" Margin="1,4,0,0"
                                TextTrimming="CharacterEllipsis" AutomationProperties.AutomationId="DrawerRootHint"/>
                 </StackPanel>
+                <!-- Collapsing the drawer (window edge) is deliberately distinct from closing a preview/tab. -->
+                <Button x:Name="DrawerCollapse" Grid.Column="1" Click="DrawerCollapseClick" Style="{StaticResource GhostCompact}"
+                        FontSize="11.5" Padding="7,4" VerticalAlignment="Top" Margin="6,0,0,0"
+                        ToolTip="收起文件栏（不删除任何文件；再次点击窗口右缘的箭头可展开）"
+                        AutomationProperties.Name="收起文件栏" AutomationProperties.AutomationId="DrawerCollapse">
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock Text="&#xE76B;" FontFamily="Segoe MDL2 Assets" FontSize="9" VerticalAlignment="Center" Margin="0,0,4,0"/>
+                        <TextBlock Text="收起文件栏" VerticalAlignment="Center"/>
+                    </StackPanel>
+                </Button>
             </Grid>
 
             <!-- Tabs -->
@@ -41,7 +55,7 @@
             </Border>
 
             <!-- Quick actions: reveal folder / recent changes / terminal -->
-            <UniformGrid DockPanel.Dock="Top" Rows="1" Columns="3" Margin="12,9,12,0">
+            <WrapPanel x:Name="QuickActions" DockPanel.Dock="Top" Orientation="Horizontal" Margin="12,9,12,0">
                 <Button x:Name="RevealButton" Click="RevealClick" Style="{StaticResource GhostCompact}" Margin="0,0,3,0"
                         HorizontalContentAlignment="Center" Padding="8,5"
                         ToolTip="在资源管理器中定位所选项目；未选择时打开当前文件夹"
@@ -69,7 +83,7 @@
                         <TextBlock Text="终端" VerticalAlignment="Center"/>
                     </StackPanel>
                 </Button>
-            </UniformGrid>
+            </WrapPanel>
 
             <!-- Navigation: back / up / clickable breadcrumb / refresh -->
             <Grid DockPanel.Dock="Top" Margin="12,9,12,0">
@@ -241,6 +255,27 @@
                                        TextAlignment="Center" TextWrapping="Wrap" Margin="0,10,0,0"
                                        AutomationProperties.AutomationId="DrawerEmpty"/>
                         </StackPanel>
+                        <!-- Zero tabs: closing the last tab never closes the drawer or deletes files. -->
+                        <StackPanel x:Name="NoTabsPanel" Visibility="Collapsed" VerticalAlignment="Center"
+                                    HorizontalAlignment="Center" Margin="14">
+                            <TextBlock Text="&#xE8B7;" FontFamily="Segoe MDL2 Assets" FontSize="30" Foreground="#B7C8C8"
+                                       HorizontalAlignment="Center"/>
+                            <TextBlock Text="当前没有打开的分页" FontSize="13.5" FontWeight="SemiBold" Foreground="{StaticResource Ink}"
+                                       TextAlignment="Center" TextWrapping="Wrap" Margin="0,10,0,0"/>
+                            <TextBlock Text="文件仍在原处，没有被删除。新建分页，或打开一个文件夹继续浏览。" FontSize="11.5"
+                                       Foreground="{StaticResource Muted}" TextAlignment="Center" TextWrapping="Wrap" LineHeight="18"
+                                       Margin="0,5,0,0"/>
+                            <WrapPanel HorizontalAlignment="Center" Margin="0,10,0,0">
+                                <Button x:Name="NoTabsNewButton" Click="NewTabClick" Style="{StaticResource PrimaryCompact}"
+                                        Content="＋ 新建分页" FontSize="12" Padding="10,5" Margin="0,0,6,4"
+                                        ToolTip="新建一个分页，从当前账户目录开始"
+                                        AutomationProperties.Name="新建分页" AutomationProperties.AutomationId="DrawerEmptyNewTab"/>
+                                <Button x:Name="NoTabsOpenButton" Click="PickFolderClick" Style="{StaticResource SecondaryCompact}"
+                                        Content="打开文件夹" FontSize="12" Padding="10,5" Margin="0,0,0,4"
+                                        ToolTip="选择一个电脑上的文件夹进行浏览"
+                                        AutomationProperties.Name="打开文件夹" AutomationProperties.AutomationId="DrawerEmptyOpenFolder"/>
+                            </WrapPanel>
+                        </StackPanel>
                     </Grid>
                 </Grid>
 
@@ -255,8 +290,9 @@
                         </Grid.RowDefinitions>
                         <DockPanel Margin="10,9,10,0">
                             <Button x:Name="PreviewBack" DockPanel.Dock="Left" Click="PreviewBackClick" Style="{StaticResource GhostCompact}"
-                                    Content="← 列表" FontSize="11.5" Padding="8,3" Margin="0,0,8,0"
-                                    AutomationProperties.Name="返回文件列表" AutomationProperties.AutomationId="DrawerPreviewBack"/>
+                                    Content="← 返回列表" FontSize="11.5" Padding="8,3" Margin="0,0,8,0"
+                                    ToolTip="关闭当前预览并返回文件列表（文件栏保持展开）"
+                                    AutomationProperties.Name="返回文件列表（不收起文件栏）" AutomationProperties.AutomationId="DrawerPreviewBack"/>
                             <StackPanel VerticalAlignment="Center">
                                 <TextBlock x:Name="PreviewTitle" FontSize="13.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"
                                            AutomationProperties.AutomationId="DrawerPreviewTitle"/>
@@ -292,7 +328,7 @@
                 <!-- Inline name prompt (new folder / rename) -->
                 <Border x:Name="InputOverlay" Visibility="Collapsed" Background="#B8FFFFFF" CornerRadius="10">
                     <Border Background="White" BorderBrush="#B7DDD6" BorderThickness="1" CornerRadius="12"
-                            Padding="16,14" Width="330" VerticalAlignment="Center" HorizontalAlignment="Center">
+                            Padding="16,14" MaxWidth="330" Margin="6" VerticalAlignment="Center" HorizontalAlignment="Center">
                         <Border.Effect>
                             <DropShadowEffect BlurRadius="18" ShadowDepth="3" Direction="270" Opacity="0.16" Color="#102B30"/>
                         </Border.Effect>
@@ -305,14 +341,14 @@
                                      AutomationProperties.Name="名称" AutomationProperties.AutomationId="DrawerInput"/>
                             <TextBlock x:Name="InputError" Foreground="#A84725" FontSize="11.5" TextWrapping="Wrap"
                                        Margin="0,7,0,0" Visibility="Collapsed" AutomationProperties.AutomationId="DrawerInputError"/>
-                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0">
+                            <WrapPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0">
                                 <Button x:Name="InputCancel" Click="InputCancelClick" Style="{StaticResource SecondaryCompact}"
                                         Content="取消" Margin="0,0,7,0" AutomationProperties.Name="取消"
                                         AutomationProperties.AutomationId="DrawerInputCancel"/>
                                 <Button x:Name="InputConfirm" Click="InputConfirmClick" Style="{StaticResource PrimaryCompact}"
                                         Content="确定" AutomationProperties.Name="确定"
                                         AutomationProperties.AutomationId="DrawerInputConfirm"/>
-                            </StackPanel>
+                            </WrapPanel>
                         </StackPanel>
                     </Border>
                 </Border>

@@ -30,7 +30,7 @@
 
 1. 64 位 MinGW-w64 `gcc` 在 `PATH` 中；
 2. 一个 64 位 `sqlite3.dll`。默认使用
-   `C:\Users\akanexxxx\AppData\Local\Programs\Python\Python314\DLLs\sqlite3.dll`，
+   `%LOCALAPPDATA%\Programs\Python\Python314\DLLs\sqlite3.dll`，
    可用环境变量 `SQLITE3_DLL` 覆盖为其他路径（无 `sqlite3.h` 头文件，直接链接 DLL）。
 
 在仓库根目录执行：

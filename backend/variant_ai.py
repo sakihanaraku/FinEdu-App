@@ -93,7 +93,8 @@ def build_prompt(payload: dict) -> str:
     if concept.get('keyPoints'):
         lines.append('关键方法：' + '；'.join(str(point) for point in concept['keyPoints'][:4]))
     if payload.get('question'):
-        lines.append('源错题（不要照抄，只作为难度与题型参考）：')
+        label = '诊断题目' if payload.get('origin') == 'diagnosis' else '源错题'
+        lines.append(f'{label}（不要照抄，只作为难度与题型参考）：')
         lines.append(f'题目：{_clean_text(payload["question"], 400)}')
         if payload.get('correctAnswer'):
             lines.append(f'正确答案：{_clean_text(payload["correctAnswer"], 200)}')

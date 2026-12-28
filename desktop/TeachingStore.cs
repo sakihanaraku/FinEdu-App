@@ -95,21 +95,43 @@ internal sealed class TeachingProject
         return clean.Length <= maxChars ? clean : clean[..maxChars] + "\n…（节选过长已截断）";
     }
 
-    private string BaseBrief() => string.Join("\n", new[]
+    // 有效背景（Round2 已确认的课题背景或仅本次生效的快照背景）优先于本地保存的学情说明；
+    // 只影响本次生成的原始 prompt，不改写任何持久字段（m11578：原始 prompt 与追加块必须同源）。
+    private string BaseBrief(string? effectiveBackground = null)
     {
-        $"学科：{Clip(Subject, 60)}",
-        $"年级/学段：{Clip(Grade, 60)}",
-        $"课题：{Clip(Topic, 200)}",
-        $"学情说明：{Clip(LearnerNote.Trim().Length > 0 ? LearnerNote.Trim() : "常规班级，请兼顾不同基础学生", 600)}",
-    });
+        var note = effectiveBackground != null ? effectiveBackground.Trim() : LearnerNote.Trim();
+        return string.Join("\n", new[]
+        {
+            $"学科：{Clip(Subject, 60)}",
+            $"年级/学段：{Clip(Grade, 60)}",
+            $"课题：{Clip(Topic, 200)}",
+            $"学情说明：{Clip(note.Length > 0 ? note : "常规班级，请兼顾不同基础学生", 600)}",
+        });
+    }
 
-    public string BuildDesignPrompt(bool revise)
+    // 从「课时与课型」原文本中取出课型部分（如「新授课」），供有效课时改写时沿用。
+    private string LessonTypeLabel()
     {
+        var raw = DesignDuration.Trim().Length > 0 ? DesignDuration.Trim() : Duration.Trim() + " · " + DesignLessonType.Trim();
+        var idx = raw.IndexOf('·');
+        if (idx >= 0)
+        {
+            var tail = raw[(idx + 1)..].Trim();
+            if (tail.Length > 0) return tail;
+        }
+        return DesignLessonType.Trim().Length > 0 ? DesignLessonType.Trim() : "新授课";
+    }
+
+    public string BuildDesignPrompt(bool revise, int? effectiveDurationMin = null, string? effectiveBackground = null, int maxChars = 7800)
+    {
+        var lessonLine = DesignDuration.Trim().Length > 0 ? DesignDuration.Trim() : Duration.Trim() + " · " + DesignLessonType.Trim();
+        if (effectiveDurationMin is { } minutes && minutes >= 5 && minutes <= 600)
+            lessonLine = $"{minutes} 分钟 · {LessonTypeLabel()}";
         var parts = new List<string>
         {
             "请按以下结构化要求产出一份可直接用于课堂实施的完整教学设计（教案）。",
-            "【基本信息】\n" + BaseBrief(),
-            $"【课时与课型】{(DesignDuration.Trim().Length > 0 ? DesignDuration.Trim() : Duration.Trim() + " · " + DesignLessonType.Trim())}",
+            "【基本信息】\n" + BaseBrief(effectiveBackground),
+            $"【课时与课型】{lessonLine}",
             $"【教学目标与重难点要求】\n{(DesignGoal.Trim().Length > 0 ? Clip(DesignGoal, 1200) : "请依据课程标准与学情拟定核心教学目标、教学重点与难点")}",
         };
         if (DesignActivity.Trim().Length > 0)
@@ -122,15 +144,15 @@ internal sealed class TeachingProject
             parts.Add("【上一版教案草稿】\n" + Clip(DesignDraft, 3000));
             parts.Add("【本次修改意见】\n" + (DesignFeedback.Trim().Length > 0 ? DesignFeedback.Trim() : "请整体优化并精简可执行。") + "\n请输出修改后的完整教案全文。");
         }
-        return FitPrompt(string.Join("\n\n", parts));
+        return FitPrompt(string.Join("\n\n", parts), maxChars);
     }
 
-    public string BuildExercisePrompt(bool revise, string? linkedDesign = null)
+    public string BuildExercisePrompt(bool revise, string? linkedDesign = null, string? effectiveBackground = null, int maxChars = 7800)
     {
         var parts = new List<string>
         {
             "请命制一套与教学进度匹配的练习卷，先完整列出所有题目，再单独列出「参考答案与解析」部分，并标注每题考察知识点。",
-            "【命题基本信息】\n" + BaseBrief(),
+            "【命题基本信息】\n" + BaseBrief(effectiveBackground),
             $"【练习范围】{(ExerciseScope.Trim().Length > 0 ? ExerciseScope.Trim() : Topic.Trim())}",
             $"【题型与数量】{Clip(ExerciseFormat, 600)}",
             $"【难度与排版要求】{Clip(ExerciseDifficulty, 600)}",
@@ -145,7 +167,7 @@ internal sealed class TeachingProject
             parts.Add("【上一版练习草稿】\n" + Clip(ExerciseDraft, 2600));
             parts.Add("【本次修改意见】\n" + (ExerciseFeedback.Trim().Length > 0 ? ExerciseFeedback.Trim() : "请优化题目梯度与表述。") + "\n请输出修改后的完整练习卷（含单独参考答案）。");
         }
-        return FitPrompt(string.Join("\n\n", parts));
+        return FitPrompt(string.Join("\n\n", parts), maxChars);
     }
 
     public string BuildReviewPrompt(bool revise, bool hasAttachments)
@@ -231,6 +253,19 @@ internal sealed class TeachingStore
             try { File.Copy(path, path + ".corrupt", overwrite: true); } catch { }
             return [];
         }
+    }
+
+    /// <summary>
+    /// Strict read for recycle-bin restore: never treats an unreadable project file as empty,
+    /// otherwise a later Save could overwrite unrelated projects during a failed restore.
+    /// </summary>
+    public List<TeachingProject> LoadStrict()
+    {
+        if (!File.Exists(path)) return [];
+        var items = JsonSerializer.Deserialize<List<TeachingProject>>(File.ReadAllText(path, Encoding.UTF8));
+        if (items == null) throw new InvalidDataException("本地项目文件内容为空或格式不正确。");
+        return items.Where(p => !string.IsNullOrWhiteSpace(p.Id))
+            .OrderByDescending(p => p.UpdatedAt, StringComparer.Ordinal).ToList();
     }
 
     public void Save(IEnumerable<TeachingProject> items)

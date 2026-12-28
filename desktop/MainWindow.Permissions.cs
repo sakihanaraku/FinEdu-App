@@ -74,7 +74,7 @@ public partial class MainWindow
     private bool MatchesSend(SendRequest request) =>
         ActiveStudent && request.Owner == activeAccount && mode.Code == "coach" &&
         TaskArea.IsVisible && Selected == request.Conversation && Prompt.Text == request.Prompt &&
-        CurrentQuoteText == request.Quote &&
+        EffectiveQuoteText == request.Quote &&
         selectedModel == request.Model && selectedEffort == request.Effort &&
         ModelSelector.Delegating == request.Workflow;
 

@@ -275,8 +275,9 @@ internal static partial class Program
         Assert(tools.Visibility == Visibility.Collapsed && tools.Opacity < 0.05 && !tools.IsEnabled,
             "collapsing the rail hides the filter/edit tools and disables both buttons");
         Invoke(s.Main, "ToggleSidebar", s.Main, new RoutedEventArgs());
-        Pump(120);
-        Assert(tools.IsVisible && tools.Opacity > 0.95 && tools.IsEnabled, "expanding the rail brings the tools row back");
+        // The rail uses the real 280 ms Motion sidebar timeline (longer fade for the tools row);
+        // wait for the settle instead of sampling one fixed 120 ms frame, then require full state.
+        WaitFor(() => tools.IsVisible && tools.Opacity > 0.95 && tools.IsEnabled, "expanding the rail brings the tools row back");
     }
 
     private static void ExportPreviewAndRender()
@@ -290,7 +291,7 @@ internal static partial class Program
         var jobInfo = Product.GetType("FinEduApp.JobInfo", true)!;
         // JobInfo 在合并后同时保留 LocalProfile、Usage、Meta、Studio 与 StudioError。
         SetField(conv.Entry, "info", Activator.CreateInstance(jobInfo,
-            new object?[] { "turn-1", "completed", "复利是把利息计入本金。", "", null, null, null, null, null, null, null, null, null, null })!);
+            new object?[] { "turn-1", "completed", "复利是把利息计入本金。", "", null, null, null, null, null, null, null, null, null, null, null, null })!);
         var export = (Button)s.Main.FindName("ExportConversation")!;
         Assert(export.Visibility != Visibility.Visible && !export.IsEnabled, "unlinked conversation must not offer export");
 
@@ -909,6 +910,7 @@ internal static partial class Program
         Click(notebookButton);
         WaitFor(() => ((System.Collections.ICollection)GetField(s.Main, "notebookEntries")!).Count == 2 &&
             Descendants<Button>(s.Main).Any(b => b.Content?.ToString() == "编辑"), "embedded notebook did not load two entries");
+        SwitchNotebookToCardEditing(s.Main);
         var host = (FrameworkElement)s.Main.FindName("NotebookHost")!;
         Assert(host.Visibility == Visibility.Visible, "notebook should replace content in MainWindow");
         Assert(Descendants<Window>(s.Main).Count() == 0 && !Application.Current.Windows.OfType<Window>().Any(w => w.GetType().Name is "StudioWindow" or "NotebookWindow" or "EntryEditorWindow"), "notebook must not open old windows");
@@ -989,7 +991,7 @@ internal static partial class Program
         var jobInfo = Product.GetType("FinEduApp.JobInfo", true)!;
         SetField(conv.Entry, "info", Activator.CreateInstance(jobInfo, new object?[] {
             "turn-merged-usage", "completed", "前文略。复利是把利息计入本金，再计算下一期。后文略。", "",
-            null, null, null, null, null, usage, null, null, null, null })!);
+            null, null, null, null, null, usage, null, null, null, null, null, null })!);
         s.Select(conv);
         Invoke(s.Main, "Render");
         Pump(180);
@@ -1094,6 +1096,7 @@ internal static partial class Program
             Click((Button)s.Main.FindName("NotebookButton")!);
             WaitFor(() => ((ICollection)GetField(s.Main, "notebookEntries")!).Count == 2 &&
                 Descendants<Button>(s.Main).Any(b => b.Content?.ToString() == "编辑"), "notebook fixture did not load");
+            SwitchNotebookToCardEditing(s.Main);
             WaitFor(() => Descendants<MarkdownView>(s.Main.FindName("NotebookHost") as DependencyObject ?? s.Main)
                 .Any(v => Descendants<FlowDocumentScrollViewer>(v).Any(d => ContentText(d).Contains("复利只取半句。", StringComparison.Ordinal))),
                 "notebook text not rendered for visual evidence");
@@ -1135,7 +1138,7 @@ internal static partial class Program
                 new MsgSpec("assistant", "复利是把利息计入本金。", "coach", "学习教练", "turn-1"));
             var jobInfo = Product.GetType("FinEduApp.JobInfo", true)!;
             SetField(conv.Entry, "info", Activator.CreateInstance(jobInfo,
-                new object?[] { "turn-1", "completed", "复利是把利息计入本金。", "", null, null, null, null, null, null, null, null, null, null })!);
+                new object?[] { "turn-1", "completed", "复利是把利息计入本金。", "", null, null, null, null, null, null, null, null, null, null, null, null })!);
             var link = typeof(MainWindow).GetMethod("ChatLinkFor", AnyInstance)!.Invoke(s.Main, new[] { conv.Entry })!;
             SetField(link, "SessionId", "session-fixture-1");
             s.Select(conv);

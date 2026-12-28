@@ -2203,27 +2203,34 @@ internal static class Program
             string Text(string name) => ((TextBlock)main.FindName(name)).Text;
             var usage = new JobUsage(2, 1000, 200, 1200, 600, 400, true, 50, 1000, 128000);
             var slot = (Grid)main.FindName("SendStopSlot");
-            System.Collections.ObjectModel.ObservableCollection<Entry>? selectedItems = null;
+            var selectedItems = (System.Collections.ObjectModel.ObservableCollection<Entry>)windowType
+                .GetField("entries", InstanceAny)!.GetValue(main)!;
             Entry? selectedEntry = null;
-            foreach (var mode in new[] { 3, 1, 0, 1, 3, 1 })
+            // Round2 student workbench: 练习生成 / 作业点评 open their dedicated pages (no chat
+            // composer). The shared conversation composer still serves coach and tutor modes, so
+            // the inline usage row's geometry is measured across actual mode changes there.
+            var headerChecked = false;
+            foreach (var mode in new[] { 1, 0, 1, 0 })
             {
                 if (selectedEntry != null)
                 {
                     main.History.SelectedItem = null;
-                    selectedItems!.Remove(selectedEntry);
+                    selectedItems.Remove(selectedEntry);
                     selectedEntry = null;
                     Pump(80);
                 }
                 ((RadioButton)modes.Children[mode]).IsChecked = true;
                 render.Invoke(main, new[] { EntryFor(mode, usage) });
                 Pump(240);
-                Assert(bar.IsVisible && bar.ActualHeight > 0, "usage is missing after a mode change");
+                Assert(bar.IsVisible && bar.ActualHeight > 0,
+                    $"usage is missing after a mode change: mode={mode} checked={((RadioButton)modes.Children[mode]).IsChecked} bar.IsVisible={bar.IsVisible} height={bar.ActualHeight:0.#} parent={bar.Parent?.GetType().Name} grid.row={Grid.GetRow(bar)}");
                 Assert(Math.Abs(Left(activity) - Left(prompt)) <= 1 && Math.Abs(Right(notice) - Right(prompt)) <= 1,
                     $"mode {mode}: usage edges {Left(activity)}–{Right(notice)} should match prompt {Left(prompt)}–{Right(prompt)}");
                 Assert(Right(activity) < Left(volume) && Right(volume) < Left(notice),
                     $"mode {mode}: metrics and the AI notice must not overlap");
-                if (mode == 3)
+                if (mode == 1 && !headerChecked)
                 {
+                    headerChecked = true;
                     var title = (TextBlock)main.FindName("ResultTitle");
                     var status = (TextBlock)main.FindName("ResultStatus");
                     var copy = (Button)main.FindName("Copy");
@@ -2231,8 +2238,6 @@ internal static class Program
                     // The merged shared-conversation layout hides the legacy result header
                     // while no task is selected. Give it a real entry so this still measures
                     // the production header layout at its long-title edge.
-                    selectedItems = (System.Collections.ObjectModel.ObservableCollection<Entry>)windowType
-                        .GetField("entries", InstanceAny)!.GetValue(main)!;
                     selectedEntry = EntryFor(mode, usage);
                     selectedItems.Add(selectedEntry);
                     main.History.SelectedItem = selectedEntry;
@@ -2263,9 +2268,8 @@ internal static class Program
                     var gap = Top(bar) - Top(composer) - composer.ActualHeight;
                     Assert(bar.Parent == area && gap >= 0 && gap <= 8, $"usage should sit under the input, gap={gap}");
                 }
-                // FinEdu keeps every action in the shared conversation layout (upstream only
-                // used it for tutor/coach), so quiz/task modes also have the composer below
-                // the timeline and must keep the usage row outside it without overlap.
+                // In the shared conversation layout the composer sits below the timeline and
+                // the usage row must stay outside it without overlap.
                 Assert(Top(result) + result.ActualHeight <= Top(composer) + 1 &&
                        (!bar.IsAncestorOf(result) || Top(bar) + bar.ActualHeight <= Top(result)),
                     "usage must not overlap the conversation or move the shared composer above it");
@@ -2277,6 +2281,20 @@ internal static class Program
                     $"slot={usageSlot.IsVisible}/{usageSlot.Visibility}, trigger={Left(trigger):0.#}–{Right(trigger):0.#}, " +
                     $"model={Left(model):0.#}–{Right(model):0.#}, popup={popup.IsOpen}, mode={mode}, " +
                     $"slotParent={usageSlot.Parent?.GetType().Name}, modelParent={model.Parent?.GetType().Name}");
+            }
+            // Student 练习生成 / 作业点评 open dedicated workbench pages instead of the shared
+            // conversation; no chat composer (and no inline usage row) may remain on those pages.
+            foreach (var (workbenchMode, pageName) in new[] { (3, "PracticeLoop"), (4, "ReviewGenerator") })
+            {
+                ((RadioButton)modes.Children[workbenchMode]).IsChecked = true;
+                Pump(260);
+                var page = main.FindName(pageName) as FrameworkElement;
+                Assert(page != null && page.IsVisible && !area.IsVisible && !bar.IsVisible,
+                    $"student mode {workbenchMode} must open the dedicated {pageName} page without the chat usage row");
+                ((RadioButton)modes.Children[1]).IsChecked = true;
+                Pump(260);
+                Assert(area.IsVisible && composer.IsAncestorOf(bar) && bar.IsVisible,
+                    $"returning from {pageName} to 学习教练 must restore the inline usage row");
             }
             // Hovering opens the two-row readout, clicking pins it and clicking again releases it.
             if (!trigger.IsMouseOver)

@@ -167,6 +167,14 @@ CREATE TABLE IF NOT EXISTS turn_attachments (
     PRIMARY KEY (turn_id, position)
 );
 CREATE INDEX IF NOT EXISTS idx_turn_attachments_turn ON turn_attachments(turn_id);
+-- 1B 回收站软删除标记：仅记录「哪个稳定 ID 被移入回收站」，内容仍留在原表，恢复即撤销标记。
+CREATE TABLE IF NOT EXISTS studio_trash (
+    kind TEXT NOT NULL,
+    target_id TEXT NOT NULL,
+    trash_id TEXT,
+    trashed_at TEXT NOT NULL,
+    PRIMARY KEY (kind, target_id)
+);
 """
 
 _NOTEBOOK_SCHEMA = """
@@ -206,6 +214,14 @@ CREATE TABLE IF NOT EXISTS assets (
 CREATE TABLE IF NOT EXISTS meta (
     key TEXT PRIMARY KEY,
     value BLOB NOT NULL
+);
+-- 1B 回收站软删除标记（整理本条目）；软删除期间条目/标签/图片引用原样保留。
+CREATE TABLE IF NOT EXISTS studio_trash (
+    kind TEXT NOT NULL,
+    target_id TEXT NOT NULL,
+    trash_id TEXT,
+    trashed_at TEXT NOT NULL,
+    PRIMARY KEY (kind, target_id)
 );
 """
 
@@ -608,7 +624,11 @@ class StudioStore:
     def _session_row(self, conn: sqlite3.Connection, session_id: Any) -> sqlite3.Row:
         if not isinstance(session_id, str) or not session_id:
             raise StudioNotFound(NOT_FOUND_MESSAGE)
-        row = conn.execute('SELECT rowid AS seq, * FROM sessions WHERE id=?', (session_id,)).fetchone()
+        row = conn.execute(
+            "SELECT rowid AS seq, * FROM sessions WHERE id=? "
+            "AND id NOT IN (SELECT target_id FROM studio_trash WHERE kind='session')",
+            (session_id,),
+        ).fetchone()
         if row is None:
             raise StudioNotFound(NOT_FOUND_MESSAGE)
         return row
@@ -616,7 +636,11 @@ class StudioStore:
     def _turn_row(self, conn: sqlite3.Connection, turn_id: Any) -> sqlite3.Row:
         if not isinstance(turn_id, str) or not turn_id:
             raise StudioNotFound(NOT_FOUND_MESSAGE)
-        row = conn.execute('SELECT * FROM turns WHERE id=?', (turn_id,)).fetchone()
+        row = conn.execute(
+            'SELECT t.* FROM turns t JOIN sessions s ON s.id=t.session_id WHERE t.id=? '
+            "AND s.id NOT IN (SELECT target_id FROM studio_trash WHERE kind='session')",
+            (turn_id,),
+        ).fetchone()
         if row is None:
             raise StudioNotFound(NOT_FOUND_MESSAGE)
         return row
@@ -756,10 +780,13 @@ class StudioStore:
         else:
             raise StudioInvalid(VALIDATION_MESSAGE)
         with self._tx('sessions') as conn:
-            total = int(conn.execute('SELECT COUNT(*) FROM sessions').fetchone()[0])
+            visible = "id NOT IN (SELECT target_id FROM studio_trash WHERE kind='session')"
+            total = int(conn.execute(f'SELECT COUNT(*) FROM sessions WHERE {visible}').fetchone()[0])
             if needle:
                 matched = []
-                for row in conn.execute('SELECT rowid AS seq, * FROM sessions ORDER BY updated_at DESC, rowid DESC').fetchall():
+                for row in conn.execute(
+                    f'SELECT rowid AS seq, * FROM sessions WHERE {visible} ORDER BY updated_at DESC, rowid DESC'
+                ).fetchall():
                     view = self._session_view(conn, row, counts=self._session_counts(conn, row['id']))
                     haystack = '\n'.join([view['title'], view['subject'], view['stage'], view['topic']]).casefold()
                     if needle in haystack:
@@ -769,7 +796,7 @@ class StudioStore:
                 return {'role': self.role, 'items': items, 'page': page_no, 'pageSize': size,
                         'total': total, 'hasMore': page_no * size < total}
             rows = conn.execute(
-                'SELECT * FROM sessions ORDER BY updated_at DESC, rowid DESC LIMIT ? OFFSET ?',
+                f'SELECT * FROM sessions WHERE {visible} ORDER BY updated_at DESC, rowid DESC LIMIT ? OFFSET ?',
                 (size, (page_no - 1) * size),
             ).fetchall()
             items = [self._session_view(conn, row, counts=self._session_counts(conn, row['id'])) for row in rows]
@@ -890,6 +917,146 @@ class StudioStore:
             self._session_row(conn, session_id)
             conn.execute('DELETE FROM sessions WHERE id=?', (session_id,))
         return {'deleted': True, 'id': session_id}
+
+    # ---- 1B 回收站软删除：保留稳定 ID 与原表内容，移入=打标记，恢复=撤标记，彻底删除=物理删除 ----
+    def legacy_state(self, kind: str, target_id: Any) -> dict[str, Any]:
+        """查询旧库会话/整理本是否仍存在、是否处于回收站软删除状态。"""
+        if kind not in ('session', 'notebook'):
+            raise StudioInvalid(VALIDATION_MESSAGE)
+        dbkind, table, tkind = ('sessions', 'sessions', 'session') if kind == 'session' else ('notebook', 'entries', 'entry')
+        with self._tx(dbkind) as conn:
+            exists = False
+            if isinstance(target_id, str) and target_id:
+                exists = conn.execute(f'SELECT 1 FROM {table} WHERE id=?', (target_id,)).fetchone() is not None
+            row = conn.execute(
+                'SELECT trash_id, trashed_at FROM studio_trash WHERE kind=? AND target_id=?', (tkind, str(target_id or ''))
+            ).fetchone()
+        return {'kind': kind, 'id': target_id, 'exists': exists, 'trashed': row is not None,
+                'trashId': row['trash_id'] if row is not None else None,
+                'trashedAt': row['trashed_at'] if row is not None else None}
+
+    def trash_session(self, session_id: Any, *, trash_id: str | None = None) -> dict[str, Any]:
+        """事务内软删除会话：仅写入 studio_trash 标记，会话/轮次/消息/附件原样保留。"""
+        if not isinstance(session_id, str) or not session_id:
+            raise StudioNotFound(NOT_FOUND_MESSAGE)
+        with self._tx('sessions') as conn:
+            raw = conn.execute('SELECT id FROM sessions WHERE id=?', (session_id,)).fetchone()
+            if raw is None:
+                raise StudioNotFound(NOT_FOUND_MESSAGE)
+            existing = conn.execute(
+                "SELECT trash_id FROM studio_trash WHERE kind='session' AND target_id=?", (session_id,)
+            ).fetchone()
+            if existing is not None:
+                if trash_id is not None and existing['trash_id'] not in (None, trash_id):
+                    raise StudioConflict('该会话已在回收站中。')
+                return {'trashed': True, 'id': session_id, 'already': True}
+            conn.execute(
+                "INSERT INTO studio_trash(kind, target_id, trash_id, trashed_at) VALUES ('session',?,?,?)",
+                (session_id, trash_id, stamp()),
+            )
+        return {'trashed': True, 'id': session_id, 'already': False}
+
+    def restore_session(self, session_id: Any, *, trash_id: str | None = None) -> dict[str, Any]:
+        """事务内从回收站恢复会话：撤销软删除标记，原 ID/轮次/消息/附件立即可继续编辑。"""
+        if not isinstance(session_id, str) or not session_id:
+            raise StudioNotFound(NOT_FOUND_MESSAGE)
+        with self._tx('sessions') as conn:
+            raw = conn.execute('SELECT id FROM sessions WHERE id=?', (session_id,)).fetchone()
+            if raw is None:
+                raise StudioNotFound('原会话记录不存在，无法恢复。')
+            existing = conn.execute(
+                "SELECT trash_id FROM studio_trash WHERE kind='session' AND target_id=?", (session_id,)
+            ).fetchone()
+            if existing is None:
+                return {'restored': True, 'id': session_id, 'already': True}
+            if trash_id is not None and existing['trash_id'] not in (None, trash_id):
+                raise StudioConflict('回收站记录与原会话不匹配，未恢复。')
+            conn.execute("DELETE FROM studio_trash WHERE kind='session' AND target_id=?", (session_id,))
+        return {'restored': True, 'id': session_id, 'already': False}
+
+    def purge_session(self, session_id: Any, *, trash_id: str | None = None) -> dict[str, Any]:
+        """事务内物理删除回收站中的旧会话（级联轮次/消息/附件）；幂等，供到期清理重试。"""
+        if not isinstance(session_id, str) or not session_id:
+            raise StudioNotFound(NOT_FOUND_MESSAGE)
+        with self._tx('sessions') as conn:
+            existing = conn.execute(
+                "SELECT trash_id FROM studio_trash WHERE kind='session' AND target_id=?", (session_id,)
+            ).fetchone()
+            raw = conn.execute('SELECT id FROM sessions WHERE id=?', (session_id,)).fetchone()
+            if existing is None:
+                if raw is None:
+                    return {'purged': True, 'id': session_id, 'already': True}
+                raise StudioConflict('该会话不在回收站中，拒绝彻底删除。')
+            if trash_id is not None and existing['trash_id'] not in (None, trash_id):
+                raise StudioConflict('回收站记录与原会话不匹配，未彻底删除。')
+            if raw is not None:
+                conn.execute('DELETE FROM sessions WHERE id=?', (session_id,))
+            conn.execute("DELETE FROM studio_trash WHERE kind='session' AND target_id=?", (session_id,))
+        return {'purged': True, 'id': session_id, 'already': raw is None}
+
+    def purge_trash_batch(self, ops: Any) -> dict[str, Any]:
+        """在旧库事务内批量彻底删除回收站条目（会话/整理本）：任一项失败整批回滚。
+
+        用于第二轮到期清理：只有全部旧库删除成功才提交；失败时旧库内容保持原样，
+        由调用方的第二轮事务回滚保证回收站条目可重试。
+        """
+        if not isinstance(ops, list):
+            raise StudioInvalid(VALIDATION_MESSAGE)
+        plan: dict[str, list[tuple[str, str | None]]] = {'session': [], 'notebook': []}
+        seen: set[tuple[str, str]] = set()
+        for op in ops:
+            if not isinstance(op, dict):
+                raise StudioInvalid(VALIDATION_MESSAGE)
+            kind = op.get('kind')
+            target = op.get('id')
+            tid = op.get('trashId')
+            if kind not in ('session', 'notebook') or not isinstance(target, str) or not target:
+                raise StudioInvalid(VALIDATION_MESSAGE)
+            if tid is not None and not isinstance(tid, str):
+                raise StudioInvalid(VALIDATION_MESSAGE)
+            key = (kind, target)
+            if key in seen:
+                continue
+            seen.add(key)
+            plan[kind].append((target, tid))
+        if plan['notebook']:
+            self._require_student()
+        orphaned: list[str] = []
+        with self._tx('sessions') as sconn:
+            with self._tx('notebook') as nconn:
+                for target, tid in plan['session']:
+                    existing = sconn.execute(
+                        "SELECT trash_id FROM studio_trash WHERE kind='session' AND target_id=?", (target,)
+                    ).fetchone()
+                    raw = sconn.execute('SELECT id FROM sessions WHERE id=?', (target,)).fetchone()
+                    if existing is None:
+                        if raw is not None:
+                            raise StudioConflict('该会话不在回收站中，拒绝彻底删除。')
+                        continue
+                    if tid is not None and existing['trash_id'] not in (None, tid):
+                        raise StudioConflict('回收站记录与原会话不匹配，未彻底删除。')
+                    if raw is not None:
+                        sconn.execute('DELETE FROM sessions WHERE id=?', (target,))
+                    sconn.execute("DELETE FROM studio_trash WHERE kind='session' AND target_id=?", (target,))
+                for target, tid in plan['notebook']:
+                    existing = nconn.execute(
+                        "SELECT trash_id FROM studio_trash WHERE kind='entry' AND target_id=?", (target,)
+                    ).fetchone()
+                    raw = nconn.execute('SELECT id FROM entries WHERE id=?', (target,)).fetchone()
+                    if existing is None:
+                        if raw is not None:
+                            raise StudioConflict('该整理本记录不在回收站中，拒绝彻底删除。')
+                        continue
+                    if tid is not None and existing['trash_id'] not in (None, tid):
+                        raise StudioConflict('回收站记录与原整理本记录不匹配，未彻底删除。')
+                    if raw is not None:
+                        nconn.execute('DELETE FROM entry_tags WHERE entry_id=?', (target,))
+                        nconn.execute('DELETE FROM entries WHERE id=?', (target,))
+                        orphaned.extend(self._cleanup_assets(nconn))
+                    nconn.execute("DELETE FROM studio_trash WHERE kind='entry' AND target_id=?", (target,))
+        for asset_id in orphaned:
+            self._remove_asset_file(asset_id)
+        return {'purged': [op.get('id') for op in ops if isinstance(op, dict)], 'orphanedAssets': orphaned}
 
     def session_turns(self, session_id: Any, page: Any = None, page_size: Any = None) -> dict[str, Any]:
         page_no, size = parse_pagination(page, page_size, default_size=20, max_size=MAX_PAGE_SIZE)
@@ -1647,7 +1814,8 @@ class StudioStore:
             with self._tx('sessions') as sconn:
                 found = sconn.execute(
                     "SELECT 1 FROM messages m JOIN turns t ON t.id=m.turn_id JOIN sessions s ON s.id=t.session_id "
-                    "WHERE m.id=? AND m.turn_id=? AND t.session_id=? AND m.role='assistant'", (mid, tid, sid)
+                    "WHERE m.id=? AND m.turn_id=? AND t.session_id=? AND m.role='assistant' "
+                    "AND s.id NOT IN (SELECT target_id FROM studio_trash WHERE kind='session')", (mid, tid, sid)
                 ).fetchone()
                 return 'valid' if found is not None else 'invalid'
         except StudioError:
@@ -1796,7 +1964,7 @@ class StudioStore:
         with self._tx('notebook') as conn:
             tags = self._tags_payload(conn)
             tag_map = self._entry_tag_map(conn, tags)
-            rows = conn.execute('SELECT rowid AS seq, * FROM entries ORDER BY rowid ASC').fetchall()
+            rows = conn.execute('SELECT rowid AS seq, * FROM entries WHERE id NOT IN (SELECT target_id FROM studio_trash WHERE kind=\'entry\') ORDER BY rowid ASC').fetchall()
             views = [self._entry_view(conn, row, tags=tags, tag_map=tag_map) for row in rows]
             seq_by_id = {row['id']: int(row['seq']) for row in rows}
         tag_ids = {tag['id'] for tag in tags}
@@ -1860,7 +2028,7 @@ class StudioStore:
     def get_entry(self, entry_id: Any) -> dict[str, Any]:
         self._require_student()
         with self._tx('notebook') as conn:
-            row = conn.execute('SELECT rowid AS seq, * FROM entries WHERE id=?', (entry_id,)).fetchone() if isinstance(entry_id, str) else None
+            row = conn.execute('SELECT rowid AS seq, * FROM entries WHERE id=? AND id NOT IN (SELECT target_id FROM studio_trash WHERE kind=\'entry\')', (entry_id,)).fetchone() if isinstance(entry_id, str) else None
             if row is None:
                 raise StudioNotFound(NOT_FOUND_MESSAGE)
             tags = self._tags_payload(conn)
@@ -1884,7 +2052,7 @@ class StudioStore:
             tag_ids = self._validate_tag_ids(conn, data.get('tags'))
             source = self._normalize_source(data.get('source'))
             sig = content_signature(blocks, self._asset_digest)
-            existing = conn.execute('SELECT rowid AS seq, * FROM entries WHERE content_sig=? ORDER BY rowid ASC LIMIT 1', (sig,)).fetchone()
+            existing = conn.execute('SELECT rowid AS seq, * FROM entries WHERE content_sig=? AND id NOT IN (SELECT target_id FROM studio_trash WHERE kind=\'entry\') ORDER BY rowid ASC LIMIT 1', (sig,)).fetchone()
             if existing is not None:
                 tags = self._tags_payload(conn)
                 return {'entry': self._entry_view(conn, existing, tags=tags, tag_map=self._entry_tag_map(conn, tags)),
@@ -1901,7 +2069,7 @@ class StudioStore:
             )
             for tag_id in tag_ids:
                 conn.execute('INSERT OR IGNORE INTO entry_tags(entry_id, tag_id) VALUES (?,?)', (entry_id, tag_id))
-            row = conn.execute('SELECT rowid AS seq, * FROM entries WHERE id=?', (entry_id,)).fetchone()
+            row = conn.execute('SELECT rowid AS seq, * FROM entries WHERE id=? AND id NOT IN (SELECT target_id FROM studio_trash WHERE kind=\'entry\')', (entry_id,)).fetchone()
             tags = self._tags_payload(conn)
             return {'entry': self._entry_view(conn, row, tags=tags, tag_map=self._entry_tag_map(conn, tags)), 'duplicate': False}
 
@@ -1921,7 +2089,7 @@ class StudioStore:
         data = _body(raw)
         orphaned: list[str] = []
         with self._tx('notebook') as conn:
-            row = conn.execute('SELECT rowid AS seq, * FROM entries WHERE id=?', (entry_id,)).fetchone() if isinstance(entry_id, str) else None
+            row = conn.execute('SELECT rowid AS seq, * FROM entries WHERE id=? AND id NOT IN (SELECT target_id FROM studio_trash WHERE kind=\'entry\')', (entry_id,)).fetchone() if isinstance(entry_id, str) else None
             if row is None:
                 raise StudioNotFound(NOT_FOUND_MESSAGE)
             updates: dict[str, Any] = {}
@@ -1929,7 +2097,7 @@ class StudioStore:
             if 'blocks' in data:
                 blocks = normalize_blocks(data.get('blocks'), asset_exists=self._asset_exists(conn))
                 sig = content_signature(blocks, self._asset_digest)
-                clash = conn.execute('SELECT id FROM entries WHERE content_sig=? AND id<>? LIMIT 1', (sig, entry_id)).fetchone()
+                clash = conn.execute('SELECT id FROM entries WHERE content_sig=? AND id<>? AND id NOT IN (SELECT target_id FROM studio_trash WHERE kind=\'entry\') LIMIT 1', (sig, entry_id)).fetchone()
                 if clash is not None:
                     raise StudioConflict(DUPLICATE_NOTE_MESSAGE)
                 updates['blocks'] = self._enc(blocks)
@@ -1968,7 +2136,7 @@ class StudioStore:
                         conn.execute('INSERT OR IGNORE INTO entry_tags(entry_id, tag_id) VALUES (?,?)', (entry_id, tag_id))
                 if blocks_changed:
                     orphaned = self._cleanup_assets(conn)
-            row = conn.execute('SELECT rowid AS seq, * FROM entries WHERE id=?', (entry_id,)).fetchone()
+            row = conn.execute('SELECT rowid AS seq, * FROM entries WHERE id=? AND id NOT IN (SELECT target_id FROM studio_trash WHERE kind=\'entry\')', (entry_id,)).fetchone()
             tags = self._tags_payload(conn)
             view = self._entry_view(conn, row, tags=tags, tag_map=self._entry_tag_map(conn, tags))
         for asset_id in orphaned:
@@ -1979,7 +2147,10 @@ class StudioStore:
         self._require_student()
         orphaned: list[str] = []
         with self._tx('notebook') as conn:
-            row = conn.execute('SELECT id FROM entries WHERE id=?', (entry_id,)).fetchone() if isinstance(entry_id, str) else None
+            row = conn.execute(
+                'SELECT id FROM entries WHERE id=? AND id NOT IN (SELECT target_id FROM studio_trash WHERE kind=\'entry\')',
+                (entry_id,),
+            ).fetchone() if isinstance(entry_id, str) else None
             if row is None:
                 raise StudioNotFound(NOT_FOUND_MESSAGE)
             conn.execute('DELETE FROM entries WHERE id=?', (entry_id,))
@@ -1988,6 +2159,74 @@ class StudioStore:
             self._remove_asset_file(asset_id)
         return {'deleted': True, 'id': entry_id}
 
+    # ---- 1B 回收站软删除（整理本）：保留稳定 ID、标签、图片引用与文件 ----
+    def trash_entry(self, entry_id: Any, *, trash_id: str | None = None) -> dict[str, Any]:
+        """事务内软删除整理本条目：仅写入 studio_trash 标记；条目内容/标签/图片原样保留。"""
+        self._require_student()
+        if not isinstance(entry_id, str) or not entry_id:
+            raise StudioNotFound(NOT_FOUND_MESSAGE)
+        with self._tx('notebook') as conn:
+            raw = conn.execute('SELECT id FROM entries WHERE id=?', (entry_id,)).fetchone()
+            if raw is None:
+                raise StudioNotFound(NOT_FOUND_MESSAGE)
+            existing = conn.execute(
+                "SELECT trash_id FROM studio_trash WHERE kind='entry' AND target_id=?", (entry_id,)
+            ).fetchone()
+            if existing is not None:
+                if trash_id is not None and existing['trash_id'] not in (None, trash_id):
+                    raise StudioConflict('该整理本记录已在回收站中。')
+                return {'trashed': True, 'id': entry_id, 'already': True}
+            conn.execute(
+                "INSERT INTO studio_trash(kind, target_id, trash_id, trashed_at) VALUES ('entry',?,?,?)",
+                (entry_id, trash_id, stamp()),
+            )
+        return {'trashed': True, 'id': entry_id, 'already': False}
+
+    def restore_entry(self, entry_id: Any, *, trash_id: str | None = None) -> dict[str, Any]:
+        """事务内从回收站恢复整理本：撤销软删除标记，原 ID/标签/图片引用立即可继续编辑。"""
+        self._require_student()
+        if not isinstance(entry_id, str) or not entry_id:
+            raise StudioNotFound(NOT_FOUND_MESSAGE)
+        with self._tx('notebook') as conn:
+            raw = conn.execute('SELECT id FROM entries WHERE id=?', (entry_id,)).fetchone()
+            if raw is None:
+                raise StudioNotFound('原整理本记录不存在，无法恢复。')
+            existing = conn.execute(
+                "SELECT trash_id FROM studio_trash WHERE kind='entry' AND target_id=?", (entry_id,)
+            ).fetchone()
+            if existing is None:
+                return {'restored': True, 'id': entry_id, 'already': True}
+            if trash_id is not None and existing['trash_id'] not in (None, trash_id):
+                raise StudioConflict('回收站记录与原整理本记录不匹配，未恢复。')
+            conn.execute("DELETE FROM studio_trash WHERE kind='entry' AND target_id=?", (entry_id,))
+        return {'restored': True, 'id': entry_id, 'already': False}
+
+    def purge_entry(self, entry_id: Any, *, trash_id: str | None = None) -> dict[str, Any]:
+        """事务内物理删除回收站中的整理本（含标签关联）并清理不再被引用的图片；幂等。"""
+        self._require_student()
+        if not isinstance(entry_id, str) or not entry_id:
+            raise StudioNotFound(NOT_FOUND_MESSAGE)
+        orphaned: list[str] = []
+        with self._tx('notebook') as conn:
+            existing = conn.execute(
+                "SELECT trash_id FROM studio_trash WHERE kind='entry' AND target_id=?", (entry_id,)
+            ).fetchone()
+            raw = conn.execute('SELECT id FROM entries WHERE id=?', (entry_id,)).fetchone()
+            if existing is None:
+                if raw is None:
+                    return {'purged': True, 'id': entry_id, 'already': True}
+                raise StudioConflict('该整理本记录不在回收站中，拒绝彻底删除。')
+            if trash_id is not None and existing['trash_id'] not in (None, trash_id):
+                raise StudioConflict('回收站记录与原整理本记录不匹配，未彻底删除。')
+            if raw is not None:
+                conn.execute('DELETE FROM entry_tags WHERE entry_id=?', (entry_id,))
+                conn.execute('DELETE FROM entries WHERE id=?', (entry_id,))
+                orphaned = self._cleanup_assets(conn)
+            conn.execute("DELETE FROM studio_trash WHERE kind='entry' AND target_id=?", (entry_id,))
+        for asset_id in orphaned:
+            self._remove_asset_file(asset_id)
+        return {'purged': True, 'id': entry_id, 'already': raw is None, 'orphanedAssets': orphaned}
+
     def set_mastery(self, entry_id: Any, raw: Any = None) -> dict[str, Any]:
         self._require_student()
         data = _body(raw)
@@ -1995,11 +2234,11 @@ class StudioStore:
         if not isinstance(mastery, str) or mastery not in MASTERY_LABELS:
             raise StudioInvalid(VALIDATION_MESSAGE)
         with self._tx('notebook') as conn:
-            row = conn.execute('SELECT rowid AS seq, * FROM entries WHERE id=?', (entry_id,)).fetchone() if isinstance(entry_id, str) else None
+            row = conn.execute('SELECT rowid AS seq, * FROM entries WHERE id=? AND id NOT IN (SELECT target_id FROM studio_trash WHERE kind=\'entry\')', (entry_id,)).fetchone() if isinstance(entry_id, str) else None
             if row is None:
                 raise StudioNotFound(NOT_FOUND_MESSAGE)
             conn.execute('UPDATE entries SET mastery=?, updated_at=? WHERE id=?', (mastery, stamp(), entry_id))
-            row = conn.execute('SELECT rowid AS seq, * FROM entries WHERE id=?', (entry_id,)).fetchone()
+            row = conn.execute('SELECT rowid AS seq, * FROM entries WHERE id=? AND id NOT IN (SELECT target_id FROM studio_trash WHERE kind=\'entry\')', (entry_id,)).fetchone()
             tags = self._tags_payload(conn)
             return {'entry': self._entry_view(conn, row, tags=tags, tag_map=self._entry_tag_map(conn, tags))}
 
@@ -2010,12 +2249,12 @@ class StudioStore:
         if action not in ('check', 'clear'):
             raise StudioInvalid(VALIDATION_MESSAGE)
         with self._tx('notebook') as conn:
-            row = conn.execute('SELECT rowid AS seq, * FROM entries WHERE id=?', (entry_id,)).fetchone() if isinstance(entry_id, str) else None
+            row = conn.execute('SELECT rowid AS seq, * FROM entries WHERE id=? AND id NOT IN (SELECT target_id FROM studio_trash WHERE kind=\'entry\')', (entry_id,)).fetchone() if isinstance(entry_id, str) else None
             if row is None:
                 raise StudioNotFound(NOT_FOUND_MESSAGE)
             if action == 'clear':
                 conn.execute('UPDATE entries SET source=NULL, source_cleared=1, updated_at=? WHERE id=?', (stamp(), entry_id))
-                row = conn.execute('SELECT rowid AS seq, * FROM entries WHERE id=?', (entry_id,)).fetchone()
+                row = conn.execute('SELECT rowid AS seq, * FROM entries WHERE id=? AND id NOT IN (SELECT target_id FROM studio_trash WHERE kind=\'entry\')', (entry_id,)).fetchone()
             tags = self._tags_payload(conn)
             return {'entry': self._entry_view(conn, row, tags=tags, tag_map=self._entry_tag_map(conn, tags))}
 
@@ -2024,7 +2263,7 @@ class StudioStore:
         with self._tx('notebook') as conn:
             tags = self._tags_payload(conn)
             tag_map = self._entry_tag_map(conn, tags)
-            rows = conn.execute('SELECT rowid AS seq, * FROM entries ORDER BY rowid ASC').fetchall()
+            rows = conn.execute('SELECT rowid AS seq, * FROM entries WHERE id NOT IN (SELECT target_id FROM studio_trash WHERE kind=\'entry\') ORDER BY rowid ASC').fetchall()
             views = [self._entry_view(conn, row, tags=tags, tag_map=tag_map) for row in rows]
         by_mastery = {level: 0 for level in MASTERY_LEVELS}
         subjects: set[str] = set()

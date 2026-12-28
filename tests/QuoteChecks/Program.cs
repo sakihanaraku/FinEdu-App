@@ -21,7 +21,7 @@ namespace QuoteChecks;
 /// Offline quote checks: exact selections, transient toolbar, single quote card and the
 /// existing Studio quote wire fields. No backend process, login, real account files or user data.
 /// </summary>
-internal static class Program
+internal static partial class Program
 {
     private const BindingFlags StaticAny = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
     private const BindingFlags InstanceAny = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
@@ -43,7 +43,7 @@ internal static class Program
     private static readonly List<string> failed = new();
 
     [STAThread]
-    private static int Main()
+    private static int Main(string[] args)
     {
         Console.OutputEncoding = Encoding.UTF8;
         try
@@ -68,6 +68,38 @@ internal static class Program
             };
             shell.Show();
             Pump(100);
+            if (args.Contains("--real-input"))
+            {
+                try
+                {
+                    Test("real OS input on actual FinEdu MainWindow (synthetic): drag-select → quote → cancel, keyboard, wheel-scroll cancel", RealInputAcceptance);
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine("HARNESS ERROR: " + ex);
+                    failed.Add("real-input");
+                }
+                Console.WriteLine();
+                Console.WriteLine($"QuoteChecks(real-input): {passed} passed, {failed.Count} failed");
+                try { shell.Close(); app.Shutdown(); } catch { }
+                return failed.Count > 0 ? 1 : 0;
+            }
+            if (args.Contains("--real-attach-dialog"))
+            {
+                try
+                {
+                    Test("real native 选择文件 picker on isolated FinEdu MainWindow: select synthetic file → add, remove, reopen+cancel adds nothing, zero sends", RealAttachPickerAcceptance);
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine("HARNESS ERROR: " + ex);
+                    failed.Add("real-attach-dialog");
+                }
+                Console.WriteLine();
+                Console.WriteLine($"QuoteChecks(real-attach-dialog): {passed} passed, {failed.Count} failed");
+                try { shell.Close(); app.Shutdown(); } catch { }
+                return failed.Count > 0 ? 1 : 0;
+            }
 
             Test("student exact selection, provenance and quote card", StudentSelectionAndQuote);
             Test("inline quote chip sits before the caret, shows a single-line excerpt and clears in place", InlineQuoteChip);

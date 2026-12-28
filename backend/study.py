@@ -66,7 +66,8 @@ TASK_STATUSES = ('todo', 'doing', 'done', 'skipped')
 ERROR_TYPES = ('概念理解', '计算失误', '审题偏差', '记忆遗忘', '迁移困难')
 
 MISTAKE_FIELDS = ('id', 'date', 'topic', 'question', 'my_answer', 'correct_answer',
-                  'error_type', 'stage', 'next_review', 'source', 'analysis')
+                  'error_type', 'stage', 'next_review', 'source', 'analysis',
+                  'origin', 'voided', 'correctedOutcome', 'correctedAt', 'correctionId')
 LEGACY_MISTAKE_FIELDS = MISTAKE_FIELDS[:9]
 _MISTAKE_FIXED = ('date', 'topic', 'question', 'my_answer', 'correct_answer',
                   'error_type', 'stage', 'next_review')
@@ -290,6 +291,21 @@ def _validated_fields(source, *, partial: bool = False) -> dict | None:
     if len(label) > MAX_SOURCE:
         return None
     fields['source'] = label
+    # 第 8 阶段来源关联与更正标记：只作为错题 front matter 的可选元数据，旧文件缺省仍可读。
+    origin = source.get('origin', '')
+    if not isinstance(origin, str):
+        origin = ''
+    origin = origin.strip()
+    if len(origin) > 120 or any(ch.isspace() for ch in origin):
+        return None
+    fields['origin'] = origin
+    fields['voided'] = source.get('voided') is True
+    outcome = source.get('correctedOutcome', '')
+    fields['correctedOutcome'] = outcome if isinstance(outcome, str) and len(outcome) <= 20 else ''
+    corrected_at = source.get('correctedAt', '')
+    fields['correctedAt'] = corrected_at if isinstance(corrected_at, str) and len(corrected_at) <= 40 else ''
+    correction_id = source.get('correctionId', '')
+    fields['correctionId'] = correction_id if isinstance(correction_id, str) and len(correction_id) <= 96 else ''
     return fields
 
 
@@ -311,6 +327,8 @@ def _mistake_markdown(row: dict) -> str:
         f"- 来源：{label}",
         f"- 复习安排：第 {row['stage']} 阶段 · 下次复习 {row['next_review']}",
     ]
+    if row.get('voided'):
+        lines.append('- 更正：该题经学生确认误判已更正为「正确」，不再计入复习队列；本记录保留可查阅。')
     analysis = row.get('analysis', '')
     if analysis and analysis == row.get('question', ''):
         # Review grading returns each wrong item as one analysed passage. Keep it once and
@@ -329,8 +347,13 @@ def _mistake_markdown(row: dict) -> str:
 def _render_mistake_file(row: dict) -> str:
     """One mistake = one Markdown file with JSON-encoded front matter and readable body."""
     lines = ['---']
+    # 第 8 阶段新增的可选元数据只在有值时写出：旧错题文件的既有 front matter 格式完全不变。
+    optional_defaults = {'origin': '', 'voided': False, 'correctedOutcome': '', 'correctedAt': '', 'correctionId': ''}
     for key in MISTAKE_FIELDS:
-        lines.append(f"{key}: {json.dumps(row.get(key, ''), ensure_ascii=False)}")
+        value = row.get(key, '')
+        if key in optional_defaults and value == optional_defaults[key]:
+            continue
+        lines.append(f"{key}: {json.dumps(value, ensure_ascii=False)}")
     lines += ['---', '', _mistake_markdown(row)]
     return '\n'.join(lines)
 
@@ -547,11 +570,18 @@ def record_grade_mistakes(root, round_number: int, grade, *, when: datetime | No
         directory = archive_root(root) / 'mistakes'
         rows = _read_mistakes(directory)
         used = {row['id'] for row in rows}
+        # 同一评分轮 + 题序（origin）只归档一次：重复回调/对账重放不重复写错题。
+        known_origins = {str(row.get('origin')) for row in rows if row.get('origin')}
+        index = 0
         for raw in texts:
             if not isinstance(raw, str):
                 continue
             analysis = raw.strip()
             if not analysis or len(analysis) > MAX_ANALYSIS:
+                continue
+            index += 1
+            origin = f'grading:{round_number}:item:{index}'
+            if origin in known_origins:
                 continue
             if len(used) >= MAX_MISTAKES:
                 break
@@ -568,8 +598,11 @@ def record_grade_mistakes(root, round_number: int, grade, *, when: datetime | No
                 'next_review': (today + timedelta(days=1)).isoformat(),
                 'source': '作业点评',
                 'analysis': analysis,
+                # 与统一证据 evidence key（grading:{轮次}:item:{序号}）一一对应，同一评分轮重放不会重复。
+                'origin': origin,
             }
             _write_mistake(directory, row)
+            known_origins.add(origin)
             used.add(memory_id)
             created.append(memory_id)
     return created
@@ -587,10 +620,12 @@ def record_practice_result(root, *, topic: str, score: float, mistakes, mastery,
     created: list[str] = []
     skipped = 0
     dropped = 0
+    origins: dict[str, str] = {}
     with _archive_write_lock(root):
         base = archive_root(root)
         directory = base / 'mistakes'
         rows = _read_mistakes(directory)
+        by_origin = {str(row.get('origin')): row.get('id') for row in rows if row.get('origin')}
         seen = {(row['question'], row['date']) for row in rows if row.get('source') == PRACTICE_SOURCE}
         used = {row['id'] for row in rows}
         for entry in list(mistakes)[:MAX_OPS]:
@@ -598,7 +633,13 @@ def record_practice_result(root, *, topic: str, score: float, mistakes, mastery,
             if fields is None:
                 dropped += 1
                 continue
-            if (fields['question'], fields['date']) in seen:
+            origin = fields.get('origin') or ''
+            if origin and origin in by_origin:
+                # 同一证据 key 的重放直接复用原错题，绝不重复写一份。
+                skipped += 1
+                origins[origin] = str(by_origin[origin])
+                continue
+            if not origin and (fields['question'], fields['date']) in seen:
                 skipped += 1
                 continue
             if len(used) >= MAX_MISTAKES:
@@ -608,6 +649,9 @@ def record_practice_result(root, *, topic: str, score: float, mistakes, mastery,
             _write_mistake(directory, {'id': memory_id, **fields})
             used.add(memory_id)
             seen.add((fields['question'], fields['date']))
+            if origin:
+                by_origin[origin] = memory_id
+                origins[origin] = memory_id
             created.append(memory_id)
         current = _read_progress(base / 'progress' / 'progress.json')
         blended = {}
@@ -625,7 +669,8 @@ def record_practice_result(root, *, topic: str, score: float, mistakes, mastery,
             _write_atomic(base / 'progress' / 'progress.json',
                           json.dumps(updated, ensure_ascii=False, indent=2) + '\n')
     return {'mistakes': created, 'skipped': skipped, 'dropped': dropped,
-            'mastery': len(blended) if updated is not None else 0, 'task': updated is not None}
+            'mastery': len(blended) if updated is not None else 0, 'task': updated is not None,
+            'origins': origins}
 
 
 def read_coach_brief(root) -> dict:
@@ -831,7 +876,7 @@ def _archive_prompt_text(data: dict) -> str:
     plan = data['plan'].strip()
     progress = data['progress']
     progress_text = '' if progress == _default_progress() else json.dumps(progress, ensure_ascii=False)
-    mistakes = data['mistakes']
+    mistakes = active_mistakes(data['mistakes'])
     mistake_lines = []
     for row in mistakes:
         answer = row['my_answer'] if row['my_answer'] else '（空）'
@@ -877,3 +922,74 @@ def build_archive_prompt(root) -> str:
         return '## 当前学习档案（读取自工作区文件）\n' + _archive_prompt_text(data)
     except (StudyError, OSError):
         return '## 当前学习档案（读取自工作区文件）\n（无法读取学习档案）'
+
+
+# ---------------------------------------------------------------------------
+# 第 8 阶段：来源标记、更正与重算（只被 round2.evidence 的确认步骤调用）
+# ---------------------------------------------------------------------------
+def active_mistakes(mistakes) -> list[dict]:
+    """仍然有效（未被学生确认作废）的错题；作废记录保留在 Markdown 里可查阅。"""
+    return [row for row in (mistakes or []) if isinstance(row, dict) and not row.get('voided')]
+
+
+def find_mistake_by_origin(root, origin: str) -> dict | None:
+    if not isinstance(origin, str) or not origin:
+        return None
+    for row in _read_mistakes(archive_root(root) / 'mistakes'):
+        if str(row.get('origin') or '') == origin:
+            return row
+    return None
+
+
+def void_mistake(root, mistake_id: str, event_id: str, correction_id: str, when: str = '') -> bool:
+    """把选定的一条错题标记为已更正（保留原文可读），不再计入复习队列/风险/计划。"""
+    if not isinstance(mistake_id, str) or not ID_RE.fullmatch(mistake_id):
+        return False
+    directory = archive_root(root) / 'mistakes'
+    with _archive_write_lock(root):
+        rows = _read_mistakes(directory)
+        row = next((item for item in rows if item.get('id') == mistake_id), None)
+        if row is None:
+            return False
+        if row.get('voided'):
+            return False
+        updated = {key: row.get(key, '') for key in MISTAKE_FIELDS if key != 'id'}
+        updated['voided'] = True
+        updated['correctedOutcome'] = 'correct'
+        updated['correctedAt'] = when or datetime.now().astimezone().isoformat()
+        updated['correctionId'] = correction_id[:96]
+        _write_mistake(directory, {'id': mistake_id, **updated,
+                                   'origin': str(row.get('origin') or '') or event_id})
+    return True
+
+
+def apply_mastery_recompute(root, updates: dict) -> bool:
+    """把按剩余可验证观测重算的掌握度写回 progress.json；值为 None 表示该知识点已无有效观测。"""
+    if not isinstance(updates, dict) or not updates:
+        return False
+    with _archive_write_lock(root):
+        base = archive_root(root)
+        path = base / 'progress' / 'progress.json'
+        current = _read_progress(path)
+        mastery = dict(current.get('mastery') or {})
+        changed = False
+        for name, value in updates.items():
+            key = str(name).strip()[:MAX_MASTERY_KEY] if isinstance(name, str) else ''
+            if not key:
+                continue
+            if value is None:
+                if key in mastery:
+                    mastery.pop(key, None)
+                    changed = True
+                continue
+            if type(value) not in (int, float) or not 0 <= float(value) <= 1:
+                continue
+            rounded = round(float(value), 2)
+            if mastery.get(key) != rounded:
+                mastery[key] = rounded
+                changed = True
+        if not changed:
+            return True
+        current['mastery'] = mastery
+        _write_atomic(path, json.dumps(current, ensure_ascii=False, indent=2) + '\n')
+    return True

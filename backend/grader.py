@@ -51,7 +51,10 @@ SYSTEM = (
     '关键步骤或结论只对一部分判 partial；含义错误、缺少关键结论或自相矛盾判 wrong。\n'
     '3. 如果学生答案中包含需要核验的算式、代数式、方程或不等式，必须调用外部工具核验，不要心算。'
     '只采用 ok=true 且 verification.passed=true 的结果；ok=false 时可修正参数重试一次，仍失败就不要断言对错。\n'
-    '4. 核验完成后，只输出一个 JSON 对象，不要输出其他文字：\n'
+    '4. 工具核验有边界：精确符号化简或恒等变形在其覆盖的运算范围内可以作为证明；数值代入、抽样、有限差分或求根残差只支持被检查的取值或区间，'
+    '不能把可代入或数值抽样一致当成对任意取值成立的普遍证明（例如只验证了某几个 x 代入相等，不能据此宣称恒等式成立）；'
+    '工具不支持、ok=false 或结论不确定时不要断言对错，也不要据此误判学生合理的不同解法。\n'
+    '5. 核验完成后，只输出一个 JSON 对象，不要输出其他文字：\n'
     '{"verdict":"correct|partial|wrong","reason":"不超过80字的判分理由"}\n\n'
     '外部工具调用格式（只在需要核验时使用，每行一个，最多3个）：\n'
     '<tool_call>{"name":"symbolic","arguments":{"operation":"simplify","expression":"(2x+6)-(6+2x)"}}</tool_call>\n'
@@ -74,6 +77,9 @@ def deterministic_result(payload: dict) -> dict:
     correct = bool(graded['correct'])
     if correct:
         verdict, reason = 'correct', f'确定性判分：学生答案与标准答案等价（{method}）。'
+        if method in ('sampled', 'numeric'):
+            # 数值代入/抽样只支持被检查的取值，不能表述成普遍证明；由复核层按需再请模型核验边界。
+            reason = f'确定性判分：数值抽样下与标准答案一致（{method}，仅抽样证据，非符号证明）。'
     elif method == 'empty':
         verdict, reason = 'wrong', '学生未作答。'
     elif method == 'text':

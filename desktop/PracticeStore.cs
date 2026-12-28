@@ -98,6 +98,12 @@ internal sealed class PracticeRecord
 
     public List<PracticeQuestion> Questions { get; set; } = [];
     public List<string> Answers { get; set; } = [];
+    /// <summary>
+    /// 第 9 阶段：逐题“是否使用了本题提示”的真实记录。旧记录/其他入口没有该字段时保持 null（未记录），
+    /// 绝不把它当成“未使用提示”；学生在本次作答界面打开过提示就记 true，新界面提交时把
+    /// “打开过=true / 本次界面未打开=false”的明确布尔值随作答上报，未提交的旧数据仍未知。
+    /// </summary>
+    public List<bool?> HintUsed { get; set; } = [];
     public PracticeDiagnosis? Diagnosis { get; set; }
     public PracticeHandoff? Handoff { get; set; }
     public string Analysis { get; set; } = "";

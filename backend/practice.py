@@ -1,4 +1,4 @@
-"""Student practice loop: 生成 → 提交 → 诊断 → 交给教练记忆分析.
+﻿"""Student practice loop: 生成 → 提交 → 诊断 → 交给教练记忆分析.
 
 Every structured model answer is validated here, and the score, the answer distribution and the
 mastery ranking are recomputed from the per-question verdicts, so the desktop never has to trust
@@ -13,6 +13,7 @@ from datetime import datetime, timedelta
 
 from .memory import (MAX_EVIDENCE, MAX_SUBJECT as MEMORY_SUBJECT, MemoryClient, MemoryFailure,
                      MemoryMCPServer)
+from . import study as study_store
 from .study import (ERROR_TYPES, MAX_ANALYSIS as MISTAKE_ANALYSIS, MAX_ANSWER as MISTAKE_ANSWER,
                     MAX_MASTERY_KEY, MAX_QUESTION as MISTAKE_QUESTION, MAX_TASK_TOPIC, PRACTICE_SOURCE,
                     StudyError, build_archive_prompt, load_skill, read_coach_brief, record_practice_result)
@@ -332,15 +333,62 @@ def build_coach_prompt(payload: Mapping, handoff: Mapping) -> str:
     return _fit(lines)
 
 
-def hand_off(workspace, payload: Mapping) -> dict:
+def hand_off(workspace, payload: Mapping, *, run_id: str = '', round2_store=None) -> dict:
     """Hand one diagnosed loop to the coach's memory: archive, progress and learning memory.
 
     Every write is best effort. A failure only adds a note to the summary, so the coach analysis
     and the diagnosis the student already sees are never blocked by local storage problems.
+
+    第 8 阶段：写旧档案之前先把逐题证据与掌握度观测以 pending 状态登记进当前学生的
+    Round2Store（SQLite，DPAPI 加密，不另写明文题目/答案文件）；旧写入成功后再 activate
+    生效并应用账本操作。``round2_store`` 缺失或暂时不可用时旧档案带 origin 照常写入，之后由
+    重启/对账按精确来源回填，不重复计数也不臆造评价。
     """
+    round2_store = round2_store if round2_store is not None else getattr(workspace, 'round2_store', None)
     diagnosis = payload['diagnosis']
     questions = {question['id']: question for question in payload['questions']}
     today = datetime.now().astimezone().date()
+    ref = str(run_id or payload.get('attemptId') or 'local')
+    evidence_mod = None
+    docs: list[dict] = []
+    topic_groups: list[dict] = []
+    try:
+        from .round2 import evidence as evidence_mod
+        full_payload = dict(payload)
+        full_payload.setdefault('diagnosis', diagnosis)
+        full_payload.setdefault('questions', payload['questions'])
+        docs, topic_groups = evidence_mod.practice_docs(full_payload, ref)
+    except Exception:
+        evidence_mod, docs, topic_groups = None, [], []
+    ledger_ops: list[dict] = []
+    if evidence_mod is not None and docs:
+        try:
+            progress_now = study_store._read_progress(
+                study_store.archive_root(workspace.root) / 'progress' / 'progress.json')
+            before_map = progress_now.get('mastery') or {}
+            for group in topic_groups:
+                topic = group.get('topic')
+                top = float(group.get('max') or 0)
+                points = group.get('points') or []
+                if not topic or top <= 0 or not group.get('ids'):
+                    continue
+                score = sum(float(x) for x in points) / top
+                ledger_ops.append(evidence_mod.ledger_op(
+                    topic, before=before_map.get(topic), score=score, weight=0.6, first_factor=1.0,
+                    source='练习诊断', kind='practice', event_ids=list(group['ids']), date=today.isoformat(),
+                    op_id=f'op:practice:{ref}:{evidence_mod._topic_token(topic)}'))
+        except Exception:
+            ledger_ops = []
+    evidence_ids: list[str] = []
+    op_ids: list[str] = []
+    if evidence_mod is not None and docs and round2_store is not None:
+        try:
+            evidence_mod.stage_evidence(round2_store, docs, ledger_ops)
+            evidence_ids = [doc['id'] for doc in docs]
+            op_ids = [str(op['id']) for op in ledger_ops]
+        except Exception:
+            logger.warning('Evidence could not be staged; the archive origin will be replayed later.')
+            evidence_ids, op_ids = [], []
     mistakes = []
     for item in diagnosis['items']:
         question = questions.get(item['id'])
@@ -359,8 +407,22 @@ def hand_off(workspace, payload: Mapping) -> dict:
             'next_review': (today + timedelta(days=1)).isoformat(),
             'source': PRACTICE_SOURCE,
             'analysis': analysis[:MISTAKE_ANALYSIS],
+            # 同一次作答在工作台诊断、错题 Markdown、掌握历史共用同一个证据 key。
+            'origin': f'practice:{ref}:q{item["id"]}',
         })
-    summary = {'mistakes': 0, 'mastery': 0, 'memories': 0, 'tasks': 0, 'notes': []}
+    summary = {'mistakes': 0, 'mastery': 0, 'memories': 0, 'tasks': 0, 'notes': [], 'evidence': 0}
+
+    def _flush(applied: bool, patches: dict | None = None) -> None:
+        # 只有旧写入成功（applied=True）才把 pending 证据置为 active 并应用账本操作；
+        # 写入失败时证据保持 pending（可读、不计入），由对账/重试恢复，不臆造结果。
+        if evidence_mod is None or round2_store is None or not evidence_ids or not applied:
+            return
+        try:
+            evidence_mod.activate_evidence(round2_store, patches or {}, op_ids)
+        except Exception:
+            logger.warning('Evidence activation could not finish; it will replay later.')
+
+    written: dict = {}
     try:
         written = record_practice_result(
             workspace.root, topic=_text(payload.get('title'), MAX_TITLE) or '练习',
@@ -369,6 +431,7 @@ def hand_off(workspace, payload: Mapping) -> dict:
         summary['mistakes'] = len(written['mistakes'])
         summary['mastery'] = written['mastery']
         summary['tasks'] = 1 if written['task'] else 0
+        summary['evidence'] = len(docs)
         if written['skipped']:
             summary['notes'].append(f"{written['skipped']} 道错题此前已归档，未重复写入错题本。")
         if written['dropped']:
@@ -376,21 +439,41 @@ def hand_off(workspace, payload: Mapping) -> dict:
     except Exception:
         logger.warning('Practice hand-off could not update the study archive.')
         summary['notes'].append('学习档案写入失败，本次诊断未能归档到错题本。')
+    origin_map = written.get('origins') if isinstance(written.get('origins'), dict) else {}
+    patches: dict[str, dict] = {}
+    for doc in docs:
+        links = dict(doc.get('links') or {})
+        mid = origin_map.get(doc['id'])
+        links['mistakeIds'] = [mid] if mid else []
+        links['memoryIds'] = []
+        links['runId'] = ref
+        patches[doc['id']] = {'id': doc['id'], 'links': links}
+    _flush(bool(written), patches)
     weak = [row for row in diagnosis['mastery'] if row['mastery'] < WEAK_MASTERY][:MAX_WEAK_MEMORIES]
     if weak:
-        evidence = (f"练习「{_text(payload.get('title'), MAX_TITLE) or '练习'}」诊断（{diagnosis['score']} 分）："
-                    + '；'.join(row['knowledge'] for row in weak))[:MAX_EVIDENCE]
+        evidence_text = (f"练习「{_text(payload.get('title'), MAX_TITLE) or '练习'}」诊断（{diagnosis['score']} 分）："
+                         + '；'.join(row['knowledge'] for row in weak))[:MAX_EVIDENCE]
         client = MemoryClient(MemoryMCPServer(workspace))
         for row in weak:
             try:
-                client.remember('weakness', f"在「{row['knowledge']}」上存在薄弱点（练习诊断），需要针对练习。",
-                                subject=row['knowledge'][:MEMORY_SUBJECT], tags=['练习诊断'],
-                                evidence=evidence, source=PRACTICE_SOURCE)
+                refs = [doc['id'] for doc in docs if doc.get('topic') == row['knowledge']]
+                result = client.remember('weakness', f"在「{row['knowledge']}」上存在薄弱点（练习诊断），需要针对练习。",
+                                         subject=row['knowledge'][:MEMORY_SUBJECT], tags=['练习诊断'],
+                                         evidence=evidence_text, source=PRACTICE_SOURCE, refs=refs)
                 summary['memories'] += 1
+                entry = result.get('entry') if isinstance(result, dict) else None
+                memory_id = entry.get('id') if isinstance(entry, dict) else ''
+                if memory_id:
+                    for doc in docs:
+                        if doc.get('topic') == row['knowledge']:
+                            patches[doc['id']]['links']['memoryIds'] = list(dict.fromkeys(
+                                [*patches[doc['id']]['links'].get('memoryIds', []), memory_id]))
             except (MemoryFailure,) + STORAGE_ERRORS:
                 logger.warning('Practice weakness memory could not be recorded.')
         if summary['memories'] < len(weak):
             summary['notes'].append('部分薄弱点未能写入学习记忆。')
+        if written:
+            _flush(True, patches)
     return summary
 
 

@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Net.Http;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -16,6 +17,7 @@ public partial class MainWindow
         public bool StudioBacked;
         public bool Deleted;
         public int Epoch;
+        public StudioSessionSummary? Summary;
     }
 
     private sealed class ChatTurnRoute
@@ -132,6 +134,7 @@ public partial class MainWindow
             route.User.TurnId = turn.Id;
             route.Answer.TurnId = turn.Id;
             imported = true;
+            NotifySessionCatalogChanged();
             if (ReferenceEquals(Selected, route.Entry)) UpdateChatFollowTargetUi();
         }
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
@@ -338,6 +341,7 @@ public partial class MainWindow
         ChatRequireCurrent(route, ct);
         if (link.Deleted) throw new OperationCanceledException(ct);
         TaskSidebarApplySessionSummary(route.Entry, env?.Session);
+        if (env?.Session == null) NotifySessionCatalogChanged();
         var boundSession = string.IsNullOrWhiteSpace(turn.SessionId) ? sessionId : turn.SessionId;
         link.SessionId = boundSession;
         route.SessionId = boundSession;
@@ -455,6 +459,75 @@ public partial class MainWindow
         chatHistoryLoading = false;
     }
 
+    private void OnTrashSessionRestored(string sessionId)
+    {
+        if (!AccountCurrent || service.Offline || string.IsNullOrWhiteSpace(sessionId)) return;
+        Round2HomeInvalidate();
+        _ = Round2HomeLoadAsync();
+        _ = ChatHistoryRefreshAfterRestoreAsync(sessionId);
+    }
+
+    /// <summary>
+    /// Merge one restored studio session into the current account's in-memory history without
+    /// resetting epochs or replacing live entries (which would interrupt running turns and drafts).
+    /// </summary>
+    private async Task ChatHistoryRefreshAfterRestoreAsync(string sessionId)
+    {
+        if (!AccountCurrent || activeAccount is not ("student" or "teacher") || service.Offline || sessionId.Length == 0)
+            return;
+        var key = activeAccount;
+        var epoch = chatHistoryEpoch;
+        var ct = lifetime.Token;
+        try
+        {
+            if (chatHistoryLoadedKey != key) await ChatEnsureHistoryLoadedAsync();
+            for (var i = 0; i < 200 && (chatHistoryLoading || taskSidebarLoadingMore); i++)
+            {
+                await Task.Delay(50, ct);
+                if (epoch != chatHistoryEpoch || !AccountCurrent || key != activeAccount) return;
+            }
+            if (epoch != chatHistoryEpoch || !AccountCurrent || key != activeAccount) return;
+            Func<bool> alreadyBound = () => entries.Any(e => e.Owner == key && !e.Dropped &&
+                chatEntryLinks.TryGetValue(e, out var bound) && bound.SessionId == sessionId);
+            if (alreadyBound()) return;
+            var detail = await ChatStudio.GetSessionAsync(sessionId, ct);
+            if (epoch != chatHistoryEpoch || !AccountCurrent || key != activeAccount) return;
+            var summary = detail?.Session;
+            if (summary == null || string.IsNullOrWhiteSpace(summary.Id)) return;
+            var allTurns = new List<StudioTurn>();
+            var ids = new HashSet<string>(StringComparer.Ordinal);
+            for (var page = 1; page <= ChatMaxPages; page++)
+            {
+                var result = await ChatStudio.GetTurnsAsync(sessionId, page, 50, ct);
+                if (epoch != chatHistoryEpoch || !AccountCurrent || key != activeAccount) return;
+                if (result?.Items is not { Count: > 0 }) break;
+                foreach (var turn in result.Items)
+                    if (turn != null && !string.IsNullOrWhiteSpace(turn.Id) && ids.Add(turn.Id)) allTurns.Add(turn);
+                if (!result.HasMore) break;
+            }
+            if (epoch != chatHistoryEpoch || !AccountCurrent || key != activeAccount) return;
+            if (allTurns.Count == 0 || alreadyBound()) return;
+            allTurns = allTurns.OrderBy(t => t.Ordinal).ThenBy(t => t.CreatedAt, StringComparer.Ordinal).ToList();
+            var entry = ChatHydrateEntry(summary, allTurns, key);
+            if (entry == null) return;
+            taskSidebarPendingSessions.RemoveAll(x => x.Id == sessionId);
+            if (taskSidebarFailedSessions.Remove(sessionId)) taskSidebarLoadMoreNotice = "";
+            entries.Add(entry);
+            TaskSidebarPopulateFilters();
+            TaskSidebarUpdateLoadMoreUi();
+            Render();
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        catch (Exception ex) when (ex is ServiceError or AuthRequired or HttpRequestException or TaskCanceledException)
+        {
+            if (epoch == chatHistoryEpoch && AccountCurrent && key == activeAccount)
+            {
+                taskSidebarLoadMoreNotice = "恢复的会话暂未同步到侧栏，可稍后重试或重新打开回收站：" + UiFailureText(ex);
+                TaskSidebarUpdateLoadMoreUi();
+            }
+        }
+    }
+
     private static Mode ChatModeFor(string? action, string owner)
     {
         var known = Options.FirstOrDefault(m => m.ActionCode(owner) == action || m.Code == action);
@@ -563,7 +636,7 @@ public partial class MainWindow
             TaskSidebarPopulateFilters();
             TaskSidebarUpdateLoadMoreUi();
             Render();
-            if (History.SelectedItem == null && entries.Count > 0) History.SelectedIndex = 0;
+            if (Selected == null && History.HasItems) History.SelectedIndex = 0;
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
         catch (ServiceError) { }
@@ -597,6 +670,7 @@ public partial class MainWindow
         link.SessionId = summary.Id;
         link.StudioBacked = true;
         link.Epoch = epoch;
+        link.Summary = summary;
 
         ChatMessage? lastAnswer = null;
         StudioTurn? lastServerTurn = null;
@@ -670,7 +744,7 @@ public partial class MainWindow
         return entry;
     }
 
-    private async Task<bool> ChatDeleteRemoteAsync(Entry entry)
+    private async Task<bool> ChatDeleteRemoteAsync(Entry entry, bool quiet = false)
     {
         if (!AccountCurrent || entry.Owner != activeAccount) return false;
         var ct = lifetime.Token;
@@ -700,7 +774,7 @@ public partial class MainWindow
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { return false; }
         catch (Exception ex)
         {
-            if (AccountCurrent) MessageBox.Show(this, "未能删除这段对话：" + ex.Message, "FinEdu",
+            if (AccountCurrent && !quiet) MessageBox.Show(this, "未能删除这段对话：" + ex.Message, "FinEdu",
                 MessageBoxButton.OK, MessageBoxImage.Warning);
             return false;
         }
@@ -717,6 +791,7 @@ public partial class MainWindow
         {
             await ChatStudio.PatchSessionAsync(link.SessionId,
                 new Dictionary<string, object?> { ["title"] = title.Trim() }, lifetime.Token);
+            NotifySessionCatalogChanged();
             return true;
         }
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { return false; }
