@@ -14,12 +14,14 @@ namespace FinEduApp;
 
 /// <summary>
 /// In-app floating Pomodoro card. It lives in MainWindow's overlay layer (never an OS-level window),
-/// can be dragged inside the window, supports adjustable focus/break minutes and collapses to a compact row.
+/// can be dragged inside the window and collapses to a compact row. Users only tune the focus length:
+/// short/long breaks and the long-break cadence follow the recommended PomodoroCycle tier. Phases
+/// advance automatically (focus -> break -> focus), so a session can only start with focus and the
+/// length editor is locked while the timer is running.
 /// </summary>
 public partial class PomodoroWidget : UserControl
 {
-    private static readonly int[] FocusPresets = [15, 25, 45, 60];
-    private static readonly int[] BreakPresets = [5, 10, 15, 20];
+    private static readonly int[] FocusPresets = [15, 25, 45, 90];
     private static readonly Brush IdleBorderBrush = FrozenBrush(0xCF, 0xE3, 0xDE);
     private static readonly Brush ActiveBorderBrush = FrozenBrush(0x5E, 0xB2, 0xA4);
 
@@ -107,11 +109,11 @@ public partial class PomodoroWidget : UserControl
 
     private void HandlePhasesCompleted(List<PomodoroPhase> completed, bool playSound)
     {
-        // Auto cycle: never stop the timer here — clock already entered and started the next phase.
+        // Auto cycle: never stop the timer here - clock already entered and started the next phase.
         feedbackIsError = false;
         var enteringFocus = clock.Phase == PomodoroPhase.Focus;
         feedback = enteringFocus
-            ? $"休息结束！已自动开始 {clock.MinutesFor(PomodoroPhase.Focus)} 分钟专注，该开始学习了。"
+            ? $"休息结束！已自动开始 {clock.FocusMinutes} 分钟专注，该开始学习了。"
             : $"专注完成！已自动开始{PhaseName(clock.Phase)}（{clock.MinutesFor(clock.Phase)} 分钟），起来休息一下吧。";
         if (playSound)
         {
@@ -161,36 +163,15 @@ public partial class PomodoroWidget : UserControl
         Render();
     }
 
-    private void ModeClick(object sender, RoutedEventArgs e)
-    {
-        if (sender is not Button { Tag: string tag } || !Enum.TryParse<PomodoroPhase>(tag, out var phase)) return;
-        SwitchPhase(phase);
-    }
+    private void MinusClick(object sender, RoutedEventArgs e) => ApplyMinutes(clock.FocusMinutes - 1);
 
-    private void SwitchPhase(PomodoroPhase phase)
-    {
-        var wasRunning = clock.IsRunning;
-        clock.SwitchPhase(phase);
-        timer.Stop();
-        stopwatch.Reset();
-        if (wasRunning) ResumeClock();
-        feedback = "";
-        feedbackIsError = false;
-        Render();
-    }
-
-    private void MinusClick(object sender, RoutedEventArgs e) =>
-        ApplyMinutes(clock.MinutesFor(clock.Phase) - 1);
-
-    private void PlusClick(object sender, RoutedEventArgs e) =>
-        ApplyMinutes(clock.MinutesFor(clock.Phase) + 1);
+    private void PlusClick(object sender, RoutedEventArgs e) => ApplyMinutes(clock.FocusMinutes + 1);
 
     private void PresetClick(object sender, RoutedEventArgs e)
     {
         if (sender is not Button { Tag: string tag } || !int.TryParse(tag, out var index)) return;
-        var presets = clock.Phase == PomodoroPhase.Focus ? FocusPresets : BreakPresets;
-        if (index < 0 || index >= presets.Length) return;
-        ApplyMinutes(presets[index]);
+        if (index < 0 || index >= FocusPresets.Length) return;
+        ApplyMinutes(FocusPresets[index]);
     }
 
     private void MinutesBoxKeyDown(object sender, KeyEventArgs e)
@@ -203,7 +184,7 @@ public partial class PomodoroWidget : UserControl
         }
         else if (e.Key == Key.Escape)
         {
-            MinutesBox.Text = clock.MinutesFor(clock.Phase).ToString(CultureInfo.InvariantCulture);
+            MinutesBox.Text = clock.FocusMinutes.ToString(CultureInfo.InvariantCulture);
             Keyboard.ClearFocus();
             e.Handled = true;
         }
@@ -213,50 +194,52 @@ public partial class PomodoroWidget : UserControl
 
     private void ApplyMinutesFromInput()
     {
-        var current = clock.MinutesFor(clock.Phase);
+        if (clock.IsRunning)
+        {
+            MinutesBox.Text = clock.FocusMinutes.ToString(CultureInfo.InvariantCulture);
+            return;
+        }
+        var current = clock.FocusMinutes;
         if (!int.TryParse(MinutesBox.Text.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var minutes) ||
-            minutes < 1 || minutes > MaxMinutes(clock.Phase))
+            minutes < PomodoroSettings.MinFocusMinutes || minutes > PomodoroSettings.MaxFocusMinutes)
         {
             MinutesBox.Text = current.ToString(CultureInfo.InvariantCulture);
-            ShowFeedback($"请输入 1–{MaxMinutes(clock.Phase)} 之间的分钟数。", isError: true);
+            ShowFeedback($"请输入 {PomodoroSettings.MinFocusMinutes}–{PomodoroSettings.MaxFocusMinutes} 之间的分钟数。", isError: true);
             return;
         }
         ApplyMinutes(minutes);
     }
 
+    /// <summary>
+    /// Applies a new focus length. Rejected while running (the editor is disabled then); otherwise the
+    /// setting is saved first, then the clock recomputes the break tier and resets the current phase timer.
+    /// </summary>
     private void ApplyMinutes(int requested)
     {
-        var min = 1;
-        var max = MaxMinutes(clock.Phase);
-        var value = Math.Clamp(requested, min, max);
-        var phase = clock.Phase;
-        var previous = clock.MinutesFor(phase);
-        var wasRunning = clock.IsRunning;
-        clock.SetMinutes(phase, value);
+        if (clock.IsRunning)
+        {
+            Render();
+            return;
+        }
+        var value = PomodoroSettings.ClampFocus(requested);
+        var next = settings with { FocusMinutes = value };
         try
         {
-            settings = (PomodoroSettings.Load() with
-            {
-                FocusMinutes = clock.MinutesFor(PomodoroPhase.Focus),
-                ShortBreakMinutes = clock.MinutesFor(PomodoroPhase.ShortBreak),
-                LongBreakMinutes = clock.MinutesFor(PomodoroPhase.LongBreak)
-            }).Normalize();
-            settings.Save();
-            if (wasRunning) ResumeClock();
-            else
-            {
-                timer.Stop();
-                stopwatch.Reset();
-            }
-            ShowFeedback($"{PhaseName(phase)}时长已设为 {value} 分钟。", isError: false);
+            next.Save();
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
         {
-            clock.SetMinutes(phase, previous);
-            if (wasRunning) ResumeClock();
             ShowFeedback("保存时长失败，已保留原设置。", isError: true);
+            Render();
+            return;
         }
+        settings = next;
+        clock.SetFocusMinutes(value);
+        timer.Stop();
+        stopwatch.Reset();
         Render();
+        var cycle = clock.Cycle;
+        ShowFeedback($"专注时长已设为 {value} 分钟 · 短休 {cycle.ShortBreakMinutes} 分 / 每 {cycle.FocusesPerLongBreak} 个后长休 {cycle.LongBreakMinutes} 分。", isError: false);
     }
 
     private void ShowFeedback(string message, bool isError)
@@ -265,9 +248,6 @@ public partial class PomodoroWidget : UserControl
         feedbackIsError = isError;
         RenderFeedback();
     }
-
-    private static int MaxMinutes(PomodoroPhase phase) =>
-        phase == PomodoroPhase.Focus ? PomodoroSettings.MaxFocusMinutes : PomodoroSettings.MaxBreakMinutes;
 
     private static string PhaseName(PomodoroPhase phase) => phase switch
     {
@@ -279,36 +259,43 @@ public partial class PomodoroWidget : UserControl
 
     private void Render()
     {
+        var cycle = clock.Cycle;
+        var editable = !clock.IsRunning;
         var timeText = PomodoroClock.Format(clock.Remaining);
         TimeText.Text = timeText;
         CompactTimeText.Text = timeText;
         AutomationProperties.SetName(TimeText, timeText);
         PhaseLabel.Text = clock.IsRunning ? PhaseName(clock.Phase) + "中" : PhaseName(clock.Phase);
         ProgressBar.Value = clock.Progress * 100;
-        RangeHint.Text = clock.Phase == PomodoroPhase.Focus ? "可调 1–120 分钟" : "可调 1–60 分钟";
+
+        MinutesBox.IsEnabled = editable;
+        MinusButton.IsEnabled = editable;
+        PlusButton.IsEnabled = editable;
+        RangeHint.Text = editable
+            ? $"可调 {PomodoroSettings.MinFocusMinutes}–{PomodoroSettings.MaxFocusMinutes} 分钟"
+            : "运行中不可修改 · 暂停后可调";
         if (!MinutesBox.IsKeyboardFocusWithin)
-            MinutesBox.Text = clock.MinutesFor(clock.Phase).ToString(CultureInfo.InvariantCulture);
+            MinutesBox.Text = clock.FocusMinutes.ToString(CultureInfo.InvariantCulture);
 
-        StyleModeButton(FocusModeButton, clock.Phase == PomodoroPhase.Focus);
-        StyleModeButton(ShortBreakModeButton, clock.Phase == PomodoroPhase.ShortBreak);
-        StyleModeButton(LongBreakModeButton, clock.Phase == PomodoroPhase.LongBreak);
-
-        var presets = clock.Phase == PomodoroPhase.Focus ? FocusPresets : BreakPresets;
-        var currentMinutes = clock.MinutesFor(clock.Phase);
         var presetButtons = new[] { Preset0, Preset1, Preset2, Preset3 };
         for (var i = 0; i < presetButtons.Length; i++)
         {
-            var selected = presets[i] == currentMinutes;
-            presetButtons[i].Content = presets[i] + " 分";
+            var selected = FocusPresets[i] == clock.FocusMinutes;
+            presetButtons[i].IsEnabled = editable;
+            presetButtons[i].Content = FocusPresets[i] + " 分";
             presetButtons[i].Background = new SolidColorBrush(selected ? Color.FromRgb(0xDF, 0xF2, 0xED) : Color.FromRgb(0xF4, 0xF7, 0xF7));
             presetButtons[i].Foreground = new SolidColorBrush(selected ? Color.FromRgb(0x00, 0x6C, 0x63) : Color.FromRgb(0x3E, 0x57, 0x60));
         }
 
+        var cycleText = $"推荐休息（{cycle.Name}）：短休 {cycle.ShortBreakMinutes} 分 · 每 {cycle.FocusesPerLongBreak} 个专注后长休 {cycle.LongBreakMinutes} 分";
+        CycleHint.Text = cycleText;
+        AutomationProperties.SetName(CycleHint, cycleText);
+
         StartPauseButton.Content = clock.IsRunning
             ? "暂停"
-            : clock.Remaining < clock.Duration ? "继续" : clock.Phase == PomodoroPhase.Focus ? "开始专注" : "开始休息";
+            : clock.Phase == PomodoroPhase.Focus && clock.Remaining == clock.Duration ? "开始专注" : "继续";
         AutomationProperties.SetName(StartPauseButton, clock.IsRunning ? "暂停番茄时钟" : "开始番茄时钟");
-        FooterText.Text = $"自动循环 · 已完成 {clock.CompletedFocusCount} 个番茄 · 每 {PomodoroClock.FocusesPerLongBreak} 个后长休";
+        FooterText.Text = $"自动循环 · 已完成 {clock.CompletedFocusCount} 个番茄 · 每 {cycle.FocusesPerLongBreak} 个后长休 {cycle.LongBreakMinutes} 分钟";
         RenderFeedback();
     }
 
@@ -319,13 +306,6 @@ public partial class PomodoroWidget : UserControl
             ? new SolidColorBrush(Color.FromRgb(0xAB, 0x39, 0x1F))
             : new SolidColorBrush(Color.FromRgb(0x00, 0x6C, 0x63));
         FeedbackText.Visibility = feedback.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
-    }
-
-    private void StyleModeButton(Button button, bool selected)
-    {
-        button.Background = new SolidColorBrush(selected ? Color.FromRgb(0x00, 0x6C, 0x63) : Color.FromRgb(0xEE, 0xF4, 0xF3));
-        button.Foreground = new SolidColorBrush(selected ? Colors.White : Color.FromRgb(0x3E, 0x57, 0x60));
-        button.FontWeight = selected ? FontWeights.SemiBold : FontWeights.Normal;
     }
 
     private void CollapseClick(object sender, RoutedEventArgs e)

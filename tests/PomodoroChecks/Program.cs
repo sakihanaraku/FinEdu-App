@@ -45,9 +45,10 @@ internal static class Program
             shell.Show();
             Pump(60);
 
-            Test("settings default, clamp, round-trip and corruption fallback", SettingsChecks);
-            Test("clock auto-cycles phases and keeps running", ClockChecks);
-            Test("widget auto-cycles with rest/focus reminders plus input, presets, collapse and drag", WidgetChecks);
+            Test("settings default, clamp, round-trip, legacy keys and corruption fallback", SettingsChecks);
+            Test("cycle tiers map every focus minute to fixed breaks", CycleChecks);
+            Test("clock starts in focus, derives breaks from focus minutes and auto-cycles", ClockChecks);
+            Test("widget only starts from focus, recommends breaks, locks minutes while running", WidgetChecks);
             Test("widget press-drag releases mouse capture on every exit path", PressDragChecks);
             Test("settings general page Pomodoro toggle persists and raises event", SettingsWindowChecks);
             Test("main window in-app overlay, close button and app menu stay in sync", MainWindowOverlayChecks);
@@ -75,81 +76,113 @@ internal static class Program
     private static void SettingsChecks()
     {
         var defaults = new PomodoroSettings();
-        Assert(defaults.Enabled && defaults.FocusMinutes == 25 && defaults.ShortBreakMinutes == 5 && defaults.LongBreakMinutes == 15,
-            "defaults should be enabled with 25/5/15");
+        Assert(defaults is { Enabled: true, FocusMinutes: 25 }, "defaults should be enabled with 25 focus minutes");
 
-        (PomodoroSettings.Load() with { Enabled = true, FocusMinutes = 40, ShortBreakMinutes = 7, LongBreakMinutes = 20 }).Save();
+        new PomodoroSettings(true, 40).Save();
         var loaded = PomodoroSettings.Load();
-        Assert(loaded is { Enabled: true, FocusMinutes: 40, ShortBreakMinutes: 7, LongBreakMinutes: 20 }, "round trip failed");
+        Assert(loaded is { Enabled: true, FocusMinutes: 40 }, "round trip failed");
 
-        File.WriteAllText(PomodoroSettings.FilePath, "{\"Enabled\":true,\"FocusMinutes\":999,\"ShortBreakMinutes\":0,\"LongBreakMinutes\":-4}");
-        var clamped = PomodoroSettings.Load();
-        Assert(clamped is { Enabled: true, FocusMinutes: 120, ShortBreakMinutes: 1, LongBreakMinutes: 1 }, "out-of-range values not clamped");
+        // Files written by the old build still carry short/long break minutes; those keys are ignored now.
+        File.WriteAllText(PomodoroSettings.FilePath, "{\"Enabled\":true,\"FocusMinutes\":46,\"ShortBreakMinutes\":7,\"LongBreakMinutes\":20}");
+        var legacy = PomodoroSettings.Load();
+        Assert(legacy is { Enabled: true, FocusMinutes: 46 }, "legacy break fields should load and be ignored");
+        Assert(PomodoroCycle.ForFocus(46) is { ShortBreakMinutes: 10, LongBreakMinutes: 20, FocusesPerLongBreak: 3 },
+            "breaks must follow the recommended tier, not stale saved break minutes");
+
+        File.WriteAllText(PomodoroSettings.FilePath, "{\"Enabled\":true,\"FocusMinutes\":999}");
+        Assert(PomodoroSettings.Load().FocusMinutes == 120, "focus minutes should clamp to 120");
+        File.WriteAllText(PomodoroSettings.FilePath, "{\"Enabled\":false,\"FocusMinutes\":-5}");
+        Assert(PomodoroSettings.Load() is { Enabled: false, FocusMinutes: 1 }, "focus minutes should clamp to 1");
 
         File.WriteAllText(PomodoroSettings.FilePath, "{not-json");
         Assert(PomodoroSettings.Load() == defaults, "damaged json should fall back to defaults");
     }
 
+    private static void CycleChecks()
+    {
+        Assert(PomodoroCycle.ForFocus(1) is { ShortBreakMinutes: 3, LongBreakMinutes: 10, FocusesPerLongBreak: 4 }, "tier 1 low");
+        Assert(PomodoroCycle.ForFocus(20) is { ShortBreakMinutes: 3, LongBreakMinutes: 10, FocusesPerLongBreak: 4 }, "tier 1 high");
+        Assert(PomodoroCycle.ForFocus(21) is { ShortBreakMinutes: 5, LongBreakMinutes: 15, FocusesPerLongBreak: 4 }, "tier 2 low");
+        Assert(PomodoroCycle.ForFocus(40) is { ShortBreakMinutes: 5, LongBreakMinutes: 15, FocusesPerLongBreak: 4 }, "tier 2 high");
+        Assert(PomodoroCycle.ForFocus(41) is { ShortBreakMinutes: 10, LongBreakMinutes: 20, FocusesPerLongBreak: 3 }, "tier 3 low");
+        Assert(PomodoroCycle.ForFocus(70) is { ShortBreakMinutes: 10, LongBreakMinutes: 20, FocusesPerLongBreak: 3 }, "tier 3 high");
+        Assert(PomodoroCycle.ForFocus(71) is { ShortBreakMinutes: 15, LongBreakMinutes: 30, FocusesPerLongBreak: 2 }, "tier 4 low");
+        Assert(PomodoroCycle.ForFocus(120) is { ShortBreakMinutes: 15, LongBreakMinutes: 30, FocusesPerLongBreak: 2 }, "tier 4 high");
+    }
+
     private static void ClockChecks()
     {
-        var clock = new PomodoroClock(new PomodoroSettings(true, 2, 1, 3));
-        Assert(PomodoroClock.Format(clock.Remaining) == "02:00", "initial format");
+        var clock = new PomodoroClock(new PomodoroSettings(true, 25));
+        Assert(clock is { Phase: PomodoroPhase.Focus, IsRunning: false, FocusMinutes: 25 } && clock.Remaining == TimeSpan.FromMinutes(25),
+            "clock always starts idle in focus");
+        Assert(clock.MinutesFor(PomodoroPhase.ShortBreak) == 5 && clock.MinutesFor(PomodoroPhase.LongBreak) == 15 &&
+               clock.Cycle.FocusesPerLongBreak == 4, "25 minutes recommends 5/15 breaks every 4 focuses");
+        Assert(PomodoroClock.Format(clock.Remaining) == "25:00", "initial format");
         clock.Start();
         clock.Advance(TimeSpan.FromSeconds(30));
-        Assert(clock.IsRunning && clock.Remaining == TimeSpan.FromSeconds(90), "running advance");
+        Assert(clock.IsRunning && clock.Remaining == TimeSpan.FromMinutes(24.5), "running advance");
+        Assert(!clock.SetFocusMinutes(45) && clock.FocusMinutes == 25 && clock.Cycle.ShortBreakMinutes == 5,
+            "focus minutes are locked while running");
         clock.Pause();
         clock.Advance(TimeSpan.FromMinutes(5));
-        Assert(!clock.IsRunning && clock.Remaining == TimeSpan.FromSeconds(90), "paused timer must not advance");
+        Assert(!clock.IsRunning && clock.Remaining == TimeSpan.FromMinutes(24.5), "paused timer must not advance");
 
+        Assert(clock.SetFocusMinutes(45), "paused focus edit accepted");
+        Assert(clock.FocusMinutes == 45 && clock.Remaining == TimeSpan.FromMinutes(45), "focus edit resets the focus timer");
+        Assert(clock.Cycle is { ShortBreakMinutes: 10, LongBreakMinutes: 20, FocusesPerLongBreak: 3 }, "45 minutes recommends 10/20 every 3");
+
+        // Clean tier-3 cycle: focuses 1..2 -> 10-minute short break, focus 3 -> 20-minute long break, all auto-running.
+        clock.Reset();
         clock.Start();
-        Assert(clock.Advance(TimeSpan.FromSeconds(90)) is { Count: 1 } first && first[0] == PomodoroPhase.Focus,
-            "focus should finish and report completion");
-        Assert(clock is { Phase: PomodoroPhase.ShortBreak, IsRunning: true } && clock.Remaining == TimeSpan.FromMinutes(1),
-            "first focus must auto-enter short break and keep running");
-
-        // A single large advance carries leftover time across short break into the next focus automatically.
-        Assert(clock.Advance(TimeSpan.FromSeconds(70)) is { Count: >= 1 }, "break should auto-finish during advance");
-        Assert(clock.Phase == PomodoroPhase.Focus && clock.IsRunning &&
-               Math.Abs((clock.Remaining - TimeSpan.FromSeconds(110)).TotalSeconds) < 0.01,
-            $"after break finishes, focus auto-starts with remaining 110s, got {clock.Remaining}");
-
-        Assert(clock.CompletedFocusCount == 1, "only one focus completed so far");
-
-        // Clean four-focus cycle from a fresh clock: 1..3 -> short break, 4 -> long break, all auto-running.
-        var cycle = new PomodoroClock(new PomodoroSettings(true, 2, 1, 3));
-        cycle.Start();
-        for (var i = 1; i <= 4; i++)
+        for (var i = 1; i <= 3; i++)
         {
-            Assert(cycle.Advance(TimeSpan.FromMinutes(2)) is { Count: 1 }, $"focus {i} should complete");
-            var expected = i == 4 ? PomodoroPhase.LongBreak : PomodoroPhase.ShortBreak;
-            Assert(cycle.Phase == expected && cycle.IsRunning, $"after {i} focuses expected auto-running {expected}, got {cycle.Phase}");
-            // Finish the break too so the cycle returns to focus on its own.
-            Assert(cycle.Advance(cycle.Remaining) is { Count: 1 }, $"break after focus {i} should complete");
-            Assert(cycle.Phase == PomodoroPhase.Focus && cycle.IsRunning, $"after break {i} must auto-start next focus");
+            Assert(clock.Advance(TimeSpan.FromMinutes(45)) is { Count: 1 } && clock.IsRunning &&
+                   clock.Phase == (i == 3 ? PomodoroPhase.LongBreak : PomodoroPhase.ShortBreak),
+                $"after focus {i} the clock auto-starts {(i == 3 ? "long" : "short")} break");
+            Assert(clock.Remaining == TimeSpan.FromMinutes(i == 3 ? 20 : 10), $"break {i} length follows the 41-70 tier");
+            Assert(clock.Advance(clock.Remaining) is { Count: 1 } && clock.Phase == PomodoroPhase.Focus && clock.IsRunning,
+                $"after break {i} the next focus auto-starts");
         }
-        // Above ended with 4 focuses having entered and finished a long break, then restarted focus.
-        Assert(cycle.CompletedFocusCount == 4, $"expected 4 completed focuses, got {cycle.CompletedFocusCount}");
-        // Large jump spanning multiple full cycles (e.g. laptop sleep) keeps timer running in a valid phase.
-        cycle.Advance(TimeSpan.FromHours(5));
-        Assert(cycle.IsRunning && cycle.Remaining > TimeSpan.Zero && cycle.CompletedFocusCount > 4,
-            "multi-hour sleep/wake jump still leaves timer running in a valid phase");
+        Assert(clock.CompletedFocusCount == 3, $"expected 3 completed focuses, got {clock.CompletedFocusCount}");
 
-        clock.SwitchPhase(PomodoroPhase.Focus);
-        clock.SetMinutes(PomodoroPhase.Focus, 0);
-        Assert(clock.Duration == TimeSpan.FromMinutes(1) && clock.Remaining == TimeSpan.FromMinutes(1), "minimum focus clamp");
+        clock.Advance(TimeSpan.FromMinutes(45));
+        Assert(clock is { Phase: PomodoroPhase.ShortBreak, IsRunning: true } && clock.Remaining == TimeSpan.FromMinutes(10), "entered 10-minute short break");
+        clock.Pause();
+        clock.Advance(TimeSpan.FromMinutes(1));
+        Assert(clock.SetFocusMinutes(90) && clock is { Phase: PomodoroPhase.ShortBreak, IsRunning: false } &&
+               clock.Duration == TimeSpan.FromMinutes(15) && clock.Remaining == TimeSpan.FromMinutes(15),
+            "changing focus while paused in a break resets the break to the new tier");
+        Assert(clock.Cycle is { ShortBreakMinutes: 15, LongBreakMinutes: 30, FocusesPerLongBreak: 2 }, "90 minutes recommends 15/30 every 2");
+
+        clock.Reset();
+        Assert(clock is { Phase: PomodoroPhase.Focus, IsRunning: false, FocusMinutes: 90, CompletedFocusCount: 4 } &&
+               clock.Remaining == TimeSpan.FromMinutes(90),
+            "reset returns to paused focus and keeps the completed count");
+
+        var big = new PomodoroClock(new PomodoroSettings(true, 90));
+        big.Start();
+        big.Advance(TimeSpan.FromMinutes(90));
+        Assert(big.Phase == PomodoroPhase.ShortBreak && big.Remaining == TimeSpan.FromMinutes(15), "first 90-minute focus -> 15-minute short break");
+        big.Advance(TimeSpan.FromMinutes(15) + TimeSpan.FromMinutes(90));
+        Assert(big is { Phase: PomodoroPhase.LongBreak, IsRunning: true } && big.Remaining == TimeSpan.FromMinutes(30),
+            "second 90-minute focus -> 30-minute long break");
+
+        var tiny = new PomodoroClock(new PomodoroSettings(true, 0));
+        Assert(tiny.FocusMinutes == 1 && tiny.MinutesFor(PomodoroPhase.ShortBreak) == 3 && tiny.MinutesFor(PomodoroPhase.LongBreak) == 10,
+            "minimum focus clamp and tier");
         Assert(PomodoroClock.Format(TimeSpan.FromSeconds(60.2)) == "01:01", "partial seconds round up");
     }
 
     private static void WidgetChecks()
     {
-        new PomodoroSettings(true, 25, 5, 15).Save();
+        new PomodoroSettings(true, 25).Save();
         var host = new Canvas { Width = 960, Height = 680 };
         var widget = new PomodoroWidget();
         host.Children.Add(widget);
         shell.Content = host;
         Canvas.SetLeft(widget, 40);
         Canvas.SetTop(widget, 70);
-        widget.Configure(new PomodoroSettings(true, 25, 5, 15));
+        widget.Configure(new PomodoroSettings(true, 25));
         widget.SetFloatingVisible(true);
         widget.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
         widget.Arrange(new Rect(40, 70, widget.DesiredSize.Width, widget.DesiredSize.Height));
@@ -160,60 +193,78 @@ internal static class Program
         var time = (TextBlock)widget.FindName("TimeText");
         var box = (TextBox)widget.FindName("MinutesBox");
         var feedback = (TextBlock)widget.FindName("FeedbackText");
-        Assert(time.Text == "25:00", "initial widget time should be 25:00");
+        var hint = (TextBlock)widget.FindName("RangeHint");
+        var cycleHint = (TextBlock)widget.FindName("CycleHint");
+        var footer = (TextBlock)widget.FindName("FooterText");
+        var start = (Button)widget.FindName("StartPauseButton");
+        var presets = new[] { "Preset0", "Preset1", "Preset2", "Preset3" }.Select(n => (Button)widget.FindName(n)).ToArray();
+        Assert(widget.FindName("FocusModeButton") is null && widget.FindName("ShortBreakModeButton") is null && widget.FindName("LongBreakModeButton") is null,
+            "manual phase buttons must be gone");
+        Assert(time.Text == "25:00" && start.Content.ToString() == "开始专注", "widget starts in focus at 25:00");
+        Assert(cycleHint.Text.Contains("短休 5 分") && cycleHint.Text.Contains("每 4 个专注后长休 15 分"), $"recommended hint for 25 minutes, got: {cycleHint.Text}");
+        Assert(footer.Text.Contains("每 4 个后长休 15 分钟"), "footer explains the long-break cadence");
+        SaveShot(widget, "pomodoro-idle.png");
 
         Click(widget, "PlusButton");
-        Assert(time.Text == "26:00" && PomodoroSettings.Load().FocusMinutes == 26, "plus button should add and persist 1 minute");
+        Assert(time.Text == "26:00" && PomodoroSettings.Load().FocusMinutes == 26, "plus button adds and persists 1 focus minute");
 
         box.Text = "45";
         box.RaiseEvent(new RoutedEventArgs(TextBox.LostFocusEvent));
-        Assert(time.Text == "45:00" && PomodoroSettings.Load().FocusMinutes == 45, "manual minute entry should apply on lost focus");
+        Assert(time.Text == "45:00" && PomodoroSettings.Load().FocusMinutes == 45, "manual focus entry applies on lost focus");
+        Assert(cycleHint.Text.Contains("短休 10 分") && cycleHint.Text.Contains("每 3 个专注后长休 20 分"), $"45 minutes recommends 10/20 every 3, got: {cycleHint.Text}");
 
         box.Text = "999";
         box.RaiseEvent(new RoutedEventArgs(TextBox.LostFocusEvent));
-        Assert(time.Text == "45:00" && box.Text == "45" && feedback.Visibility == Visibility.Visible, "invalid input should revert and explain");
+        Assert(time.Text == "45:00" && box.Text == "45" && feedback.Visibility == Visibility.Visible, "invalid input reverts and explains");
 
-        Click(widget, "Preset2"); // 45 -> 45; preset 1 is 25
+        Click(widget, "Preset3");
+        Assert(time.Text == "90:00" && cycleHint.Text.Contains("短休 15 分") && cycleHint.Text.Contains("每 2 个专注后长休 30 分"), "preset 90 applies tier 4");
         Click(widget, "Preset1");
-        Assert(time.Text == "25:00", "preset 25 minutes should reset active duration");
+        Assert(time.Text == "25:00", "preset 25 restores the classic tier");
 
         Click(widget, "StartPauseButton");
-        Assert(((Button)widget.FindName("StartPauseButton")).Content.ToString() == "暂停", "start button switches to pause");
+        Assert(start.Content.ToString() == "暂停", "start button switches to pause");
+        Assert(!box.IsEnabled && !((Button)widget.FindName("MinusButton")).IsEnabled && !((Button)widget.FindName("PlusButton")).IsEnabled && presets.All(p => !p.IsEnabled),
+            "all focus-length controls are disabled while running");
+        Assert(hint.Text.Contains("运行中不可修改"), $"running hint explains the lock, got: {hint.Text}");
+        Click(widget, "PlusButton");
+        Assert(time.Text == "25:00" && PomodoroSettings.Load().FocusMinutes == 25, "clicking + while running must not change focus minutes");
         widget.AdvanceForTesting(TimeSpan.FromMinutes(10));
-        Assert(time.Text == "15:00", "advance after start should count down");
+        Assert(time.Text == "15:00", "advance after start counts down");
 
         Click(widget, "CollapseButton");
         Assert(((StackPanel)widget.FindName("BodyPanel")).Visibility == Visibility.Collapsed &&
                ((TextBlock)widget.FindName("CompactTimeText")).Visibility == Visibility.Visible &&
                ((TextBlock)widget.FindName("CompactTimeText")).Text == "15:00", "collapse keeps a compact live readout");
-
         SaveShot(widget, "pomodoro-collapsed.png");
         Click(widget, "CollapseButton");
         widget.AdvanceForTesting(TimeSpan.FromMinutes(15));
         Assert(time.Text == "05:00" && feedback.Text.Contains("专注完成") && feedback.Text.Contains("自动开始"),
-            "finishing focus auto-starts short break with reminder");
-        Assert(((Button)widget.FindName("StartPauseButton")).Content.ToString() == "暂停" &&
-               ((TextBlock)widget.FindName("PhaseLabel")).Text.Contains("短休息"),
-            "short break runs automatically without user confirmation");
+            "finishing focus auto-starts the 5-minute short break with a reminder");
+        Assert(start.Content.ToString() == "暂停" && ((TextBlock)widget.FindName("PhaseLabel")).Text.Contains("短休息") && !box.IsEnabled,
+            "short break runs automatically and keeps the editor locked");
         SaveShot(widget, "pomodoro-expanded.png");
 
-        // Break ends -> focus starts automatically, still without touching the mouse.
         widget.AdvanceForTesting(TimeSpan.FromMinutes(5));
         Assert(time.Text == "25:00" && feedback.Text.Contains("休息结束") && feedback.Text.Contains("自动开始"),
-            "finishing short break auto-starts next focus with reminder");
-        Assert(((TextBlock)widget.FindName("PhaseLabel")).Text.Contains("专注") &&
-               ((Button)widget.FindName("StartPauseButton")).Content.ToString() == "暂停",
-            "next focus runs automatically");
+            "finishing short break auto-starts the next focus");
+        Assert(((TextBlock)widget.FindName("PhaseLabel")).Text.Contains("专注") && start.Content.ToString() == "暂停", "next focus runs automatically");
 
-        // Manual mode switch while running keeps auto loop going; changing minutes while running also continues.
-        Click(widget, "ShortBreakModeButton");
-        Assert(time.Text == "05:00" && ((TextBlock)widget.FindName("RangeHint")).Text.Contains("1–60"), "short break mode button");
-        Assert(((Button)widget.FindName("StartPauseButton")).Content.ToString() == "暂停", "manual switch keeps running state");
-        box.Text = "7";
+        // Pause inside an auto-started break, then edit focus minutes: the break is rebuilt from the new tier and the timer resets.
+        widget.AdvanceForTesting(TimeSpan.FromMinutes(25));
+        Assert(time.Text == "05:00" && ((TextBlock)widget.FindName("PhaseLabel")).Text.Contains("短休息"), "second focus leads to short break");
+        Click(widget, "StartPauseButton");
+        Assert(start.Content.ToString() == "继续" && box.IsEnabled, "pausing unlocks the focus editor");
+        box.Text = "50";
         box.RaiseEvent(new RoutedEventArgs(TextBox.LostFocusEvent));
-        Assert(time.Text == "07:00" && PomodoroSettings.Load().ShortBreakMinutes == 7 &&
-               ((Button)widget.FindName("StartPauseButton")).Content.ToString() == "暂停",
-            "editing active duration while running applies new duration and keeps auto timer running");
+        Assert(time.Text == "10:00" && start.Content.ToString() == "继续" && PomodoroSettings.Load().FocusMinutes == 50 &&
+               cycleHint.Text.Contains("短休 10 分") && cycleHint.Text.Contains("每 3 个专注后长休 20 分"),
+            $"paused edit rebuilds the break from the new tier, got {time.Text} / {cycleHint.Text}");
+        Assert(feedback.Text.Contains("50") && feedback.Visibility == Visibility.Visible, "edit feedback names the new focus length");
+
+        Click(widget, "ResetButton");
+        Assert(time.Text == "50:00" && ((TextBlock)widget.FindName("PhaseLabel")).Text == "专注" && start.Content.ToString() == "开始专注" && box.IsEnabled,
+            "reset returns to paused focus at the new length");
 
         widget.MoveForTesting(-500, -500);
         Assert(Canvas.GetLeft(widget) >= 10 && Canvas.GetTop(widget) >= 64, "drag position should stay clear of caption and edges");
@@ -227,14 +278,14 @@ internal static class Program
 
     private static void PressDragChecks()
     {
-        new PomodoroSettings(true, 25, 5, 15).Save();
+        new PomodoroSettings(true, 25).Save();
         var host = new Canvas { Width = 960, Height = 680 };
         var widget = new PomodoroWidget();
         host.Children.Add(widget);
         shell.Content = host;
         Canvas.SetLeft(widget, 120);
         Canvas.SetTop(widget, 100);
-        widget.Configure(new PomodoroSettings(true, 25, 5, 15));
+        widget.Configure(new PomodoroSettings(true, 25));
         widget.SetFloatingVisible(true);
         host.Measure(new Size(960, 680));
         host.Arrange(new Rect(0, 0, 960, 680));
@@ -250,15 +301,12 @@ internal static class Program
 
         try
         {
-            // 1. Pressing the header enters drag immediately; mouse-up on root releases everything.
             header.RaiseEvent(Down());
             Assert(widget.IsDraggingForTesting, "pressing the header must start drag immediately");
             widget.RaiseEvent(Up());
             Assert(!widget.IsDraggingForTesting && !widget.IsHeaderCapturedForTesting,
                 "mouse-up cancels press-drag and leaves no capture");
 
-            // 2. Active drag moves smoothly and releases even when mouse-up targets the widget root
-            //    (the exact case that used to strand capture on the old card).
             Assert(widget.BeginDragForTesting(new Point(180, 115)), "press-drag should enter dragging state");
             Assert(widget.IsDraggingForTesting, "widget reports active drag");
             widget.MoveDragForTesting(new Point(260, 185));
@@ -270,7 +318,6 @@ internal static class Program
                    !widget.IsMouseCaptured && Mouse.Captured is null,
                 "release after drag clears dragging flag and all mouse capture");
 
-            // 3. External capture loss (Alt-Tab / window switch) resets state; subsequent moves never move the card.
             Assert(widget.BeginDragForTesting(new Point(260, 185)), "second drag starts");
             header.ReleaseMouseCapture();
             Pump(20);
@@ -280,7 +327,6 @@ internal static class Program
             widget.MoveDragForTesting(new Point(500, 400));
             Assert(Math.Abs(Canvas.GetLeft(widget) - settledLeft) < 0.01, "moves after capture loss cannot drag the card");
 
-            // 4. Deactivation / close cancels an active drag; controls work immediately afterwards.
             Assert(widget.BeginDragForTesting(new Point(230, 150)), "third drag starts");
             widget.CancelDrag();
             widget.SetFloatingVisible(false);
@@ -301,7 +347,7 @@ internal static class Program
 
     private static void SettingsWindowChecks()
     {
-        new PomodoroSettings(true, 33, 6, 18).Save();
+        new PomodoroSettings(true, 33).Save();
         using var service = new Backend();
         var settings = new SettingsWindow(service, new Status(true, false, true), CancellationToken.None)
         {
@@ -322,7 +368,7 @@ internal static class Program
             toggle.IsChecked = false;
             Pump(20);
             Assert(!PomodoroSettings.Load().Enabled && events.SequenceEqual(new[] { false }) &&
-                   PomodoroSettings.Load().FocusMinutes == 33, "turning off must persist without losing custom durations");
+                   PomodoroSettings.Load().FocusMinutes == 33, "turning off must persist without losing the focus length");
             toggle.IsChecked = true;
             Pump(20);
             Assert(PomodoroSettings.Load().Enabled && events.SequenceEqual(new[] { false, true }), "turning back on must persist and notify");
@@ -336,7 +382,7 @@ internal static class Program
 
     private static void MainWindowOverlayChecks()
     {
-        new PomodoroSettings(true, 20, 5, 15).Save();
+        new PomodoroSettings(true, 20).Save();
         using var service = new Backend();
         var main = new MainWindow(service, new Status(true, false, false));
         try

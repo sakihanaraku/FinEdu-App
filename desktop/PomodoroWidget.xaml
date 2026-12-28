@@ -50,25 +50,10 @@
                             <Trigger Property="IsMouseOver" Value="True">
                                 <Setter TargetName="Surface" Property="Background" Value="#E0F1ED"/>
                             </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.4"/>
+                            </Trigger>
                         </ControlTemplate.Triggers>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
-        </Style>
-        <Style x:Key="ModeButton" TargetType="Button">
-            <Setter Property="Height" Value="30"/>
-            <Setter Property="Padding" Value="4,0"/>
-            <Setter Property="Margin" Value="2,0"/>
-            <Setter Property="Cursor" Value="Hand"/>
-            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
-            <Setter Property="FontSize" Value="12"/>
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="Button">
-                        <Border x:Name="Surface" Background="{TemplateBinding Background}" CornerRadius="8">
-                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"
-                                              TextElement.Foreground="{TemplateBinding Foreground}"/>
-                        </Border>
                     </ControlTemplate>
                 </Setter.Value>
             </Setter>
@@ -87,6 +72,11 @@
                             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"
                                               TextElement.Foreground="{TemplateBinding Foreground}"/>
                         </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.4"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
                     </ControlTemplate>
                 </Setter.Value>
             </Setter>
@@ -143,19 +133,7 @@
                     </StackPanel>
                 </Border>
 
-                <UniformGrid Columns="3" Margin="0,10,0,0">
-                    <Button x:Name="FocusModeButton" Content="专注" Tag="Focus"
-                            Style="{StaticResource ModeButton}" Click="ModeClick"
-                            AutomationProperties.AutomationId="PomodoroFocusMode" AutomationProperties.Name="专注模式"/>
-                    <Button x:Name="ShortBreakModeButton" Content="短休息" Tag="ShortBreak"
-                            Style="{StaticResource ModeButton}" Click="ModeClick"
-                            AutomationProperties.AutomationId="PomodoroShortBreakMode" AutomationProperties.Name="短休息模式"/>
-                    <Button x:Name="LongBreakModeButton" Content="长休息" Tag="LongBreak"
-                            Style="{StaticResource ModeButton}" Click="ModeClick"
-                            AutomationProperties.AutomationId="PomodoroLongBreakMode" AutomationProperties.Name="长休息模式"/>
-                </UniformGrid>
-
-                <Grid Margin="0,9,0,0">
+                <Grid Margin="0,10,0,0">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*"/>
                         <ColumnDefinition Width="Auto"/>
@@ -166,18 +144,18 @@
                     </StackPanel>
                     <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                         <Button x:Name="MinusButton" Content="−" Style="{StaticResource StepButton}" Click="MinusClick"
-                                ToolTip="减少 1 分钟" AutomationProperties.AutomationId="PomodoroMinus" AutomationProperties.Name="减少时长"/>
+                                ToolTip="减少 1 分钟专注" AutomationProperties.AutomationId="PomodoroMinus" AutomationProperties.Name="减少时长"/>
                         <Border Width="52" Height="30" Margin="5,0" Background="White" BorderBrush="#BFD8D2"
                                 BorderThickness="1" CornerRadius="8">
                             <TextBox x:Name="MinutesBox" Text="25" BorderThickness="0" Background="Transparent"
                                      Padding="3,0" TextAlignment="Center" VerticalContentAlignment="Center"
                                      FontFamily="Segoe UI" FontSize="13" FontWeight="SemiBold"
-                                     MaxLength="3" ToolTip="输入分钟数后按 Enter 或移开焦点"
+                                     MaxLength="3" ToolTip="输入专注分钟数后按 Enter 或移开焦点（暂停或未开始时可用）"
                                      KeyDown="MinutesBoxKeyDown" LostFocus="MinutesBoxLostFocus"
-                                     AutomationProperties.AutomationId="PomodoroMinutesBox" AutomationProperties.Name="番茄时钟时长（分钟）"/>
+                                     AutomationProperties.AutomationId="PomodoroMinutesBox" AutomationProperties.Name="番茄时钟专注时长（分钟）"/>
                         </Border>
                         <Button x:Name="PlusButton" Content="＋" Style="{StaticResource StepButton}" Click="PlusClick"
-                                ToolTip="增加 1 分钟" AutomationProperties.AutomationId="PomodoroPlus" AutomationProperties.Name="增加时长"/>
+                                ToolTip="增加 1 分钟专注" AutomationProperties.AutomationId="PomodoroPlus" AutomationProperties.Name="增加时长"/>
                     </StackPanel>
                 </Grid>
 
@@ -187,6 +165,12 @@
                     <Button x:Name="Preset2" Style="{StaticResource PresetButton}" Tag="2" Click="PresetClick"/>
                     <Button x:Name="Preset3" Style="{StaticResource PresetButton}" Tag="3" Click="PresetClick"/>
                 </UniformGrid>
+
+                <Border Margin="0,9,0,0" Background="#EEF8F5" BorderBrush="#9FCDC3" BorderThickness="1" CornerRadius="9" Padding="8,6">
+                    <TextBlock x:Name="CycleHint" Text="推荐休息（标准档）：短休 5 分 · 每 4 个专注后长休 15 分"
+                               FontSize="11.5" Foreground="{StaticResource Teal}" TextWrapping="Wrap"
+                               AutomationProperties.AutomationId="PomodoroCycleHint"/>
+                </Border>
 
                 <Grid Margin="0,11,0,0">
                     <Grid.ColumnDefinitions>
@@ -202,7 +186,7 @@
                             AutomationProperties.AutomationId="PomodoroReset" AutomationProperties.Name="重置番茄时钟"/>
                 </Grid>
 
-                <TextBlock x:Name="FooterText" Text="累计完成 0 个番茄" Margin="2,9,2,0" FontSize="11"
+                <TextBlock x:Name="FooterText" Text="自动循环 · 已完成 0 个番茄 · 每 4 个后长休 15 分钟" Margin="2,9,2,0" FontSize="11"
                            Foreground="{StaticResource Muted}" TextWrapping="Wrap"/>
                 <TextBlock x:Name="FeedbackText" Margin="2,4,2,0" FontSize="11" TextWrapping="Wrap"
                            Foreground="{StaticResource Teal}" Visibility="Collapsed"

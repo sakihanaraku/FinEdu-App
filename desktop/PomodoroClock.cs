@@ -9,28 +9,28 @@ internal enum PomodoroPhase
 
 /// <summary>
 /// Pure Pomodoro countdown state machine. Callers advance it with elapsed wall time so the
-/// countdown does not drift with UI timer jitter. Reaching zero automatically moves to the next
-/// phase and keeps running (focus -> short break, every fourth focus -> long break, break -> focus),
+/// countdown does not drift with UI timer jitter. Only the focus length is configurable; short and
+/// long breaks plus the long-break cadence come from PomodoroCycle.ForFocus. The clock always starts
+/// idle in Focus and never jumps phases on demand: reaching zero automatically moves to the next
+/// phase and keeps running (focus -> short break, every Nth focus -> long break, break -> focus),
 /// carrying leftover elapsed time into the next phase so long absences stay accurate.
 /// </summary>
 internal sealed class PomodoroClock
 {
-    internal const int FocusesPerLongBreak = 4;
-
     private int focusMinutes;
-    private int shortBreakMinutes;
-    private int longBreakMinutes;
+    private PomodoroCycle cycle;
 
     internal PomodoroClock(PomodoroSettings settings)
     {
         focusMinutes = PomodoroSettings.ClampFocus(settings.FocusMinutes);
-        shortBreakMinutes = PomodoroSettings.ClampShortBreak(settings.ShortBreakMinutes);
-        longBreakMinutes = PomodoroSettings.ClampLongBreak(settings.LongBreakMinutes);
+        cycle = PomodoroCycle.ForFocus(focusMinutes);
         Duration = ForPhase(Phase);
         Remaining = Duration;
     }
 
     internal PomodoroPhase Phase { get; private set; } = PomodoroPhase.Focus;
+    internal PomodoroCycle Cycle => cycle;
+    internal int FocusMinutes => focusMinutes;
     internal TimeSpan Duration { get; private set; }
     internal TimeSpan Remaining { get; private set; }
     internal bool IsRunning { get; private set; }
@@ -39,8 +39,8 @@ internal sealed class PomodoroClock
     internal TimeSpan ForPhase(PomodoroPhase phase) => TimeSpan.FromMinutes(phase switch
     {
         PomodoroPhase.Focus => focusMinutes,
-        PomodoroPhase.ShortBreak => shortBreakMinutes,
-        PomodoroPhase.LongBreak => longBreakMinutes,
+        PomodoroPhase.ShortBreak => cycle.ShortBreakMinutes,
+        PomodoroPhase.LongBreak => cycle.LongBreakMinutes,
         _ => throw new ArgumentOutOfRangeException(nameof(phase))
     });
 
@@ -64,41 +64,27 @@ internal sealed class PomodoroClock
 
     internal void Pause() => IsRunning = false;
 
+    /// <summary>Stops the timer and returns to a fresh Focus phase; the completed focus count is kept.</summary>
     internal void Reset()
     {
         IsRunning = false;
+        Phase = PomodoroPhase.Focus;
+        Duration = ForPhase(PomodoroPhase.Focus);
         Remaining = Duration;
     }
 
-    internal void SwitchPhase(PomodoroPhase phase)
+    /// <summary>
+    /// Changes the focus length and the break structure recommended for it. Only allowed while not
+    /// running; the current phase timer is reset to the new duration and stays paused.
+    /// </summary>
+    internal bool SetFocusMinutes(int minutes)
     {
-        Phase = phase;
-        IsRunning = false;
-        Duration = ForPhase(phase);
+        if (IsRunning) return false;
+        focusMinutes = PomodoroSettings.ClampFocus(minutes);
+        cycle = PomodoroCycle.ForFocus(focusMinutes);
+        Duration = ForPhase(Phase);
         Remaining = Duration;
-    }
-
-    /// <summary>Changes the configured duration for a phase; changing the active phase resets its timer.</summary>
-    internal void SetMinutes(PomodoroPhase phase, int minutes)
-    {
-        switch (phase)
-        {
-            case PomodoroPhase.Focus:
-                focusMinutes = PomodoroSettings.ClampFocus(minutes);
-                break;
-            case PomodoroPhase.ShortBreak:
-                shortBreakMinutes = PomodoroSettings.ClampShortBreak(minutes);
-                break;
-            case PomodoroPhase.LongBreak:
-                longBreakMinutes = PomodoroSettings.ClampLongBreak(minutes);
-                break;
-            default:
-                throw new ArgumentOutOfRangeException(nameof(phase));
-        }
-        if (Phase != phase) return;
-        IsRunning = false;
-        Duration = ForPhase(phase);
-        Remaining = Duration;
+        return true;
     }
 
     /// <summary>
@@ -119,7 +105,7 @@ internal sealed class PomodoroClock
             if (finished == PomodoroPhase.Focus)
             {
                 CompletedFocusCount++;
-                EnterPhase(CompletedFocusCount % FocusesPerLongBreak == 0
+                EnterPhase(CompletedFocusCount % cycle.FocusesPerLongBreak == 0
                     ? PomodoroPhase.LongBreak
                     : PomodoroPhase.ShortBreak);
             }

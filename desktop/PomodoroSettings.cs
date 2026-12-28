@@ -5,32 +5,22 @@ namespace FinEduApp;
 
 /// <summary>
 /// Local preference for the in-app Pomodoro floating widget, stored under Backend.DataRoot:
-/// %LOCALAPPDATA%\FinEduApp\pomodoro-settings.json (default: floating widget enabled, 25/5/15 minutes).
+/// %LOCALAPPDATA%\FinEduApp\pomodoro-settings.json (default: floating widget enabled, 25 minutes focus).
+/// Only the focus length is user-configurable; short/long breaks and the long-break cadence are derived
+/// from it (see PomodoroCycle). Legacy files that still carry ShortBreakMinutes/LongBreakMinutes load
+/// fine - those keys are simply ignored.
 /// </summary>
-internal sealed record PomodoroSettings(
-    bool Enabled = true,
-    int FocusMinutes = 25,
-    int ShortBreakMinutes = 5,
-    int LongBreakMinutes = 15)
+internal sealed record PomodoroSettings(bool Enabled = true, int FocusMinutes = 25)
 {
     internal const string FileName = "pomodoro-settings.json";
     internal const int MinFocusMinutes = 1;
     internal const int MaxFocusMinutes = 120;
-    internal const int MinBreakMinutes = 1;
-    internal const int MaxBreakMinutes = 60;
 
     internal static string FilePath => Path.Combine(Backend.DataRoot, FileName);
 
     internal static int ClampFocus(int minutes) => Math.Clamp(minutes, MinFocusMinutes, MaxFocusMinutes);
-    internal static int ClampShortBreak(int minutes) => Math.Clamp(minutes, MinBreakMinutes, MaxBreakMinutes);
-    internal static int ClampLongBreak(int minutes) => Math.Clamp(minutes, MinBreakMinutes, MaxBreakMinutes);
 
-    internal PomodoroSettings Normalize() => this with
-    {
-        FocusMinutes = ClampFocus(FocusMinutes),
-        ShortBreakMinutes = ClampShortBreak(ShortBreakMinutes),
-        LongBreakMinutes = ClampLongBreak(LongBreakMinutes)
-    };
+    internal PomodoroSettings Normalize() => this with { FocusMinutes = ClampFocus(FocusMinutes) };
 
     internal static PomodoroSettings Load()
     {
@@ -45,9 +35,7 @@ internal sealed record PomodoroSettings(
             var defaults = new PomodoroSettings();
             var enabled = ReadBool(root, nameof(Enabled)) ?? defaults.Enabled;
             var focus = ReadInt(root, nameof(FocusMinutes)) ?? defaults.FocusMinutes;
-            var shortBreak = ReadInt(root, nameof(ShortBreakMinutes)) ?? defaults.ShortBreakMinutes;
-            var longBreak = ReadInt(root, nameof(LongBreakMinutes)) ?? defaults.LongBreakMinutes;
-            return new PomodoroSettings(enabled, focus, shortBreak, longBreak).Normalize();
+            return new PomodoroSettings(enabled, focus).Normalize();
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
         {
@@ -94,5 +82,28 @@ internal sealed record PomodoroSettings(
             return null;
         }
         return null;
+    }
+}
+
+/// <summary>
+/// Fixed break structure recommended for a focus length. The user only tunes focus minutes; this
+/// immutable tier table decides the short break, the long break and how many focuses trigger it.
+/// </summary>
+internal sealed record PomodoroCycle(int ShortBreakMinutes, int LongBreakMinutes, int FocusesPerLongBreak, string Name, int MinFocusMinutes, int MaxFocusMinutes)
+{
+    internal static readonly PomodoroCycle[] Tiers =
+    [
+        new(3, 10, 4, "轻量档", 1, 20),
+        new(5, 15, 4, "标准档", 21, 40),
+        new(10, 20, 3, "深度档", 41, 70),
+        new(15, 30, 2, "长程档", 71, 120)
+    ];
+
+    internal static PomodoroCycle ForFocus(int focusMinutes)
+    {
+        var minutes = PomodoroSettings.ClampFocus(focusMinutes);
+        foreach (var tier in Tiers)
+            if (minutes >= tier.MinFocusMinutes && minutes <= tier.MaxFocusMinutes) return tier;
+        return Tiers[^1];
     }
 }
