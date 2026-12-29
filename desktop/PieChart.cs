@@ -48,22 +48,34 @@ internal sealed class PieChart : FrameworkElement
 
     private static Geometry Ring(Point center, double outer, double inner, double start, double sweep)
     {
+        // 接近整圈的扇环拆成两个 180° 的独立几何再组合。原实现把两个 figure 放进同一个
+        // StreamGeometry.Open() 上下文：第一次 Close() 之后再次 BeginFigure 会抛出
+        // “Cannot access a disposed object. ByteStreamGeometryContext”（真实诊断页
+        // 只有一种作答结果时，饼图就是 100% 单切片，必然走到两个半环）。每个半环各用一个
+        // 自己的上下文，保持同样的环形外观与原有 PieChart 控件不变。
+        if (sweep >= 359.9)
+        {
+            var group = new GeometryGroup { FillRule = FillRule.Nonzero };
+            group.Children.Add(SingleRing(center, outer, inner, start, 180));
+            group.Children.Add(SingleRing(center, outer, inner, start + 180, 180));
+            group.Freeze();
+            return group;
+        }
+        return SingleRing(center, outer, inner, start, sweep);
+    }
+
+    private static StreamGeometry SingleRing(Point center, double outer, double inner, double from, double sweep)
+    {
         var geometry = new StreamGeometry();
         using (var context = geometry.Open())
         {
-            // WPF arcs cannot span a full turn, so anything near 360° becomes two half rings.
-            var halves = sweep >= 359.9 ? new[] { start, start + 180 } : new[] { start };
-            var step = sweep >= 359.9 ? 180 : sweep;
-            foreach (var from in halves)
-            {
-                var to = from + step;
-                var large = step > 180;
-                context.BeginFigure(OnCircle(center, outer, from), true, true);
-                context.ArcTo(OnCircle(center, outer, to), new Size(outer, outer), 0, large, SweepDirection.Clockwise, true, false);
-                context.LineTo(OnCircle(center, inner, to), true, false);
-                context.ArcTo(OnCircle(center, inner, from), new Size(inner, inner), 0, large, SweepDirection.Counterclockwise, true, false);
-                context.Close();
-            }
+            var to = from + sweep;
+            var large = sweep > 180;
+            context.BeginFigure(OnCircle(center, outer, from), true, true);
+            context.ArcTo(OnCircle(center, outer, to), new Size(outer, outer), 0, large, SweepDirection.Clockwise, true, false);
+            context.LineTo(OnCircle(center, inner, to), true, false);
+            context.ArcTo(OnCircle(center, inner, from), new Size(inner, inner), 0, large, SweepDirection.Counterclockwise, true, false);
+            context.Close();
         }
         geometry.Freeze();
         return geometry;

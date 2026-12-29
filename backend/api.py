@@ -184,6 +184,9 @@ class PracticeAnswer(BaseModel):
     model_config = {'extra': 'ignore'}
     id: int = Field(ge=1, le=practice_loop.MAX_QUESTIONS)
     answer: str = Field(default='', max_length=practice_loop.MAX_STUDENT_ANSWER)
+    # 第 9 阶段：学生在本次作答界面是否打开过本题提示。缺省 None = 未记录（旧客户端/旧数据），
+    # 不能默认成“未使用提示”。
+    hintUsed: bool | None = None
 
 
 class PracticeModelChoice(BaseModel):
@@ -244,6 +247,10 @@ class CoachVariantsAiGenerate(PracticeModelChoice):
     topic: str = Field(default='', max_length=80)
     errorType: str = Field(default='', max_length=40)
     count: int = Field(default=coach_loop.VARIANT_COUNT)
+    # Round 2 统一流程：旧入口也只转发到同一套授权 / 幂等 / 后台任务实现。
+    authorizationId: str = Field(default='', max_length=96)
+    submissionId: str = Field(default='', max_length=96)
+    newVersion: bool = False
 
 
 class CoachVariantsSubmit(BaseModel):
@@ -442,6 +449,8 @@ def create_app(token: str, vault: Vault, transport=None,
                     await checkpoint_leases()
                     offline.sessions.clear()
                     reset_studio_cache()
+                    # 关闭并清空第二轮加密存储缓存：释放 SQLite 连接（停机/测试临时目录清理都依赖此步）。
+                    _reset_round2_cache()
 
     scheduler: Scheduler
     share_client: httpx.AsyncClient
@@ -1331,18 +1340,27 @@ def create_app(token: str, vault: Vault, transport=None,
             pool, attachments.discard, owner, attachment_id)
         return {'removed': removed}
 
+    def attach_round2_store(request: Request, workspace):
+        """把当前请求身份对应的 Round2Store 挂到工作区对象上，供旧学习链路登记统一证据。"""
+        if workspace is not None and getattr(workspace, 'round2_store', None) is None:
+            try:
+                workspace.round2_store = round2_scope(request)
+            except Exception:
+                pass
+        return workspace
+
     def student_workspace(request: Request) -> Workspace:
         lease = getattr(request.state, 'offline', None)
         if lease and lease.username != 'teacher':
             profile = account_profile(lease.username, lease.salt)
             root = auth.store.path.parent
-            return Workspace(root / 'profiles' / profile if profile else root, lease.salt)
+            return attach_round2_store(request, Workspace(root / 'profiles' / profile if profile else root, lease.salt))
         if lease:
             raise HTTPException(403, '仅学生账户可访问学习工作区。')
         workspace = current(request).workspace
         if workspace is None:
             raise HTTPException(403, '仅学生账户可访问学习工作区。')
-        return workspace
+        return attach_round2_store(request, workspace)
 
     def studio_scope(request: Request) -> StudioStore:
         """解析 Studio 的数据根、角色、盐与账户名：在线取自账户上下文，离线取自租约。"""
@@ -1373,7 +1391,81 @@ def create_app(token: str, vault: Vault, transport=None,
             raise StudioConflict(str(exc)) from None
         return [attachments.public(draft) for draft in drafts]
 
-    add_studio_routes(api, studio_scope, attachments_lookup=studio_attachment_lookup)
+    # ---- Round 2：本地加密业务存储（身份由服务端会话决定，客户端只传业务 id） ----
+    from .round2.http import install_error_handler as _install_round2_errors
+    from .round2.routes import add_round2_routes
+    from .round2.scope import clear_cache as _reset_round2_cache
+    from .round2.scope import store_for as _round2_store_for
+
+    def round2_scope(request: Request):
+        lease = getattr(request.state, 'offline', None)
+        if lease:
+            profile = account_profile(lease.username, lease.salt)
+            base = auth.store.path.parent
+            root = base / 'profiles' / profile if profile else base
+            role = 'teacher' if lease.username == 'teacher' else 'student'
+            return _round2_store_for(root, role=role, salt=lease.salt, username=lease.username)
+        ctx = current(request)
+        username = auth.username(bearer(request))
+        if not username or ctx.root is None or ctx.salt is None:
+            raise HTTPException(401, '请先登录。')
+        role = 'teacher' if username == 'teacher' else 'student'
+        return _round2_store_for(ctx.root, role=role, salt=ctx.salt, username=username)
+
+    def round2_runtime(request: Request, body: dict) -> dict:
+        """统一后台任务的运行上下文：在线学生、所选模型、实际接收方与发送范围都在服务端解析。"""
+        ctx = current(request)
+        if ctx.workspace is None:
+            raise HTTPException(403, '仅学生账户可使用今日学习。')
+        model_id = body.get('model') if isinstance(body, dict) else None
+        effort = body.get('effort') if isinstance(body, dict) else None
+        if not isinstance(model_id, str) or not model_id or not isinstance(effort, str) or not effort:
+            raise HTTPException(422, '请选择模型与思考档位。')
+        model = ctx.catalog.get(model_id)
+        if model is None:
+            raise HTTPException(409, '所选模型不可用，请刷新模型列表。')
+        if effort not in (model.levels or ('none',)):
+            raise HTTPException(422, '所选模型不支持该思考等级。')
+        provider = active_provider(ctx)
+        if provider.custom:
+            config = ctx.custom.config or {}
+            name = config.get('name') or '自定义提供商'
+        else:
+            name = 'DeepSeek 官方'
+        recipient = {
+            'provider': provider.kind,
+            'providerName': name,
+            'model': model.id,
+            'modelName': model.name,
+            'endpoint': provider.base_url,
+            'custom': bool(provider.custom),
+        }
+        username = auth.username(bearer(request))
+        return {
+            'store': round2_scope(request),
+            'workspace': ctx.workspace,
+            'provider': provider,
+            'options': Generation(model.id, effort, model.limit, model.context_window),
+            'recipient': recipient,
+            'modelId': model.id,
+            'effort': effort,
+            'username': username,
+            'role': 'teacher' if username == 'teacher' else 'student',
+        }
+
+    submit_lock = asyncio.Lock()
+    round2_hooks = {'runtime': round2_runtime, 'scheduler': lambda: scheduler, 'submit_lock': submit_lock}
+    _install_round2_errors(api)
+    add_round2_routes(api, round2_scope, studio_scope=studio_scope, hooks=round2_hooks)
+
+    # 1B：旧桌面删除入口（会话/整理本）改走第二轮回收站：完整快照先入站，旧库只做事务软删除。
+    def round2_legacy_delete(request: Request, kind: str, source_id: str):
+        from .round2.trash import move_legacy
+
+        return move_legacy(round2_scope(request), studio_scope(request), kind=kind, source_id=source_id)
+
+    add_studio_routes(api, studio_scope, attachments_lookup=studio_attachment_lookup,
+                      delete_hook=round2_legacy_delete)
 
     @api.get('/workspace')
     async def progress(request: Request, end: int = 0):
@@ -1536,7 +1628,8 @@ def create_app(token: str, vault: Vault, transport=None,
         studio_job = StudioJob(
             store=store, session_id=plan['sessionId'], turn_id=plan['turnId'], role=plan['role'],
             action=plan['action'], system=plan['system'], prompt=plan['prompt'], history=plan['history'],
-            attachments=list(drafts), workspace=ctx.workspace if plan['role'] == 'student' else None)
+            attachments=list(drafts),
+            workspace=attach_round2_store(request, ctx.workspace) if plan['role'] == 'student' else None)
         try:
             job = scheduler.submit(
                 provider, data.mode, plan['prompt'], Generation(model.id, data.effort, model.limit, model.context_window),
@@ -1593,7 +1686,7 @@ def create_app(token: str, vault: Vault, transport=None,
                     Generation(model.id, data.effort, model.limit, model.context_window),
                     history=[{'role': m.role, 'content': m.content} for m in data.history],
                     workflow=data.workflow,
-                    owner=owner, workspace=ctx.workspace, attachments=drafts)
+                    owner=owner, workspace=attach_round2_store(request, ctx.workspace), attachments=drafts)
             except asyncio.QueueFull:
                 raise HTTPException(429, '任务队列已满，请等待或取消其他任务。') from None
             attachments.remove(owner, attachment_ids)
@@ -1643,7 +1736,7 @@ def create_app(token: str, vault: Vault, transport=None,
             raise HTTPException(409, '所选模型不可用，请刷新模型列表。')
         if effort not in (model.levels or ('none',)):
             raise HTTPException(422, '所选模型不支持该思考等级。')
-        return ctx.workspace, provider, Generation(model.id, effort, model.limit, model.context_window)
+        return attach_round2_store(request, ctx.workspace), provider, Generation(model.id, effort, model.limit, model.context_window)
 
     def submit_practice(request: Request, provider, options: Generation, kind: str, payload: dict, workspace):
         try:
@@ -1653,14 +1746,17 @@ def create_app(token: str, vault: Vault, transport=None,
             raise HTTPException(429, '任务队列已满，请等待或取消其他任务。') from None
         return job.view()
 
-    def practice_submission(data: PracticeDiagnose) -> tuple[list[dict], dict[int, str]]:
+    def practice_submission(data: PracticeDiagnose) -> tuple[list[dict], dict[int, str], list[dict]]:
         questions = practice_loop.normalize_questions([item.model_dump() for item in data.questions])
         if questions is None:
             raise HTTPException(422, '练习题目数据无效，请重新生成练习。')
         answers = practice_loop.normalize_answers([item.model_dump() for item in data.answers], questions)
         if not any(answers.values()):
             raise HTTPException(422, '请先至少作答一道题再提交诊断。')
-        return questions, answers
+        # 只有客户端明确给出布尔 hintUsed 的作答才有提示条件记录；未给（旧客户端/未记录）保持缺失。
+        answer_meta = [{'id': item.id, 'hintUsed': item.hintUsed} for item in data.answers
+                       if isinstance(item.hintUsed, bool)]
+        return questions, answers, answer_meta
 
     @api.post('/practice/generate', status_code=202)
     async def practice_generate(request: Request, data: PracticeGenerate):
@@ -1673,19 +1769,20 @@ def create_app(token: str, vault: Vault, transport=None,
     @api.post('/practice/diagnose', status_code=202)
     async def practice_diagnose(request: Request, data: PracticeDiagnose):
         workspace, provider, options = practice_context(request, data.model, data.effort)
-        questions, answers = practice_submission(data)
-        payload = dict(title=data.title.strip(), subject=data.subject.strip(), questions=questions, answers=answers)
+        questions, answers, answer_meta = practice_submission(data)
+        payload = dict(title=data.title.strip(), subject=data.subject.strip(), questions=questions, answers=answers,
+                       answerMeta=answer_meta)
         return submit_practice(request, provider, options, 'diagnose', payload, workspace)
 
     @api.post('/practice/coach', status_code=202)
     async def practice_coach(request: Request, data: PracticeCoach):
         workspace, provider, options = practice_context(request, data.model, data.effort)
-        questions, answers = practice_submission(data)
+        questions, answers, answer_meta = practice_submission(data)
         diagnosis = practice_loop.build_diagnosis(data.diagnosis, questions, answers)
         if diagnosis is None:
             raise HTTPException(422, '诊断数据无效，请重新诊断后再交给教练。')
         payload = dict(title=data.title.strip(), subject=data.subject.strip(), questions=questions,
-                       answers=answers, diagnosis=diagnosis)
+                       answers=answers, answerMeta=answer_meta, diagnosis=diagnosis)
         return submit_practice(request, provider, options, 'coach', payload, workspace)
 
     # ------------------------------------------------------------ 学习教练 · 每日学习计划
@@ -1695,7 +1792,7 @@ def create_app(token: str, vault: Vault, transport=None,
         ctx = current(request)
         if ctx.workspace is None:
             raise HTTPException(403, '仅学生账户可使用今日学习。')
-        return ctx.workspace
+        return attach_round2_store(request, ctx.workspace)
 
     async def run_coach(func, *args, **kwargs):
         try:
@@ -1719,7 +1816,8 @@ def create_app(token: str, vault: Vault, transport=None,
     @api.post('/coach/today/complete')
     async def coach_today_complete(request: Request, data: CoachTodayComplete):
         store = coach_workspace(request)
-        return await run_coach(coach_loop.complete_task, store.root, data.taskId)
+        return await run_coach(coach_loop.complete_task, store.root, data.taskId,
+                               round2_store=round2_scope(request))
 
     @api.get('/coach/review-queue')
     async def coach_review_queue(request: Request):
@@ -1729,7 +1827,8 @@ def create_app(token: str, vault: Vault, transport=None,
     @api.post('/coach/review/complete')
     async def coach_review_complete(request: Request, data: CoachReviewDone):
         store = coach_workspace(request)
-        return await run_coach(coach_loop.complete_review, store.root, data.itemId, data.rating)
+        return await run_coach(coach_loop.complete_review, store.root, data.itemId, data.rating,
+                               round2_store=round2_scope(request))
 
     @api.post('/coach/variants/generate')
     async def coach_variants_generate(request: Request, data: CoachVariantsGenerate):
@@ -1740,18 +1839,41 @@ def create_app(token: str, vault: Vault, transport=None,
 
     @api.post('/coach/variants/ai-generate', status_code=202)
     async def coach_variants_ai_generate(request: Request, data: CoachVariantsAiGenerate):
-        store = coach_workspace(request)
-        workspace, provider, options = practice_context(request, data.model, data.effort)
-        brief = await run_coach(coach_loop.variant_brief, store.root, mistake_id=data.mistakeId,
-                                knowledge=data.knowledge, topic=data.topic, error_type=data.errorType,
-                                count=data.count)
-        return submit_practice(request, provider, options, 'variant', brief, workspace)
+        # 旧入口只做协议适配：与 /round2/tasks/variant 共用预览授权、幂等与后台任务实现，
+        # 未获授权时不发送任何模型请求。
+        from .round2.contracts import Round2Error
+        from .round2.tasks import submit_variant
+
+        payload = data.model_dump()
+        try:
+            runtime = round2_runtime(request, payload)
+            result = await submit_variant(runtime, payload, scheduler=scheduler, lock=submit_lock)
+        except Round2Error:
+            raise
+        except CoachError:
+            raise
+        except (StudyError,) + STORAGE_ERRORS:
+            raise HTTPException(503, '无法读取学习计划，请检查本地数据。') from None
+        task = result['task']
+        view = result.get('job')
+        if view is None:
+            # 进程重启后旧任务仍在 Round2 存储里；旧协议只认内存 /jobs，这里按同一状态合成视图。
+            view = {'id': task['jobId'], 'state': task['state'], 'answer': '', 'reasoning': '',
+                    'error': task.get('error', '') if task['state'] == 'failed' else '',
+                    'suggestion': None, 'subagent': None,
+                    'practice': {'kind': 'variant', 'result': None,
+                                 'variant': task.get('result') if task['state'] == 'completed' else None},
+                    'usage': None}
+        combined = dict(view)
+        combined.update({'taskId': task['id'], 'task': task, 'reused': result['reused']})
+        return combined
 
     @api.post('/coach/variants/submit')
     async def coach_variants_submit(request: Request, data: CoachVariantsSubmit):
         store = coach_workspace(request)
         answers = [item.model_dump() for item in data.answers]
-        return await run_coach(coach_loop.variants_submit, store.root, data.sessionId, answers)
+        return await run_coach(coach_loop.variants_submit, store.root, data.sessionId, answers,
+                               round2_store=round2_scope(request))
 
     @api.get('/coach/knowledge')
     async def coach_knowledge(request: Request, focus: str = '', subject: str = ''):
@@ -1787,7 +1909,8 @@ def create_app(token: str, vault: Vault, transport=None,
     async def coach_retest_submit(request: Request, data: CoachRetestSubmit):
         store = coach_workspace(request)
         answers = [item.model_dump() for item in data.answers]
-        return await run_coach(coach_loop.retest_submit, store.root, data.retestId, answers)
+        return await run_coach(coach_loop.retest_submit, store.root, data.retestId, answers,
+                               round2_store=round2_scope(request))
 
     @api.post('/coach/daily/generate')
     async def coach_daily_generate(request: Request, data: CoachDailyGenerate | None = None):

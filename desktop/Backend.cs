@@ -137,8 +137,12 @@ internal record StudyArchiveSnapshot(StudySkill Skill, string Profile, string Pl
 internal sealed record ChatTurn(
     [property: JsonPropertyName("role")] string Role,
     [property: JsonPropertyName("content")] string Content);
-internal class ServiceError(string message) : Exception(message) { }
-internal sealed class AuthRequired(string message) : ServiceError(message) { }
+internal class ServiceError(string message, int statusCode = 0) : Exception(message)
+{
+    /// <summary>HTTP status when the service answered; zero for local/transport failures.</summary>
+    internal int StatusCode { get; } = statusCode;
+}
+internal sealed class AuthRequired(string message) : ServiceError(message, 401) { }
 
 internal sealed partial class Backend : IDisposable
 {
@@ -163,6 +167,7 @@ internal sealed partial class Backend : IDisposable
         Environment.GetEnvironmentVariable("LOCALAPPDATA") ?? Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "FinEduApp");
     internal string AccountRoot { get; private set; } = DataRoot;
+    internal string OriginKey => origin?.ToString() ?? "";
     internal string Engine { get; private set; } = "auto";
     internal InferenceProfile? LastInference { get; private set; }
     private string EnginePath => Path.Combine(AccountRoot, Username switch
@@ -541,7 +546,7 @@ internal sealed partial class Backend : IDisposable
         {
             var message = await ReadDetail(response, ct).ConfigureAwait(false)
                 ?? $"本地服务错误（{(int)response.StatusCode}）。";
-            throw new ServiceError(message);
+            throw new ServiceError(message, (int)response.StatusCode);
         }
         return await response.Content.ReadFromJsonAsync<T>(ct).ConfigureAwait(false) ?? throw new ServiceError("本地服务响应为空。");
     }

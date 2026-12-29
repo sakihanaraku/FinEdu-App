@@ -41,7 +41,7 @@ Body：`{title?, subject?, stage?, topic?}`（均可选，空串视为未给）�
 Body 可含 `title,subject,stage,topic` 的任意子集；非空、trim、长度上限 title 80 / 其他 40；返回 `{session}`。学期/学段字段按角色允许，不适用字段忽略。用户修改字段后标记为手改。
 
 ### `DELETE /studio/sessions/{sid}`
-硬删除会话及全部轮次、消息、建议和仅被这些消息引用的资源；返回 `{deleted:true,id}`。重复删除返回 404。
+默认桌面后端通过删除钩子将会话移入本地回收站，保留原始 ID 和轮次以便恢复。返回值包含 `deleted`、`id`、`alreadyTrashed`。独立嵌入 Studio 路由而不提供删除钩子时会调用底层直接删除方法。
 
 ### 对象结构
 `TurnView`：`{id, sessionId, ordinal, action, actionLabel, state: queued|running|completed|failed|cancelled, isFollowUp, targetTurnId, createdAt, completedAt?, error?, userMessage, assistantMessage, attachments:[{name,kind,size}]}`。`attachments` 为用户本轮附件的名称/类型/大小（仅名称元数据，见下），无附件时为 `[]`。
@@ -130,7 +130,7 @@ Body：`{action, prompt, answer, suggestion?, attachments?: [{name, kind?, size?
 - `GET /studio/notebook/entries/{id}` → `{entry}`。
 - `POST /studio/notebook/entries` Body `{blocks, note?,subject?,topic?,tags?:[tagId],mastery?,source?:{sessionId,turnId,messageId,question?,at?}}` → 201 `{entry,duplicate:false}` 或 200 重复响应。`note` ≤2000；subject/topic ≤40，默认 `未分类`；source 校验会话/消息存在时不强制有效（允许保存时来源已失效则记录 invalid）。不允许客户端直接保存图片 token/bytes。
 - `PATCH /studio/notebook/entries/{id}` Body 任选 `{blocks,note,subject,topic,tags,mastery,source}`；返回 `{entry}`；替换 blocks 后清理不再被任何条目引用的图片资产；重复/非法 → 409/422/400。
-- `DELETE /studio/notebook/entries/{id}` → `{deleted:true,id}`；清理无引用图片资产。
+- `DELETE /studio/notebook/entries/{id}` → 默认桌面后端将条目移入回收站。恢复前保留关联图片、来源和标签。未接入删除钩子的独立服务行为不同。
 - `PATCH /studio/notebook/entries/{id}/mastery` `{mastery}` → `{entry}`。
 - `POST /studio/notebook/entries/{id}/source` `{action:"check"|"clear"}` → `{entry}`；`clear` 永久清除来源快照（sourceState=cleared），保留条目/备注/标签/掌握状态；`check` 仅返回当前有效性。
 - `GET /studio/notebook/meta` → `{total, subjects:[...], tags:[Tag], byMastery:{unfamiliar,fuzzy,understood,unmarked}, uncategorized}`，用于筛选器。
@@ -138,10 +138,20 @@ Body：`{action, prompt, answer, suggestion?, attachments?: [{name, kind?, size?
 ### 图片资产
 - `POST /studio/notebook/assets` Body `{name,mime,data(base64)}` → 201 `{assetId,name,mime}`。允许 png/jpeg/webp/gif，单图解码 ≤6MB，名称 ≤120 字且仅保存文件名；非法 422。存储独立 DPAPI 文件；不自动 OCR、不访问原附件。
 - `GET /studio/notebook/assets/{assetId}` → `{assetId,name,mime,data(base64)}`。
-- `DELETE /studio/notebook/assets/{assetId}`：仅未引用资产可删，已引用返回 409；返回 `{deleted:true,id}`。条目删除/编辑清理无引用资产。
+- `DELETE /studio/notebook/assets/{assetId}`：仅未引用资产可删，已引用返回 409；返回 `{deleted:true,id}`。移入回收站时保留关联资产，编辑替换或彻底删除后再清理无引用资产。
 - 总请求体上限：`STUDIO_BODY_LIMIT = 24_000_000` 字节，仅用于 `/studio/notebook/assets` 与 `/studio/notebook/entries`（含图片引用时小）；其他请求沿用 200KB/原有限制。图片 data 不写入 SQLite，仅资产文件。
 
 ## 4. 错误与持久化
 - 输入非法：422（固定中文安全消息）；无权/角色不符：403（如 `教师无权访问学生整理本。`）；找不到：404；重复/状态冲突：409。所有失败不得删除或丢失用户已输入内容（前端保持编辑器状态）。
 - SQLite 使用 WAL、外键、事务；分页以稳定唯一排序 + OFFSET/游标实现，超过 100 条会话/条目/轮次不截断、不丢失。同一 store 实例线程安全（锁）；按账户角色缓存 store，测试可创建独立 store。损坏/不可解密单元格：读会话/条目时返回安全错误（503 `本地学习数据暂时无法读取。`），不崩溃、不泄露原文。
 - 加密载荷不得在 SQLite 文件或 WAL 中留下明文（测试会扫描文件字节）。
+
+## 回收站与恢复
+
+默认桌面服务以当前账户访问 `GET /round2/trash` 获取回收站列表。使用列表中的回收站条目 ID 调用以下接口。
+
+- `POST /round2/trash/{trash_id}/restore` 尝试恢复。遇到同位置冲突时保留回收站条目，避免覆盖已有内容。
+- `POST /round2/trash/{trash_id}/purge` 彻底删除。调用前需在客户端确认。
+- `POST /round2/trash/cleanup` 清理到期项。默认保留期为 30 天，列表和操作也可能触发清理。
+
+会话外的学习记忆、独立摘录和已经导出的文件不随会话一并清除。

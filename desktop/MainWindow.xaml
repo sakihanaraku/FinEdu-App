@@ -559,6 +559,24 @@
                         <TextBlock x:Name="SharingLabel" Text="共享平台" Margin="9,0,0,0" FontWeight="SemiBold"/>
                     </StackPanel>
                 </Button>
+                <Button x:Name="TrashButton" Click="ShowTrash" Height="36" Padding="0" Margin="0,0,0,10"
+                        AutomationProperties.Name="回收站" ToolTip="回收站：查看、恢复或彻底删除已删除的会话与整理本条目"
+                        AutomationProperties.AutomationId="TrashButton">
+                    <Button.Style>
+                        <Style TargetType="Button" BasedOn="{StaticResource SidebarSolid}">
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding IsVisible, ElementName=Trash}" Value="True">
+                                    <Setter Property="Background" Value="#285B5B"/>
+                                    <Setter Property="BorderBrush" Value="#65B9AB"/>
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </Button.Style>
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock FontFamily="Segoe MDL2 Assets" FontSize="13" Foreground="#96E6CC" Text="&#xE74D;" VerticalAlignment="Center"/>
+                        <TextBlock Text="回收站" Margin="9,0,0,0" FontWeight="SemiBold"/>
+                    </StackPanel>
+                </Button>
                 <Button x:Name="StudyButton" Click="ShowStudy" Style="{StaticResource SidebarSolid}"
                         Visibility="Collapsed" Padding="0" Margin="0,0,0,18" AutomationProperties.Name="最近状态" ToolTip="学生工作区 · 最近状态">
                     <Grid>
@@ -580,10 +598,19 @@
                 <Grid x:Name="TaskSidebarTools" Margin="3,0,3,12">
                     <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
                     <Button x:Name="TaskSidebarFilterToggle" Grid.Column="0" Click="TaskSidebarFilterToggleClick" Style="{StaticResource SidebarToolButton}"
-                            Content="筛选" Margin="0,0,3,0" ToolTip="按主学科、年级、课题/知识点筛选会话" AutomationProperties.Name="筛选会话"/>
+                            Content="筛选" Margin="0,0,3,0" ToolTip="按主学科、年级、课题/知识点筛选会话；收起后生效条件仍保留" AutomationProperties.Name="筛选会话"/>
                     <Button x:Name="TaskSidebarEditMetaButton" Grid.Column="1" Click="TaskSidebarEditMetaClick" Style="{StaticResource SidebarToolButton}"
-                            Content="编辑分类" Margin="3,0,0,0" ToolTip="修改当前会话的学科、年级和课题/知识点" AutomationProperties.Name="编辑当前会话分类"/>
+                            Content="编辑分类" Margin="3,0,0,0" ToolTip="修改当前会话的学科、年级和课题/知识点；需先选择一条已保存的会话" AutomationProperties.Name="编辑当前会话分类"/>
                 </Grid>
+                <Border x:Name="TaskSidebarFilterSummaryPanel" Margin="3,0,3,10" Padding="8,6" CornerRadius="7"
+                        Background="#21474E" Visibility="Collapsed">
+                    <StackPanel>
+                        <TextBlock x:Name="TaskSidebarFilterSummary" Foreground="#F5D9A6" FontSize="11" TextWrapping="Wrap"/>
+                        <Button x:Name="TaskSidebarClearFilterButton" Click="TaskSidebarClearFilterClick" Style="{StaticResource SidebarToolButton}"
+                                Content="清除筛选" HorizontalAlignment="Left" Margin="0,5,0,0" Padding="8,3"
+                                ToolTip="清除学科、年级和课题/知识点筛选并显示全部已加载会话" AutomationProperties.Name="清除筛选"/>
+                    </StackPanel>
+                </Border>
             </StackPanel>
             <Grid x:Name="HistoryArea" Grid.Row="1" Margin="12,0">
                 <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
@@ -683,9 +710,19 @@
                         </StackPanel>
                     </DataTemplate></ListBox.ItemTemplate>
                 </ListBox>
-                <Button x:Name="TaskSidebarLoadMoreButton" Grid.Row="2" Visibility="Collapsed" Click="TaskSidebarLoadMoreClick"
-                        Style="{StaticResource SidebarToolButton}" Margin="3,7,3,2" Content="加载更早会话"
-                        ToolTip="继续加载更早的本地加密会话" AutomationProperties.Name="加载更早会话"/>
+                <StackPanel x:Name="TaskSidebarLoadMorePanel" Grid.Row="2">
+                    <Button x:Name="TaskSidebarLoadMoreButton" Visibility="Collapsed" Click="TaskSidebarLoadMoreClick"
+                            Style="{StaticResource SidebarToolButton}" Margin="3,7,3,2" Content="加载更早会话"
+                            ToolTip="继续加载更早的本地加密会话" AutomationProperties.Name="加载更早会话"/>
+                    <TextBlock x:Name="TaskSidebarLoadMoreStatus" Visibility="Collapsed" Margin="5,2,5,2" FontSize="11"
+                               Foreground="#F5C87A" TextWrapping="Wrap" AutomationProperties.Name="更早会话加载状态"/>
+                    <StackPanel x:Name="TaskSidebarLoadMoreRetryPanel" Orientation="Horizontal" Visibility="Collapsed" Margin="3,3,3,2">
+                        <Button x:Name="TaskSidebarRetryFailedButton" Click="TaskSidebarRetryFailedClick" Style="{StaticResource SidebarToolButton}"
+                                Content="重试失败项" Margin="0,0,4,0" Padding="7,3" ToolTip="重新读取暂时加载失败的更早会话" AutomationProperties.Name="重试失败的更早会话"/>
+                        <Button x:Name="TaskSidebarSkipFailedButton" Click="TaskSidebarSkipFailedClick" Style="{StaticResource SidebarToolButton}"
+                                Content="跳过" Padding="7,3" ToolTip="暂时不加载这些失败项，稍后仍可重新加载" AutomationProperties.Name="暂时跳过失败的更早会话"/>
+                    </StackPanel>
+                </StackPanel>
             </Grid>
             <StackPanel x:Name="SidebarFooter" Grid.Row="2" Margin="20,20,20,24">
                 <StackPanel x:Name="ApiDetails" Width="218" HorizontalAlignment="Left">
@@ -757,6 +794,8 @@
             <!-- Persistent 40px top bar shared by every workspace page and account type. -->
             <!-- 40px top bar aligned with the three caption buttons (y=0..40): 应用 / 编辑 menus on the
                  left, the original mode options beside them, ApproveArchive trailing. No page title. -->
+            <!-- The initial 148 DIP keeps the caption buttons clear while the drawer is closed;
+                 LayoutFileDrawer releases it in step with the drawer covering that reserve. -->
             <Grid x:Name="TopBar" Grid.Row="0" Height="40" Margin="30,0,148,0" Background="Transparent" Panel.ZIndex="10">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/>
@@ -767,7 +806,7 @@
                         <Button.ContextMenu>
                             <ContextMenu Style="{StaticResource TopBarContextMenu}">
                                 <MenuItem Header="新建任务" Style="{StaticResource TopBarMenuItem}" Click="TopBarNewTaskClick"/>
-                                <MenuItem Header="打开文件栏" Style="{StaticResource TopBarMenuItem}" Click="TopBarOpenDrawerClick"/>
+                                <MenuItem x:Name="TopBarFileDrawerMenuItem" Header="打开文件栏" Style="{StaticResource TopBarMenuItem}" Click="TopBarOpenDrawerClick"/>
                                 <MenuItem x:Name="AppPomodoroMenuItem" Header="番茄时钟悬浮窗" IsCheckable="True"
                                           Style="{StaticResource TopBarMenuItem}" Click="TopBarPomodoroClick"
                                           AutomationProperties.AutomationId="AppPomodoroMenuItem" AutomationProperties.Name="番茄时钟悬浮窗"/>
@@ -966,6 +1005,57 @@
                                 <TextBlock x:Name="FollowTargetText" VerticalAlignment="Center" FontSize="12"
                                            Foreground="#225D55" TextWrapping="Nowrap" TextTrimming="CharacterEllipsis"
                                            AutomationProperties.AutomationId="FollowTargetText"/>
+                            </DockPanel>
+                        </Border>
+                        <!-- 3B: the source-labelled reference this question will carry. It is shown
+                             separately from the question; a manual text selection always wins. -->
+                        <Border x:Name="ReferenceBar" Visibility="Collapsed" Margin="2,0,2,9"
+                                Background="#F5F1FB" BorderBrush="#D8CCEE" BorderThickness="1" CornerRadius="9" Padding="9,6"
+                                AutomationProperties.AutomationId="ReferenceBar"
+                                AutomationProperties.Name="本次提问引用">
+                            <StackPanel>
+                                <DockPanel>
+                                    <Button x:Name="RemoveReference" DockPanel.Dock="Right" Click="RemoveReferenceClick"
+                                            Style="{StaticResource ChatAction}" Padding="7,2" Margin="8,0,0,0"
+                                            Content="移除引用" ToolTip="本次提问不再附带这条引用"
+                                            AutomationProperties.AutomationId="RemoveReference"
+                                            AutomationProperties.Name="移除引用"/>
+                                    <Button x:Name="SwitchReference" DockPanel.Dock="Right" Click="SwitchReferenceClick"
+                                            Style="{StaticResource ChatAction}" Padding="7,2" Margin="8,0,0,0"
+                                            Content="切换引用" ToolTip="改选其它来源或版本"
+                                            AutomationProperties.AutomationId="SwitchReference"
+                                            AutomationProperties.Name="切换引用"/>
+                                    <TextBlock x:Name="ReferenceText" VerticalAlignment="Center" FontSize="12"
+                                               Foreground="#4B3A75" TextWrapping="Wrap"
+                                               AutomationProperties.AutomationId="ReferenceText"/>
+                                </DockPanel>
+                                <TextBlock x:Name="ReferenceDetail" Margin="0,4,0,0" FontSize="11.5"
+                                           Foreground="#6B5D8A" TextWrapping="Wrap" MaxHeight="60"
+                                           TextTrimming="CharacterEllipsis"
+                                           AutomationProperties.AutomationId="ReferenceDetail"/>
+                                <WrapPanel x:Name="ReferenceChoices" Visibility="Collapsed" Margin="0,6,0,0"
+                                           AutomationProperties.AutomationId="ReferenceChoices"/>
+                            </StackPanel>
+                        </Border>
+                        <!-- 3A: 今日学习 / 提醒 suggestions never overwrite an unsent draft. -->
+                        <Border x:Name="PrefillBar" Visibility="Collapsed" Margin="2,0,2,9"
+                                Background="#FFF7E8" BorderBrush="#F0D9A8" BorderThickness="1" CornerRadius="9" Padding="9,6"
+                                AutomationProperties.AutomationId="PrefillBar"
+                                AutomationProperties.Name="可选的预填内容">
+                            <DockPanel>
+                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                                    <Button x:Name="FillPrefill" Click="FillPrefillClick" Style="{StaticResource ChatAction}"
+                                            Padding="7,2" Margin="8,0,0,0" Content="填入预填"
+                                            ToolTip="用今日学习建议替换当前未发送的原稿"
+                                            AutomationProperties.AutomationId="FillPrefill"/>
+                                    <Button x:Name="DismissPrefill" Click="DismissPrefillClick" Style="{StaticResource ChatAction}"
+                                            Padding="7,2" Margin="6,0,0,0" Content="忽略预填"
+                                            ToolTip="保留原稿，不要这条预填建议"
+                                            AutomationProperties.AutomationId="DismissPrefill"/>
+                                </StackPanel>
+                                <TextBlock x:Name="PrefillText" VerticalAlignment="Center" FontSize="12"
+                                           Foreground="#7A5A16" TextWrapping="Wrap"
+                                           AutomationProperties.AutomationId="PrefillText"/>
                             </DockPanel>
                         </Border>
                     </StackPanel>
@@ -1448,7 +1538,13 @@
                                                         <TextBlock Text="{Binding FollowUpText}" VerticalAlignment="Center"/>
                                                     </StackPanel>
                                                 </Button>
-                                                <Button Style="{StaticResource ChatAction}" Click="CopyMessage" ToolTip="复制这条回答"
+                                                <Button Style="{StaticResource ChatAction}" Click="BookmarkMessageClick" ToolTip="把这条回答记为书签，稍后从欢迎区「近期」回到这里"
+                                                        AutomationProperties.Name="标记书签" AutomationProperties.AutomationId="BookmarkMessageButton">
+                                                    <StackPanel Orientation="Horizontal">
+                                                        <TextBlock Text="&#xE734;" FontFamily="Segoe MDL2 Assets" FontSize="11" VerticalAlignment="Center" Margin="0,0,4,0"/>
+                                                        <TextBlock Text="书签" VerticalAlignment="Center"/>
+                                                    </StackPanel>
+                                                </Button>                                                <Button Style="{StaticResource ChatAction}" Click="CopyMessage" ToolTip="复制这条回答"
                                                         AutomationProperties.Name="复制这条回答">
                                                     <Path Data="M4,3 V1 Q4,0 5,0 H12 Q13,0 13,1 V8 Q13,9 12,9 H10 M1,4 H8 Q9,4 9,5 V12 Q9,13 8,13 H1 Q0,13 0,12 V5 Q0,4 1,4 Z"
                                                           Stroke="{StaticResource Muted}" StrokeThickness="1.2" StrokeLineJoin="Round"/>
@@ -1539,6 +1635,85 @@
                                        HorizontalAlignment="Center" TextWrapping="Wrap" TextAlignment="Center" Foreground="{StaticResource Muted}" FontSize="12" Margin="0,8,0,0"/>
                         </StackPanel>
                         <TextBlock x:Name="EmptyText" Text="输入问题，或从示例开始" HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" MaxWidth="620" FontSize="13.5" Foreground="{StaticResource Muted}" Margin="0,10,0,0"/>
+                        <!-- 4A 欢迎区：首次使用引导（可逐条关闭，不重复出现）与近期（永久书签 + 最近会话，服务端合并去重）。 -->
+                        <StackPanel x:Name="Round2GuidancePanel" Visibility="Collapsed" Margin="0,12,0,0" Width="560" HorizontalAlignment="Center"
+                                    AutomationProperties.AutomationId="Round2GuidancePanel"/>
+                        <StackPanel x:Name="Round2RecentPanel" Visibility="Collapsed" Margin="0,12,0,0" Width="560" HorizontalAlignment="Center"
+                                    AutomationProperties.AutomationId="Round2RecentPanel">
+                            <DockPanel Margin="2,0,2,6">
+                                <Button x:Name="Round2AllBookmarksButton" DockPanel.Dock="Right" Click="Round2AllBookmarksClick"
+                                        Visibility="Collapsed" Content="查看全部书签" Style="{StaticResource GhostCompact}"
+                                        FontSize="11" Padding="6,2" Margin="8,0,0,0"
+                                        ToolTip="在原位查看、打开或移除全部永久书签（首页只展示前 4 条）"
+                                        AutomationProperties.Name="查看全部永久书签"/>
+                                <TextBlock Text="近期" FontWeight="SemiBold" FontSize="13" VerticalAlignment="Center"/>
+                                <TextBlock x:Name="Round2RecentNote" Text="今日计划续做与复测草稿在「今日学习」里；这里只放最近会话与永久书签。" Foreground="{StaticResource Muted}" FontSize="11" Margin="8,1,0,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                            </DockPanel>
+                            <TextBlock x:Name="Round2RecentStatus" Visibility="Collapsed" Foreground="#A23B2A" FontSize="11.5" TextWrapping="Wrap" Margin="2,0,2,5" AutomationProperties.AutomationId="Round2RecentStatus"/>
+                            <ItemsControl x:Name="Round2RecentList" Focusable="False" AutomationProperties.AutomationId="Round2RecentList">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <Border x:Name="Round2RecentCard" Background="#F7FAFA" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="8" Padding="10,7" Margin="0,0,0,6">
+                                            <StackPanel>
+                                                <DockPanel>
+                                                    <Border DockPanel.Dock="Left" Visibility="{Binding BadgeVisibility}" Background="#E3F5EF" CornerRadius="6" Padding="6,1" Margin="0,0,6,0" VerticalAlignment="Center">
+                                                        <TextBlock Text="{Binding Subject}" Foreground="#1F6F63" FontSize="11" FontWeight="SemiBold"/>
+                                                    </Border>
+                                                    <Button DockPanel.Dock="Right" Click="Round2RecentRemoveClick" Tag="{Binding}" Content="移除" Visibility="{Binding RemoveVisibility}" Style="{StaticResource GhostCompact}" FontSize="11" Padding="6,2" Margin="4,0,0,0" ToolTip="移除这条书签（不影响原会话）" AutomationProperties.Name="移除书签"/>
+                                                    <Button DockPanel.Dock="Right" Click="Round2RetryBookmarkClick" Tag="{Binding}" Content="重试" Visibility="{Binding RetryVisibility}" Style="{StaticResource GhostCompact}" FontSize="11" Padding="6,2" Margin="4,0,0,0" ToolTip="重新验证这条书签；书签内容仍保留" AutomationProperties.Name="重试验证书签"/>
+                                                    <Button DockPanel.Dock="Right" Click="Round2RecentClick" Tag="{Binding}" Content="打开" Visibility="{Binding OpenVisibility}" Style="{StaticResource GhostCompact}" FontSize="11" Padding="6,2" Margin="4,0,0,0" ToolTip="回到原会话并定位到这一轮回答" AutomationProperties.Name="打开这个位置"/>
+                                                    <TextBlock Text="{Binding Title}" FontSize="12.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                                                </DockPanel>
+                                                <TextBlock Text="{Binding Meta}" FontSize="11" Foreground="{StaticResource Muted}" Margin="0,4,0,0" TextTrimming="CharacterEllipsis"/>
+                                                <TextBlock Text="{Binding StateMessage}" FontSize="11.5" Foreground="#A23B2A" Margin="0,4,0,0" TextWrapping="Wrap" Visibility="{Binding StateVisibility}"/>
+                                            </StackPanel>
+                                        </Border>
+                                        <DataTemplate.Triggers>
+                                            <DataTrigger Binding="{Binding Bookmarked}" Value="True">
+                                                <Setter TargetName="Round2RecentCard" Property="BorderBrush" Value="#9CCFC3"/>
+                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding Stale}" Value="True">
+                                                <Setter TargetName="Round2RecentCard" Property="Background" Value="#FFFAF7"/>
+                                            </DataTrigger>
+                                        </DataTemplate.Triggers>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                            <StackPanel x:Name="Round2AllBookmarksPanel" Visibility="Collapsed" Margin="0,4,0,0"
+                                        AutomationProperties.AutomationId="Round2AllBookmarksPanel">
+                                <TextBlock Text="全部永久书签" FontWeight="SemiBold" FontSize="12.5" Foreground="#1F6F63" Margin="2,0,0,5"/>
+                                <TextBlock x:Name="Round2AllBookmarksEmpty" Visibility="Collapsed" Text="还没有永久书签。可在会话回答下点「书签」保存位置。"
+                                           Foreground="{StaticResource Muted}" FontSize="11.5" TextWrapping="Wrap" Margin="2,2,0,6"/>
+                                <ScrollViewer MaxHeight="300" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                                    <ItemsControl x:Name="Round2AllBookmarksList" Focusable="False" AutomationProperties.AutomationId="Round2AllBookmarksList">
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate>
+                                                <Border x:Name="Round2AllCard" Background="#F7FAFA" BorderBrush="#9CCFC3" BorderThickness="1" CornerRadius="8" Padding="10,7" Margin="0,0,0,6">
+                                                    <StackPanel>
+                                                        <DockPanel>
+                                                            <Border DockPanel.Dock="Left" Visibility="{Binding BadgeVisibility}" Background="#E3F5EF" CornerRadius="6" Padding="6,1" Margin="0,0,6,0" VerticalAlignment="Center">
+                                                                <TextBlock Text="{Binding Subject}" Foreground="#1F6F63" FontSize="11" FontWeight="SemiBold"/>
+                                                            </Border>
+                                                            <Button DockPanel.Dock="Right" Click="Round2RecentRemoveClick" Tag="{Binding}" Content="移除" Visibility="{Binding RemoveVisibility}" Style="{StaticResource GhostCompact}" FontSize="11" Padding="6,2" Margin="4,0,0,0" ToolTip="移除这条书签（不影响原会话）" AutomationProperties.Name="移除书签"/>
+                                                            <Button DockPanel.Dock="Right" Click="Round2RetryBookmarkClick" Tag="{Binding}" Content="重试" Visibility="{Binding RetryVisibility}" Style="{StaticResource GhostCompact}" FontSize="11" Padding="6,2" Margin="4,0,0,0" ToolTip="重新验证这条书签；书签内容仍保留" AutomationProperties.Name="重试验证书签"/>
+                                                            <Button DockPanel.Dock="Right" Click="Round2RecentClick" Tag="{Binding}" Content="打开" Visibility="{Binding OpenVisibility}" Style="{StaticResource GhostCompact}" FontSize="11" Padding="6,2" Margin="4,0,0,0" ToolTip="回到原会话并定位到这一轮回答" AutomationProperties.Name="打开这个位置"/>
+                                                            <TextBlock Text="{Binding Title}" FontSize="12.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                                                        </DockPanel>
+                                                        <TextBlock Text="{Binding Meta}" FontSize="11" Foreground="{StaticResource Muted}" Margin="0,4,0,0" TextWrapping="Wrap"/>
+                                                        <TextBlock Text="{Binding StateMessage}" FontSize="11.5" Foreground="#A23B2A" Margin="0,4,0,0" TextWrapping="Wrap" Visibility="{Binding StateVisibility}"/>
+                                                    </StackPanel>
+                                                </Border>
+                                                <DataTemplate.Triggers>
+                                                    <DataTrigger Binding="{Binding Stale}" Value="True">
+                                                        <Setter TargetName="Round2AllCard" Property="Background" Value="#FFFAF7"/>
+                                                    </DataTrigger>
+                                                </DataTemplate.Triggers>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                </ScrollViewer>
+                            </StackPanel>
+                        </StackPanel>
                     </StackPanel>
                     <Border Grid.Row="4" x:Name="DeliveryPanel" Visibility="Collapsed" Margin="0,12,0,0"
                             AutomationProperties.AutomationId="DeliveryPanel">
@@ -1913,6 +2088,7 @@
         <local:CoachHomeView x:Name="CoachHome" Grid.Row="1" Margin="30,12,30,20" Visibility="Collapsed"/>
         <local:SharingView x:Name="Sharing" Grid.Row="1" Margin="30,12,30,20" Visibility="Collapsed"/>
         <local:TextbookView x:Name="Textbook" Grid.Row="1" Margin="30,12,30,20" Visibility="Collapsed"/>
+        <local:TrashView x:Name="Trash" Grid.Row="1" Margin="30,12,30,20" Visibility="Collapsed"/>
         <local:TeachingDeskView x:Name="TeachingDesk" Grid.Row="1" Margin="30,12,30,20" Visibility="Collapsed"/>
         <!-- Independent generators: 练习生成 / 作业点评 own pages, separate from the 备课设计 project flow. -->
         <local:TeachingDeskView x:Name="ExerciseGenerator" Grid.Row="1" Margin="30,12,30,20" Visibility="Collapsed"/>
@@ -1962,6 +2138,63 @@
         <Grid x:Name="NotebookHost" Grid.Row="1" Margin="30,12,30,20" Visibility="Collapsed"/>
         <Grid x:Name="ConversationExportHost" Grid.RowSpan="2" Visibility="Collapsed" Panel.ZIndex="60" Background="#990F2B28"/>
         </Grid>
+        <!-- Background task notice: one at a time, only for tasks that finished while the user was
+             on another page (or restored from the tray). Clicking the action returns to the record. -->
+        <Border x:Name="BackgroundNotice" Grid.RowSpan="2" Grid.ColumnSpan="2" HorizontalAlignment="Right" VerticalAlignment="Bottom"
+                Margin="0,0,26,24" MaxWidth="440" Panel.ZIndex="80" Visibility="Collapsed"
+                CornerRadius="14" Background="#112F35" BorderBrush="#2A4B52" BorderThickness="1" Padding="14,11,10,11"
+                AutomationProperties.AutomationId="BackgroundNotice" AutomationProperties.Name="后台任务提示">
+            <Border.Effect>
+                <DropShadowEffect BlurRadius="22" ShadowDepth="4" Opacity="0.22" Direction="270" Color="#0B2226"/>
+            </Border.Effect>
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <Border x:Name="BackgroundNoticeBadge" Width="28" Height="28" CornerRadius="9" Background="#1F4B4E" VerticalAlignment="Center">
+                    <TextBlock x:Name="BackgroundNoticeIcon" Text="&#xE73E;" FontFamily="Segoe MDL2 Assets" FontSize="13" Foreground="#7FE0CE"
+                               HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                </Border>
+                <StackPanel Grid.Column="1" Margin="10,0,12,0" VerticalAlignment="Center">
+                    <TextBlock x:Name="BackgroundNoticeTitle" Foreground="#F2FBF9" FontSize="13" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                    <TextBlock x:Name="BackgroundNoticeDetail" Foreground="#A9CBC7" FontSize="11.5" Margin="0,2,0,0" TextWrapping="Wrap"/>
+                </StackPanel>
+                <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button x:Name="BackgroundNoticeAction" Content="查看结果" Foreground="#E9FBF6" FontSize="12" Focusable="False" Cursor="Hand"
+                            Click="BackgroundNoticeActionClick" Margin="0,0,6,0"
+                            AutomationProperties.AutomationId="BackgroundNoticeAction" AutomationProperties.Name="查看结果">
+                        <Button.Template>
+                            <ControlTemplate TargetType="Button">
+                                <Border x:Name="Surface" CornerRadius="9" Background="#1D4A4F" Padding="10,6">
+                                    <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                </Border>
+                                <ControlTemplate.Triggers>
+                                    <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Surface" Property="Background" Value="#2B5E63"/></Trigger>
+                                    <Trigger Property="IsPressed" Value="True"><Setter TargetName="Surface" Property="Background" Value="#163E42"/></Trigger>
+                                </ControlTemplate.Triggers>
+                            </ControlTemplate>
+                        </Button.Template>
+                    </Button>
+                    <Button x:Name="BackgroundNoticeClose" Content="&#xE711;" FontFamily="Segoe MDL2 Assets" FontSize="10" Foreground="#A9CBC7"
+                            Focusable="False" Cursor="Hand" Click="BackgroundNoticeCloseClick" ToolTip="关闭提示"
+                            AutomationProperties.AutomationId="BackgroundNoticeClose" AutomationProperties.Name="关闭提示">
+                        <Button.Template>
+                            <ControlTemplate TargetType="Button">
+                                <Border x:Name="CloseSurface" Width="24" Height="24" CornerRadius="8" Background="Transparent">
+                                    <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                </Border>
+                                <ControlTemplate.Triggers>
+                                    <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="CloseSurface" Property="Background" Value="#1F4B4E"/></Trigger>
+                                    <Trigger Property="IsPressed" Value="True"><Setter TargetName="CloseSurface" Property="Background" Value="#163E42"/></Trigger>
+                                </ControlTemplate.Triggers>
+                            </ControlTemplate>
+                        </Button.Template>
+                    </Button>
+                </StackPanel>
+            </Grid>
+        </Border>
         <!-- Right drawer is docked to the window edge; the workspace yields its width via
              WorkspaceHost.Margin.Right (see LayoutFileDrawer) so it never covers the chat. -->
         <local:FileDrawer x:Name="FileDrawer" Grid.ColumnSpan="2" HorizontalAlignment="Right"/>

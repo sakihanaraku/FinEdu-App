@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.IO;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Documents;
 using System.Windows.Input;
@@ -24,6 +25,8 @@ public partial class MainWindow
     private const string StudyNoteAllSubjects = "all-subjects";
     private const string StudyNoteAllMastery = "all-mastery";
     private const string StudyNoteAllTags = "all-tags";
+    private const int NotebookPageSize = 50;
+    private const string NotebookLoadMoreLabel = "加载更多（更早保存的摘录）";
     private static readonly (string Code, string Label)[] StudyNoteMastery =
         { ("unfamiliar", "不熟"), ("fuzzy", "模糊"), ("understood", "懂了"), ("unmarked", "未标记") };
 
@@ -37,6 +40,14 @@ public partial class MainWindow
     private int notebookTotal;
     private bool notebookHasMore;
     private bool notebookBusy;
+    // Paging is request-local: a page is only committed after its own response succeeds.
+    // Appends are single-flight; one extra click may be queued, never an unbounded pile.
+    private bool notebookListRefreshing;
+    private bool notebookLoadMoreInFlight;
+    private bool notebookLoadMoreQueued;
+    private bool notebookLoadMoreFailed;
+    private int notebookLoadMoreFailedPage;
+    private string notebookCommittedFilterKey = "";
     private bool notebookBuilding;
     private bool notebookUiBuilt;
     private bool notebookPopulatingFilters;
@@ -51,6 +62,11 @@ public partial class MainWindow
     private StackPanel? notebookCards;
     private StackPanel? notebookTagRows;
     private Button? notebookLoadMore;
+    private StackPanel? notebookDraftBar;
+    private TextBlock? notebookDraftText;
+    private Button? notebookDraftResume;
+    private Button? notebookDraftSave;
+    private Button? notebookDraftDiscard;
 
     private StudioApi StudyNoteApi => ChatStudio;
     private static Brush StudyNoteBrush(string hex) => (Brush)new BrushConverter().ConvertFromString(hex)!;
@@ -94,30 +110,50 @@ public partial class MainWindow
     {
         notebookEpoch++;
         notebookLoadVersion++;
+        notebookListRefreshing = false;
+        notebookLoadMoreInFlight = false;
+        notebookLoadMoreQueued = false;
+        notebookLoadMoreFailed = false;
         notebookEntries.Clear();
         notebookMasked.Clear();
         notebookImageCache.Clear();
         notebookMeta = null;
+        notebookCommittedFilterKey = "";
+        notebookPage = 1;
         notebookTotal = 0;
         notebookHasMore = false;
-        notebookBusy = false;
-        notebookEditState = null;
+        // A pending draft (or a save still in flight) belongs to the student, not to the list.
+        // NotebookReset is an account boundary: keep the draft in memory but never let another
+        // account see it (NotebookDropForeignDraft drops drafts owned by another account on open).
+        notebookBusy = notebookSaveInFlight;
         notebookStatus = "";
         notebookCards?.Children.Clear();
         notebookTagRows?.Children.Clear();
+        NotebookReadingReset();
         ConversationExportClose();
+        NotebookUpdateLoadMoreButton();
+        NotebookUpdateDraftUi();
         if (notebookHostReady) NotebookHost.Visibility = Visibility.Collapsed;
     }
 
-    // EnterPage calls this when leaving the notebook page.  Cancel only discards the inline edit;
-    // list filter state is harmless and re-created on the next open.
+    // EnterPage calls this when leaving the notebook page. It NEVER clears the inline edit:
+    // pending edits (including a save that is still in flight) are kept as a draft, the draft
+    // bar shows the unsaved state, and the edit card is restored when the notebook is reopened.
+    // List reads/filters/append queues are page-scoped and are invalidated instead.
     private void NotebookLeave()
     {
         notebookEpoch++;
         notebookLoadVersion++;
-        notebookBusy = false;
-        notebookEditState = null;
+        notebookListRefreshing = false;
+        notebookLoadMoreInFlight = false;
+        notebookLoadMoreQueued = false;
+        notebookLoadMoreFailed = false;
+        // Page-scoped mutations (tag / mastery / delete) become stale with the epoch; a save is
+        // the one operation that keeps running and must keep its busy/single-flight state.
+        notebookBusy = notebookSaveInFlight;
         ConversationExportClose();
+        NotebookUpdateLoadMoreButton();
+        NotebookUpdateDraftUi();
     }
 
     private bool notebookHostReady => NotebookHost != null;
@@ -127,6 +163,7 @@ public partial class MainWindow
     private void NotebookOpenClick(object sender, RoutedEventArgs e)
     {
         if (!ActiveStudent || service.Offline || !AccountCurrent) return;
+        NotebookDropForeignDraft();
         if (NotebookHost.Visibility == Visibility.Visible)
         {
             EnterPage(TaskArea);
@@ -172,6 +209,10 @@ public partial class MainWindow
         back.Click += NotebookBackClick;
         DockPanel.SetDock(back, Dock.Left);
         var headerActions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+        notebookReadingModeButton = StudyNoteButton("卡片编辑");
+        AutomationProperties.SetAutomationId(notebookReadingModeButton, "NotebookReadingModeToggle");
+        notebookReadingModeButton.Click += NotebookReadingModeClick;
+        headerActions.Children.Add(notebookReadingModeButton);
         var refresh = StudyNoteButton("刷新整理本");
         refresh.Click += async (_, _) => await NotebookRefreshAsync(true);
         headerActions.Children.Add(refresh);
@@ -180,6 +221,27 @@ public partial class MainWindow
         titleStack.Children.Add(new TextBlock { Text = "我的整理本", FontSize = 22, FontWeight = FontWeights.Bold, Foreground = StudyNoteBrush("#173A36") });
         notebookCountText = new TextBlock { Text = "仅显示你主动摘录的内容；学生专属，教师不可访问。", FontSize = 12, Foreground = StudyNoteBrush("#5B706D"), Margin = new Thickness(0, 3, 0, 0) };
         titleStack.Children.Add(notebookCountText);
+        notebookDraftBar = new StackPanel { Orientation = Orientation.Horizontal, Visibility = Visibility.Collapsed, Margin = new Thickness(0, 4, 0, 0) };
+        notebookDraftText = new TextBlock
+        {
+            Text = "", FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = StudyNoteBrush("#9A4B17"),
+            VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 8, 4)
+        };
+        AutomationProperties.SetAutomationId(notebookDraftText, "NotebookDraftIndicator");
+        notebookDraftBar.Children.Add(notebookDraftText);
+        notebookDraftResume = StudyNoteButton("继续编辑");
+        AutomationProperties.SetAutomationId(notebookDraftResume, "NotebookDraftResume");
+        notebookDraftResume.Click += (_, _) => NotebookResumePendingEdit();
+        notebookDraftBar.Children.Add(notebookDraftResume);
+        notebookDraftSave = StudyNoteButton("保存修改", true);
+        AutomationProperties.SetAutomationId(notebookDraftSave, "NotebookDraftSave");
+        notebookDraftSave.Click += async (_, _) => await NotebookSaveEditAsync();
+        notebookDraftBar.Children.Add(notebookDraftSave);
+        notebookDraftDiscard = StudyNoteButton("放弃修改");
+        AutomationProperties.SetAutomationId(notebookDraftDiscard, "NotebookDraftDiscard");
+        notebookDraftDiscard.Click += (_, _) => NotebookDiscardPendingEdit();
+        notebookDraftBar.Children.Add(notebookDraftDiscard);
+        titleStack.Children.Add(notebookDraftBar);
         header.Children.Add(back);
         header.Children.Add(titleStack);
         header.Children.Add(headerActions);
@@ -236,15 +298,20 @@ public partial class MainWindow
             var name = newTagBox.Text.Trim();
             if (name.Length == 0) { NotebookSetStatus("请输入标签名。"); return; }
             notebookBusy = true;
+            var epoch = notebookEpoch;
             try
             {
                 var result = await StudyNoteApi.CreateTagAsync(name, lifetime.Token);
+                if (epoch != notebookEpoch || !NotebookActive) return;
                 newTagBox.Text = "";
+                // New tag immediately joins the tag filter choices (and the tag manager).
+                NotebookApplyTagCreatedLocally(result.Tag);
                 NotebookSetStatus("已新建标签：" + result.Tag.Name);
                 await NotebookRefreshAsync(false);
             }
-            catch (Exception ex) { NotebookSetStatus("新建标签失败：" + UiFailureText(ex)); }
-            finally { notebookBusy = false; }
+            catch (OperationCanceledException) { }
+            catch (Exception ex) { if (epoch == notebookEpoch) NotebookSetStatus("新建标签失败：" + UiFailureText(ex)); }
+            finally { if (epoch == notebookEpoch) notebookBusy = false; }
         };
         newTagBox.KeyDown += async (_, args) =>
         {
@@ -266,6 +333,10 @@ public partial class MainWindow
         scroll.Content = notebookCards;
         Grid.SetRow(scroll, 3);
         grid.Children.Add(scroll);
+        notebookCardsScroll = scroll;
+        var readingHost = NotebookBuildReadingHost();
+        Grid.SetRow(readingHost, 3);
+        grid.Children.Add(readingHost);
 
         var footer = new DockPanel { Margin = new Thickness(0, 6, 0, 0) };
         notebookStatusText = new TextBlock { Text = notebookStatus, FontSize = 12, Foreground = StudyNoteBrush("#516461"), TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
@@ -281,6 +352,7 @@ public partial class MainWindow
         NotebookHost.Children.Clear();
         NotebookHost.Children.Add(shell);
         notebookStatusText.Text = notebookStatus;
+        NotebookApplyReadingMode();
     }
 
     private bool NotebookCanMutate()
@@ -367,37 +439,95 @@ public partial class MainWindow
         box.SelectedItem = list.FirstOrDefault(x => x.Value == previous) ?? list.FirstOrDefault();
     }
 
+    private (string? Query, string? Subject, string? Mastery, string? Tag, string Sort) NotebookReadFilter()
+    {
+        var subject = (notebookSubject?.SelectedItem as StudyNoteChoice)?.Value ?? StudyNoteAllSubjects;
+        var mastery = (notebookMasteryFilter?.SelectedItem as StudyNoteChoice)?.Value ?? StudyNoteAllMastery;
+        var tag = (notebookTagFilter?.SelectedItem as StudyNoteChoice)?.Value ?? StudyNoteAllTags;
+        var sort = (notebookSort?.SelectedItem as StudyNoteChoice)?.Value ?? "subject";
+        return (notebookSearch?.Text?.Trim(), subject == StudyNoteAllSubjects ? null : subject,
+            mastery == StudyNoteAllMastery ? "all" : mastery, tag == StudyNoteAllTags ? null : tag, sort);
+    }
+
+    private static string NotebookFilterKey((string? Query, string? Subject, string? Mastery, string? Tag, string Sort) filter) =>
+        string.Join("\u001f", filter.Query ?? "", filter.Subject ?? "", filter.Mastery ?? "", filter.Tag ?? "", filter.Sort ?? "");
+
+    private void NotebookUpdateLoadMoreButton()
+    {
+        if (notebookLoadMore == null) return;
+        var filterMatches = notebookCommittedFilterKey == NotebookFilterKey(NotebookReadFilter());
+        var visible = notebookHasMore && !notebookListRefreshing && notebookEditState == null && filterMatches;
+        notebookLoadMore.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+        notebookLoadMore.IsEnabled = visible && !notebookLoadMoreInFlight;
+        notebookLoadMore.Content = notebookLoadMoreFailed
+            ? $"加载第 {Math.Max(1, notebookLoadMoreFailedPage)} 页失败，点击重试"
+            : notebookLoadMoreInFlight ? "正在加载…" : NotebookLoadMoreLabel;
+    }
+
+    // Authoritative read used for reset/search/filter (pagesToLoad=1 unless a pending draft must be
+    // restored) and for tag/create mutations (reload every page already shown). Nothing is
+    // committed until every requested page succeeded, and a stale version can never mix in.
     private async Task NotebookRefreshAsync(bool resetPage)
     {
         if (!NotebookActive) return;
+        NotebookDropForeignDraft();
         var epoch = notebookEpoch;
         var version = ++notebookLoadVersion;
         var api = StudyNoteApi;
-        if (resetPage) notebookPage = 1;
-        var targetPage = Math.Max(1, notebookPage);
+        var loadedPages = Math.Max(1, notebookPage);
+        if (notebookEditState != null)
+            loadedPages = Math.Max(loadedPages, Math.Max(1, notebookEditState.LoadedPage));
+        var pagesToLoad = resetPage && notebookEditState == null ? 1 : loadedPages;
+        notebookListRefreshing = true;
+        notebookLoadMoreInFlight = false;
+        notebookLoadMoreQueued = false;
+        notebookLoadMoreFailed = false;
+        NotebookUpdateLoadMoreButton();
         try
         {
             if (resetPage) NotebookSetStatus("正在读取整理本…");
             var meta = await api.GetNotebookMetaAsync(lifetime.Token);
             if (epoch != notebookEpoch || version != notebookLoadVersion) return;
+            var filter = NotebookReadFilter();
+            // A tag (or subject/mastery) that vanished between the previous meta and this one
+            // must not silently query an empty list while the dropdown shows "all".
+            if (filter.Tag is { Length: > 0 } tagFilter && meta.Tags.All(t => t.Id != tagFilter)) filter.Tag = null;
+            if (filter.Subject is { Length: > 0 } subjectFilter && subjectFilter != "未分类" && !meta.Subjects.Contains(subjectFilter)) filter.Subject = null;
+            if (filter.Mastery is { Length: > 0 } masteryFilter && masteryFilter != "all" && !meta.ByMastery.ContainsKey(masteryFilter)) filter.Mastery = "all";
+            var items = new List<StudioEntry>();
+            var ids = new HashSet<string>(StringComparer.Ordinal);
+            var total = 0;
+            var hasMore = false;
+            var lastPage = 0;
+            var gotAny = false;
+            for (var page = 1; page <= pagesToLoad; page++)
+            {
+                var list = await api.ListEntriesAsync(page, NotebookPageSize, filter.Query, filter.Subject,
+                    filter.Mastery, filter.Tag, filter.Sort, lifetime.Token);
+                if (epoch != notebookEpoch || version != notebookLoadVersion) return;
+                gotAny = true;
+                total = list.Total;
+                hasMore = list.HasMore;
+                lastPage = page;
+                var got = 0;
+                foreach (var entry in list.Items ?? new List<StudioEntry>())
+                {
+                    got++;
+                    if (ids.Add(entry.Id)) items.Add(entry);
+                }
+                if (!list.HasMore || got == 0) break;
+            }
+            if (!gotAny) return;
             notebookMeta = meta;
-            var subject = (notebookSubject?.SelectedItem as StudyNoteChoice)?.Value ?? StudyNoteAllSubjects;
-            var mastery = (notebookMasteryFilter?.SelectedItem as StudyNoteChoice)?.Value ?? StudyNoteAllMastery;
-            var tag = (notebookTagFilter?.SelectedItem as StudyNoteChoice)?.Value ?? StudyNoteAllTags;
-            var sort = (notebookSort?.SelectedItem as StudyNoteChoice)?.Value ?? "subject";
-            var list = await api.ListEntriesAsync(targetPage, 50, notebookSearch?.Text?.Trim(),
-                subject == StudyNoteAllSubjects ? null : subject == "未分类" ? "未分类" : subject,
-                mastery == StudyNoteAllMastery ? "all" : mastery,
-                tag == StudyNoteAllTags ? null : tag, sort, lifetime.Token);
-            if (epoch != notebookEpoch || version != notebookLoadVersion) return;
-            if (resetPage) notebookEntries.Clear();
-            var ids = new HashSet<string>(notebookEntries.Select(x => x.Id));
-            foreach (var entry in list.Items) if (ids.Add(entry.Id)) notebookEntries.Add(entry);
-            notebookTotal = list.Total;
-            notebookHasMore = list.HasMore;
-            notebookPage = targetPage;
+            notebookEntries.Clear();
+            notebookEntries.AddRange(items);
+            notebookTotal = total;
+            notebookHasMore = hasMore;
+            notebookPage = Math.Max(1, lastPage);
+            notebookCommittedFilterKey = NotebookFilterKey(filter);
+            notebookLoadMoreFailed = false;
             NotebookPopulateFilters();
-            NotebookRenderCards();
+            NotebookRenderCards(resetPage);
             if (string.IsNullOrEmpty(notebookStatus) || notebookStatus.StartsWith("正在读取")) NotebookSetStatus("");
         }
         catch (OperationCanceledException) { }
@@ -406,13 +536,97 @@ public partial class MainWindow
             if (epoch == notebookEpoch && version == notebookLoadVersion)
                 NotebookSetStatus("读取整理本失败：" + UiFailureText(ex));
         }
+        finally
+        {
+            if (epoch == notebookEpoch && version == notebookLoadVersion)
+            {
+                notebookListRefreshing = false;
+                NotebookUpdateLoadMoreButton();
+            }
+        }
     }
 
     private async Task NotebookLoadMoreAsync()
     {
-        if (!NotebookActive || notebookBusy || notebookEditState != null || !notebookHasMore) return;
-        notebookPage++;
-        await NotebookRefreshAsync(false);
+        if (!NotebookActive) return;
+        if (notebookEditState != null) { NotebookSetStatus("请先保存或取消正在编辑的摘录。"); return; }
+        if (notebookBusy || notebookListRefreshing) return;
+        if (notebookLoadMoreInFlight)
+        {
+            // Single-flight: only one extra click may wait for the in-flight page.
+            notebookLoadMoreQueued = true;
+            return;
+        }
+        if (!notebookHasMore) { NotebookUpdateLoadMoreButton(); return; }
+        await NotebookAppendNextPageAsync();
+    }
+
+    private async Task NotebookAppendNextPageAsync()
+    {
+        if (!NotebookActive || notebookBusy || notebookListRefreshing || notebookEditState != null) return;
+        if (notebookLoadMoreInFlight) { notebookLoadMoreQueued = true; return; }
+        if (!notebookHasMore) return;
+        var filter = NotebookReadFilter();
+        var filterKey = NotebookFilterKey(filter);
+        if (filterKey != notebookCommittedFilterKey) return;
+        var epoch = notebookEpoch;
+        var version = notebookLoadVersion;
+        var api = StudyNoteApi;
+        // The target page is request-local. notebookPage is committed only from a successful
+        // response, so a failure (or a reset that changes the epoch/version) leaves it untouched.
+        var targetPage = Math.Max(1, notebookPage) + 1;
+        notebookLoadMoreInFlight = true;
+        notebookLoadMoreQueued = false;
+        notebookLoadMoreFailed = false;
+        NotebookUpdateLoadMoreButton();
+        NotebookSetStatus($"正在加载第 {targetPage} 页…");
+        try
+        {
+            var list = await api.ListEntriesAsync(targetPage, NotebookPageSize, filter.Query, filter.Subject,
+                filter.Mastery, filter.Tag, filter.Sort, lifetime.Token);
+            if (epoch != notebookEpoch || version != notebookLoadVersion || !NotebookActive) return;
+            if (NotebookFilterKey(NotebookReadFilter()) != filterKey) return;
+            var ids = new HashSet<string>(notebookEntries.Select(x => x.Id), StringComparer.Ordinal);
+            var got = 0;
+            foreach (var entry in list.Items ?? new List<StudioEntry>())
+            {
+                got++;
+                if (ids.Add(entry.Id)) notebookEntries.Add(entry);
+            }
+            notebookTotal = list.Total;
+            notebookHasMore = list.HasMore;
+            notebookPage = list.Page > 0 ? list.Page : targetPage;
+            notebookLoadMoreFailed = false;
+            NotebookRenderCards();
+            NotebookSetStatus(got == 0 ? "没有更多摘录了。" : "");
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            if (epoch == notebookEpoch && version == notebookLoadVersion)
+            {
+                notebookLoadMoreFailed = true;
+                notebookLoadMoreFailedPage = targetPage;
+                NotebookSetStatus($"加载第 {targetPage} 页失败，已保留已加载的 {notebookEntries.Count} 条：{UiFailureText(ex)}");
+            }
+        }
+        finally
+        {
+            if (epoch == notebookEpoch && version == notebookLoadVersion)
+            {
+                notebookLoadMoreInFlight = false;
+                NotebookUpdateLoadMoreButton();
+                if (notebookLoadMoreQueued && !notebookLoadMoreFailed && notebookHasMore)
+                {
+                    notebookLoadMoreQueued = false;
+                    _ = NotebookAppendNextPageAsync();
+                }
+                else
+                {
+                    notebookLoadMoreQueued = false;
+                }
+            }
+        }
     }
 
     private void NotebookRenderTagManager()
@@ -448,14 +662,24 @@ public partial class MainWindow
         if (name.Length == 0) { NotebookSetStatus("标签名不能为空。"); return; }
         if (name == tag.Name) { NotebookSetStatus("标签名没有变化。"); return; }
         notebookBusy = true;
+        var epoch = notebookEpoch;
+        var api = StudyNoteApi;
         try
         {
-            await StudyNoteApi.RenameTagAsync(tag.Id, name, lifetime.Token);
+            var result = await api.RenameTagAsync(tag.Id, name, lifetime.Token);
+            if (epoch != notebookEpoch || !NotebookActive) return;
+            var freshName = string.IsNullOrWhiteSpace(result?.Tag?.Name) ? name : result!.Tag.Name;
+            // Local authority first: every already-loaded page, the tag filter labels and the tag
+            // manager immediately show the new name; the stale outline can no longer repaint.
+            NotebookApplyTagRenameLocally(tag.Id, freshName);
             NotebookSetStatus("已重命名标签。");
+            if (notebookReadingMode) await NotebookRefreshReadingAsync();
+            if (epoch != notebookEpoch || !NotebookActive) return;
             await NotebookRefreshAsync(false);
         }
-        catch (Exception ex) { NotebookSetStatus("重命名失败：" + UiFailureText(ex)); }
-        finally { notebookBusy = false; }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) { if (epoch == notebookEpoch) NotebookSetStatus("重命名失败：" + UiFailureText(ex)); }
+        finally { if (epoch == notebookEpoch) notebookBusy = false; }
     }
 
     private async Task NotebookDeleteTagAsync(StudioTag tag)
@@ -465,15 +689,61 @@ public partial class MainWindow
             MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No);
         if (confirm != MessageBoxResult.Yes) return;
         notebookBusy = true;
+        var epoch = notebookEpoch;
+        var api = StudyNoteApi;
         try
         {
-            await StudyNoteApi.DeleteTagAsync(tag.Id, lifetime.Token);
-            if ((notebookTagFilter?.SelectedItem as StudyNoteChoice)?.Value == tag.Id) NotebookSelectFirst(notebookTagFilter);
+            await api.DeleteTagAsync(tag.Id, lifetime.Token);
+            if (epoch != notebookEpoch || !NotebookActive) return;
+            // Removes the tag from meta + every loaded entry and, when it was the selected tag
+            // filter, falls back to "全部标签" without firing a second refresh. Other filters stay.
+            NotebookApplyTagDeletedLocally(tag.Id);
             NotebookSetStatus("已删除标签，相关摘录仍保留。");
+            if (notebookReadingMode) await NotebookRefreshReadingAsync();
+            if (epoch != notebookEpoch || !NotebookActive) return;
             await NotebookRefreshAsync(false);
         }
-        catch (Exception ex) { NotebookSetStatus("删除标签失败：" + UiFailureText(ex)); }
-        finally { notebookBusy = false; }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) { if (epoch == notebookEpoch) NotebookSetStatus("删除标签失败：" + UiFailureText(ex)); }
+        finally { if (epoch == notebookEpoch) notebookBusy = false; }
+    }
+
+    // Local authority after a successful tag rename: meta.Tags, every loaded entry tag and the
+    // generated filter/tag-manager labels all point at the same tag instances and show the new
+    // name immediately. The cached outline is cleared and its version bumped so a late reading
+    // response (or the extras toggle replaying notebookLastOutline) cannot repaint the old name.
+    private void NotebookApplyTagRenameLocally(string tagId, string newName)
+    {
+        notebookReadingVersion++;
+        notebookLastOutline = null;
+        var seen = new HashSet<StudioTag>(ReferenceEqualityComparer.Instance);
+        void Rename(IEnumerable<StudioTag> tags)
+        {
+            foreach (var candidate in tags)
+                if (candidate.Id == tagId && seen.Add(candidate)) candidate.Name = newName;
+        }
+        Rename(notebookMeta?.Tags ?? new List<StudioTag>());
+        foreach (var entry in notebookEntries) Rename(entry.Tags);
+        NotebookPopulateFilters();
+        NotebookRenderCards(false);
+    }
+
+    private void NotebookApplyTagDeletedLocally(string tagId)
+    {
+        notebookReadingVersion++;
+        notebookLastOutline = null;
+        notebookMeta?.Tags.RemoveAll(t => t.Id == tagId);
+        foreach (var entry in notebookEntries) entry.Tags.RemoveAll(t => t.Id == tagId);
+        notebookEditState?.TagIds.Remove(tagId);
+        NotebookPopulateFilters();
+        NotebookRenderCards(false);
+    }
+
+    private void NotebookApplyTagCreatedLocally(StudioTag tag)
+    {
+        notebookMeta ??= new StudioMeta();
+        if (notebookMeta.Tags.All(t => t.Id != tag.Id)) notebookMeta.Tags.Add(tag);
+        NotebookPopulateFilters();
     }
 
     private static string StudyNoteWhen(string? iso)
@@ -548,9 +818,10 @@ public partial class MainWindow
         return string.Join("\n\n", all);
     }
 
-    private void NotebookRenderCards()
+    private void NotebookRenderCards(bool syncReading = true)
     {
         if (notebookCards == null) return;
+        NotebookCaptureEdit();
         notebookBuilding = true;
         try
         {
@@ -559,8 +830,7 @@ public partial class MainWindow
                 notebookCountText.Text = notebookMeta == null
                     ? "仅显示你主动摘录的内容；学生专属，教师不可访问。"
                     : $"共 {notebookMeta.Total} 条摘录 · 未分类 {notebookMeta.Uncategorized} 条 · 当前筛选 {notebookTotal} 条";
-            if (notebookLoadMore != null)
-                notebookLoadMore.Visibility = notebookHasMore ? Visibility.Visible : Visibility.Collapsed;
+            NotebookUpdateLoadMoreButton();
             if (notebookEntries.Count == 0)
             {
                 var empty = new Border { Background = StudyNoteBrush("#F5FAF9"), CornerRadius = new CornerRadius(12), Padding = new Thickness(18), Margin = new Thickness(0, 8, 0, 8) };
@@ -579,6 +849,8 @@ public partial class MainWindow
             }
         }
         finally { notebookBuilding = false; }
+        NotebookApplyReadingMode();
+        if (notebookReadingMode && syncReading) _ = NotebookRefreshReadingAsync();
     }
 
     private Border NotebookBuildCard(StudioEntry entry)

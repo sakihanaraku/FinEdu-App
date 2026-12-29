@@ -41,6 +41,8 @@ public partial class StudyArchiveView : UserControl
 
     /// <summary>Raised after the view has closed itself because its back button (返回今日学习) was clicked.</summary>
     public event Action? Back;
+    /// <summary>第二轮第 9 阶段：快捷入口直达今日学习同一张个人成长地图（只切视图，不写记录）。</summary>
+    public event Action? MapRequested;
     internal event Action<bool>? ReminderChanged;
     internal void SetReminder(bool enabled) => ReminderSwitch.IsChecked = enabled;
     /// <summary>Back target label: 返回今日学习 for online students, 返回对话 when 今日学习 is unavailable (offline).</summary>
@@ -151,6 +153,8 @@ public partial class StudyArchiveView : UserControl
         Close();
         Back?.Invoke();
     }
+
+    private void OpenMapClick(object sender, RoutedEventArgs e) => MapRequested?.Invoke();
 
     private void OpenFolderClick(object sender, RoutedEventArgs e)
     {

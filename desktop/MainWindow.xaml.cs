@@ -320,7 +320,18 @@ public partial class MainWindow : Window
     private bool ActiveStudent => AccountCurrent && service.IsStudent;
     private bool Owns(Entry entry) => AccountCurrent && entry.Owner == activeAccount && entry.Local == service.Offline;
     private Mode mode = Options[0];
-    private Entry? Selected => History.SelectedItem is Entry entry && entry.Owner == activeAccount ? entry : null;
+    // The active conversation is independent from whether a sidebar filter currently shows its row.
+    // History.SelectedItem stays the visible highlight; filtering must never drop ownership/drafts.
+    private Entry? taskSidebarSelectedEntry;
+    private bool clearingHistory;
+    /// <summary>Optional UI test seam for clear-all decisions; production leaves this null.</summary>
+    internal static Func<Window, string, string, MessageBoxButton, MessageBoxImage, MessageBoxResult>? ClearAllPromptOverride;
+
+    private MessageBoxResult ShowClearAllPrompt(string text, string caption, MessageBoxButton buttons, MessageBoxImage image) =>
+        ClearAllPromptOverride?.Invoke(this, text, caption, buttons, image) ??
+        MessageBox.Show(this, text, caption, buttons, image);
+    private Entry? Selected => taskSidebarSelectedEntry is { Dropped: false } entry &&
+        entry.Owner == activeAccount && entries.Contains(entry) ? entry : null;
     private StudyReminders? reminders;
     private bool reminderNoticeShown;
     private Window? reminderNotice;
@@ -366,6 +377,10 @@ public partial class MainWindow : Window
     private bool Following => Selected is { IsConversation: true };
     private bool FollowingActive => Selected is { IsConversation: true, Active: true };
     private bool chatKeepCurrentActionOnSelect;
+    // Selecting a history row only mirrors that turn's action on the mode radio. It must not be
+    // treated as the user clicking 练习生成 / 作业点评 (which would open the workbench page and
+    // hide the very conversation the reader asked to reopen).
+    private bool syncingHistoryAction;
 
     internal MainWindow(Backend service, Status status)
     {
@@ -373,6 +388,7 @@ public partial class MainWindow : Window
         this.status = status;
         InitializeComponent();
         InitPomodoro();
+        InitBackgroundTasks();
         _ = DeliveryBuilder.WarmUpAsync();
         Answer.Progressive = true;
         Answer.RememberRecent = true;
@@ -431,6 +447,8 @@ public partial class MainWindow : Window
         Archive.Back += ReturnHome;
         CoachHome.Back += ShowTasks;
         CoachHome.AskRequested += OpenCoachFromToday;
+        CoachHome.OpenConversationRequested += OpenCoachConversation;
+        Archive.MapRequested += OpenPersonalGrowthMap;
         Sharing.Back += ReturnHome;
         Textbook.Back += ShowTasks;
         TeachingDesk.Back += ShowTasks;
@@ -449,8 +467,13 @@ public partial class MainWindow : Window
         ExerciseGenerator.RecordProgress += (stage, id, status, pkg) => OnSubagentProgress(stage, id, status, pkg);
         ReviewGenerator.RecordProgress += (stage, id, status, pkg) => OnSubagentProgress(stage, id, status, pkg);
         PracticeLoop.Back += ReturnHome;
+        Trash.BackRequested += ShowTasks;
+        Trash.SessionRestored += OnTrashSessionRestored;
         PracticeLoop.CoachRequested += OpenCoachFromPractice;
+        PracticeLoop.ReferenceRequested += OnPracticeReferenceRequested;
+        InitializeOutcomeReferences();
         PracticeLoop.ArchiveRequested += OpenStudyArchive;
+        PracticeLoop.BookmarksChanged += Round2HomeInvalidate;
         Archive.ReminderChanged += SetReminders;
         reminderTimer.Tick += (_, _) => RefreshReminder();
         reminderTimer.Start();
@@ -680,10 +703,32 @@ public partial class MainWindow : Window
         activeAccount != null && (!service.Offline || option.Code is "coach" or "tutor") &&
         (option.StudentOnly ? activeAccount != "teacher" : (teacher || !option.TeacherOnly));
 
+    private void ShowTrash(object sender, RoutedEventArgs e)
+    {
+        if (!AccountCurrent) return;
+        if (Trash.IsVisible) { ShowTasks(); return; }
+        ClosePermissions();
+        CloseUsagePopup();
+        DismissSelection();
+        Sharing.Close();
+        Trash.Close();
+        Archive.Close();
+        CoachHome.Close();
+        Textbook.Close();
+        Study.Connect(null, lifetime.Token);
+        TeachingDesk.Close();
+        ExerciseGenerator.Close();
+        ReviewGenerator.Close();
+        PracticeLoop.Close();
+        Trash.Open(service, lifetime.Token, service.AccountRoot);
+        EnterPage(Trash);
+    }
+
     private void ShowSharing(object sender, RoutedEventArgs e)
     {
         if (!AccountCurrent) return;
         if (Sharing.IsVisible) { ShowTasks(); return; }
+        Trash.Close();
         Archive.Close();
         CoachHome.Close();
         Textbook.Close();
@@ -700,6 +745,7 @@ public partial class MainWindow : Window
         if (!AccountCurrent || !teacher || service.Offline) return;
         if (Textbook.IsVisible) { ShowTasks(); return; }
         Sharing.Close();
+        Trash.Close();
         Archive.Close();
         CoachHome.Close();
         TeachingDesk.Close();
@@ -715,6 +761,7 @@ public partial class MainWindow : Window
     {
         if (!ActiveStudent) return;
         Sharing.Close();
+        Trash.Close();
         Archive.Close();
         CoachHome.Close();
         Textbook.Close();
@@ -729,7 +776,10 @@ public partial class MainWindow : Window
 
     private void ShowTasks()
     {
+        // Capture the practice snapshot before the practice page is closed and its records cleared.
+        CapturePracticeReferenceCandidates();
         Sharing.Close();
+        Trash.Close();
         Archive.Close();
         CoachHome.Close();
         Textbook.Close();
@@ -784,6 +834,7 @@ public partial class MainWindow : Window
         CloseUsagePopup();
         DismissSelection();
         Sharing.Close();
+        Trash.Close();
         Archive.Close();
         CoachHome.Close();
         Textbook.Close();
@@ -805,6 +856,7 @@ public partial class MainWindow : Window
         CloseUsagePopup();
         DismissSelection();
         Sharing.Close();
+        Trash.Close();
         Archive.Close();
         CoachHome.Close();
         Textbook.Close();
@@ -826,6 +878,8 @@ public partial class MainWindow : Window
     /// <summary>Back from the practice loop to the 学习教练 conversation.</summary>
     private void OpenCoachFromPractice()
     {
+        // Refresh local candidates before ShowTasks closes the practice page and clears its records.
+        RefreshPracticeReferenceCandidates();
         ShowTasks();
         var coach = Options.First(o => o.Code == "coach");
         if (mode == coach) return;
@@ -866,7 +920,7 @@ public partial class MainWindow : Window
         // Clicking an already active page (e.g. ShowTasks on every history selection) must not
         // replay its entrance or restart a reveal that is still in flight.
         var wasVisible = page.Visibility == Visibility.Visible;
-        foreach (var candidate in new FrameworkElement[] { TaskArea, Study, Archive, CoachHome, Sharing, Textbook, TeachingDesk, ExerciseGenerator, ReviewGenerator, PracticeLoop, NotebookHost })
+        foreach (var candidate in new FrameworkElement[] { TaskArea, Study, Archive, CoachHome, Sharing, Textbook, TeachingDesk, ExerciseGenerator, ReviewGenerator, PracticeLoop, NotebookHost, Trash })
         {
             if (ReferenceEquals(candidate, page) || candidate.Visibility != Visibility.Visible) continue;
             candidate.BeginAnimation(UIElement.OpacityProperty, null);
@@ -888,15 +942,20 @@ public partial class MainWindow : Window
 
     private void ResetAccountView()
     {
+        // 旧账户的在途变式任务/结果/轻提示绝不能带入新账户；强制收尾（不是导航停靠）。
+        CoachHome.ForceClose();
+        ResetBackgroundNotices();
         Answer.ClearRecent();
         ClearAllSuggestions();
         ResetPermissions();
         DismissSelection();
         ClearPendingQuote();
+        ResetChatReferences();
         ClearChatFollowTarget(cancelPending: true);
         History.SelectedItem = null;
         ResetChatHistoryView();
         NotebookReset();
+        Round2HomeInvalidate();
         menuEntry = null;
         ModelSelector.SetDelegation(false);
         Workflow.Visibility = Visibility.Collapsed;
@@ -1088,6 +1147,7 @@ public partial class MainWindow : Window
     private void ShowFileDrawer()
     {
         drawerOpen = true;
+        if (TopBarFileDrawerMenuItem != null) TopBarFileDrawerMenuItem.Header = "收起文件栏";
         DrawerToggle.ToolTip = "收起文件与产物";
         AutomationProperties.SetName(DrawerToggle, "收起文件与产物");
         AnimateDrawerTo(1d);
@@ -1096,6 +1156,7 @@ public partial class MainWindow : Window
     internal void CloseFileDrawer()
     {
         drawerOpen = false;
+        if (TopBarFileDrawerMenuItem != null) TopBarFileDrawerMenuItem.Header = "打开文件栏";
         DrawerToggle.ToolTip = "展开文件与产物";
         AutomationProperties.SetName(DrawerToggle, "展开文件与产物");
         AnimateDrawerTo(0d);
@@ -1103,6 +1164,7 @@ public partial class MainWindow : Window
 
     private void SnapFileDrawerClosed()
     {
+        if (TopBarFileDrawerMenuItem != null) TopBarFileDrawerMenuItem.Header = "打开文件栏";
         BeginAnimation(DrawerProgressProperty, null);
         SetValue(DrawerProgressProperty, 0d);
         LayoutFileDrawer(0d);
@@ -1151,6 +1213,13 @@ public partial class MainWindow : Window
         // The workspace yields the drawer's visible width so the drawer docks beside it, never over it.
         workspaceRightInset = visibleWidth;
         UpdateWorkspaceMargins();
+        // Caption buttons (3 x 46 DIP) stay at the window edge with a 10 DIP gap. A closed drawer
+        // leaves that 148 DIP reserve in TopBar; an open drawer covers it, so release it in step
+        // with the same animated visible width instead of squeezing the mode selector at 950 x 660.
+        var captionReserve = Math.Max(0d, 148d - visibleWidth);
+        var topBarMargin = TopBar.Margin;
+        if (Math.Abs(topBarMargin.Right - captionReserve) > 0.01)
+            TopBar.Margin = new Thickness(topBarMargin.Left, topBarMargin.Top, captionReserve, topBarMargin.Bottom);
         // Handle sits on the drawer's inner (left) edge and travels with it, mirroring how
         // SidebarToggle stays flush with the moving right edge of SidebarColumn.
         DrawerToggle.Margin = new Thickness(0, 0, visibleWidth, 0);
@@ -1353,8 +1422,23 @@ public partial class MainWindow : Window
     private async Task LogoutAsync()
     {
         AccountMenu.Close(animate: false);
+        if (TeachingDesk.HasUnsavedOutcomeDraft)
+        {
+            var leave = MessageBox.Show(this,
+                "「成果与版本」还有尚未保存成功的修改。退出账号会放弃这份未保存草稿；已保存的成果版本不受影响。\n\n仍要退出登录吗？",
+                "成果草稿尚未保存", MessageBoxButton.YesNo, MessageBoxImage.Warning);
+            if (leave != MessageBoxResult.Yes) return;
+            TeachingDesk.ForceClose();
+        }
         Account.IsEnabled = false;
         CancelSend();
+        if (NotebookHasUnsavedEdit && !await TryPrepareNotebookLeaveAsync())
+        {
+            Account.IsEnabled = true;
+            return;
+        }
+        if (CoachHome.IsGenerating) await CoachHome.CancelBackground();
+        else CoachHome.ForceClose();
         // Cancel local work before revoking the token: otherwise an in-flight request can
         // come back 401 and repaint the entry as an auth failure instead of a logout cancellation.
         foreach (var entry in entries.Where(x => x.Active).ToList())
@@ -1689,7 +1773,7 @@ public partial class MainWindow : Window
         mode = Options[index];
         CloseModeDropdown();
         SyncModeSelectorLabel();
-        if (syncingTeachingStage)
+        if (syncingTeachingStage || syncingHistoryAction)
         {
             PositionModeAccent(IsLoaded, Motion.Page);
             return;
@@ -1800,11 +1884,13 @@ public partial class MainWindow : Window
         ClosePermissions();
         DismissSelection();
         ClearPendingQuote();
+        ClearReferenceSelection(clearPrefill: true);
         CloseUsagePopup();
         newChatAccess = CoachAccess.Ask;
         ClearAllSuggestions();
         ClearChatFollowTarget(cancelPending: true);
         ShowTasks();
+        taskSidebarSelectedEntry = null;
         History.SelectedItem = null;
         ModelSelector.SetDelegation(false);
         UpdateComposer();
@@ -1816,27 +1902,29 @@ public partial class MainWindow : Window
         DismissSelection();
         ClearPendingAttachments();
         ClearPendingQuote();
+        ClearReferenceSelection(clearPrefill: true);
         Prompt.Clear();
         Prompt.Focus();
         RefreshInput();
     }
     private void UseExample(object sender, RoutedEventArgs e)
     {
-        Prompt.Text = mode.Example;
+        // 3A: explicit example buttons fill an empty composer, but never wipe an unsent draft.
+        OfferPrefill(mode.Example);
+        RefreshInput();
         Prompt.Focus();
-        Prompt.CaretIndex = Prompt.Text.Length;
     }
     private void UseChatExample(object sender, RoutedEventArgs e)
     {
-        Prompt.Text = (string)((Button)sender).Content;
+        OfferPrefill((string)((Button)sender).Content);
+        RefreshInput();
         Prompt.Focus();
-        Prompt.CaretIndex = Prompt.Text.Length;
     }
     private void UseCoachExample(object sender, RoutedEventArgs e)
     {
-        Prompt.Text = (string)((Button)sender).Tag;
+        OfferPrefill((string)((Button)sender).Tag);
+        RefreshInput();
         Prompt.Focus();
-        Prompt.CaretIndex = Prompt.Text.Length;
     }
 
     // 浮层各自在独立的弹层树里，所以任何到达窗口的点击都在它外面。
@@ -1908,13 +1996,16 @@ public partial class MainWindow : Window
     /// mastery history, forgetting risk and periodic retest. Online students only —
     /// /coach/* is intentionally excluded from the offline read allow-list.
     /// </summary>
-    private void OpenCoachHome()
+    private void OpenCoachHome() => OpenCoachHomeTab("today");
+
+    private void OpenCoachHomeTab(string tab)
     {
         if (!ActiveStudent || service.Offline) return;
         ClosePermissions();
         CloseUsagePopup();
         DismissSelection();
         Sharing.Close();
+        Trash.Close();
         Archive.Close();
         Textbook.Close();
         TeachingDesk.Close();
@@ -1922,8 +2013,37 @@ public partial class MainWindow : Window
         ReviewGenerator.Close();
         PracticeLoop.Close();
         Study.Connect(null, lifetime.Token);
-        CoachHome.Open(service, lifetime.Token, modelId: selectedModel?.Id, effort: selectedEffort);
+        CoachHome.Open(service, lifetime.Token, tab, modelId: selectedModel?.Id, effort: selectedEffort);
         EnterPage(CoachHome);
+    }
+
+    /// <summary>第二轮第 9 阶段：学习档案的快捷入口直达今日学习的同一张个人成长地图。</summary>
+    private void OpenPersonalGrowthMap() => OpenCoachHomeTab("graph");
+
+    /// <summary>
+    /// 从个人成长地图的“回到原对话”回到原来的 studio 会话与轮次；只定位已有记录，
+    /// 不会新建对话、不会重发提问，也不会把已撤下来源的同名对话当替代。
+    /// </summary>
+    private async void OpenCoachConversation(string sessionId, string turnId)
+    {
+        if (!ActiveStudent || service.Offline || sessionId.Length == 0) return;
+        var jump = await ResolveConversationJumpAsync(sessionId, turnId);
+        if (jump.Entry is not { } entry)
+        {
+            CoachHome.ShowGrowthNotice(jump.Error);
+            return;
+        }
+        if (!TaskSidebarSelectEntry(entry, clearFiltersIfHidden: true))
+        {
+            CoachHome.ShowGrowthNotice("无法在侧栏中打开原会话，未跳转到其他回答；请稍后重试。");
+            return;
+        }
+        if (jump.Answer is not { } message) return;
+        _ = Dispatcher.BeginInvoke(new Action(() =>
+        {
+            if (ReferenceEquals(Selected, entry) && entry.Messages.Contains(message))
+                TaskSidebarRevealMessage(entry, message);
+        }), DispatcherPriority.Loaded);
     }
 
     /// <summary>From 今日学习 back into the 学习教练 conversation, optionally pre-filling a question.</summary>
@@ -1939,11 +2059,8 @@ public partial class MainWindow : Window
             finally { syncingTeachingStage = false; }
             UpdateComposer();
         }
-        if (!string.IsNullOrEmpty(prompt))
-        {
-            Prompt.Text = prompt;
-            Prompt.CaretIndex = Prompt.Text.Length;
-        }
+        // 3A: an unsent draft is never overwritten; the suggestion becomes an optional prefill.
+        OfferPrefill(prompt ?? "");
         RefreshInput();
         Prompt.Focus();
     }
@@ -1953,6 +2070,7 @@ public partial class MainWindow : Window
     {
         if (!ActiveStudent) return;
         Sharing.Close();
+        Trash.Close();
         CoachHome.Close();
         Textbook.Close();
         PracticeLoop.Close();
@@ -2071,12 +2189,23 @@ public partial class MainWindow : Window
             RefreshReminder();
             if (action.Value)
             {
-                if (Prompt.Text.Length > 0 && MessageBox.Show(this, "替换当前未发送的输入内容吗？", "学习提醒",
-                    MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
-                NewTask(sender, e);
-                CoachMode.IsChecked = true;
-                Prompt.Text = weekly ? $"【周复盘】请结合 {StudyReminders.Week(due.Weekly)} 的记录，和我讨论下周如何改进。"
+                var prompt = weekly ? $"【周复盘】请结合 {StudyReminders.Week(due.Weekly)} 的记录，和我讨论下周如何改进。"
                     : $"【主动回忆】请带我复习截至 {due.Daily:yyyy-MM-dd} 到期的错题，先不要给答案。";
+                if (string.IsNullOrWhiteSpace(Prompt.Text))
+                {
+                    NewTask(sender, e);
+                    CoachMode.IsChecked = true;
+                    OfferPrefill(prompt);
+                }
+                else
+                {
+                    // 3A: keep the unsent draft untouched. The reminder text is only offered as an
+                    // explicit prefill choice; it is never forced over what the learner already wrote.
+                    if (CoachMode.IsChecked != true) CoachMode.IsChecked = true;
+                    ShowTasks();
+                    OfferPrefill(prompt);
+                    RefreshInput();
+                }
                 Prompt.Focus();
             }
         }
@@ -2436,6 +2565,8 @@ public partial class MainWindow : Window
             RenderPermission();
         }
         UpdateSuggestionView(immediate: Prompt.Text.Length > 0);
+        UpdateReferenceUi();
+        UpdatePrefillUi();
         LengthLabel.Text = Conversational
             ? $"{Prompt.Text.Length} / 8000     Ctrl + Enter 发送"
             : $"{Prompt.Text.Length} / 8000        按下 Ctrl + Enter 进行提交";
@@ -2515,6 +2646,22 @@ public partial class MainWindow : Window
             ShowQuoteNotice($"引用文本 {quoteText.Length} 字，超过单条引用上限 {QuoteMaxLength} 字，未发送。请缩短选区后重试。");
             return;
         }
+        // 3A/3B: a manual selection always wins; otherwise the single resolved source reference is
+        // frozen into this turn's quote channel at send time, so later edits never change the request.
+        if (quoteText.Length == 0)
+        {
+            var sentReference = ResolveReferenceForSend(promptText);
+            if (sentReference != null)
+            {
+                if (sentReference.Text.Length > QuoteMaxLength)
+                {
+                    ShowQuoteNotice($"引用内容 {sentReference.Text.Length} 字，超过单条引用上限 {QuoteMaxLength} 字，未发送。请移除或切换引用后重试。");
+                    return;
+                }
+                quoteText = sentReference.Text;
+                quoteSnapshot = null;
+            }
+        }
 
         bool workflow = WorkflowAvailable && ModelSelector.Delegating;
         var routeStudio = !service.Offline && !workflow;
@@ -2527,7 +2674,7 @@ public partial class MainWindow : Window
             if (!ActiveStudent) return;
             if (consent == null && !Access.HasFlag(CoachAccess.Send))
             {
-                pendingSend = new(activeAccount, Selected, Prompt.Text, model, effort, workflow, history.Length, quoteText);
+            pendingSend = new(activeAccount, Selected, Prompt.Text, model, effort, workflow, history.Length, EffectiveQuoteText);
                 RefreshInput();
                 RenderPermission();
                 StudyDecline.Focus();
@@ -2582,11 +2729,11 @@ public partial class MainWindow : Window
             var historyBefore = CaptureHistoryRows();
             entries.Insert(0, entry);
             if (entries.Count(x => x.Owner == activeAccount) > MaxEntries)
-                entries.Remove(entries.Last(x => x.Owner == activeAccount && !x.Active));
+                TaskSidebarMoveOverflowToPending(entry);
             // The new entry already carries this turn's actual action; don't replay a mode
             // selection as if the user clicked another action while submitting.
             chatKeepCurrentActionOnSelect = true;
-            try { History.SelectedItem = entry; }
+            try { TaskSidebarSelectEntry(entry, clearFiltersIfHidden: true); }
             finally { chatKeepCurrentActionOnSelect = false; }
             History.ScrollIntoView(entry);
             QueueHistoryMotion(historyBefore, added: entry);
@@ -2624,6 +2771,7 @@ public partial class MainWindow : Window
             // The target belongs to this turn now; clear only the composer selection.
             if (target != null) ClearChatFollowTarget(cancelPending: false);
             ClearPendingQuote();
+            ClearReferenceSelection(clearPrefill: true);
             DismissSelection();
             Prompt.Clear();
             Prompt.Focus();
@@ -2644,7 +2792,10 @@ public partial class MainWindow : Window
             else
             {
                 // Offline and delegated turns deliberately keep the original local/sub-agent path.
-                submitted = await service.Submit(turnMode.Code, promptText, model.Id, effort, ct, history, workflow,
+                // 6B: the same frozen source reference goes into the model request on this path too;
+                // the user's visible bubble keeps only the question.
+                var modelPrompt = quoteText.Length > 0 ? quoteText + "\n\n" + promptText : promptText;
+                submitted = await service.Submit(turnMode.Code, modelPrompt, model.Id, effort, ct, history, workflow,
                     coach, attachmentIds);
             }
             if (attachmentIds.Length > 0)
@@ -2829,10 +2980,12 @@ public partial class MainWindow : Window
     private void SelectJob(object sender, SelectionChangedEventArgs e)
     {
         if (taskSidebarRebindingHistory) return;
+        taskSidebarSelectedEntry = History.SelectedItem as Entry;
         TaskSidebarClearLocated();
         ClosePermissions();
         DismissSelection();
         ClearPendingQuote();
+        ClearReferenceSelection(clearPrefill: true);
         newChatAccess = CoachAccess.Ask;
         CancelSend();
         ModelSelector.SetDelegation(Selected?.AutoDelegate == true);
@@ -2845,7 +2998,12 @@ public partial class MainWindow : Window
             {
                 var selectedMode = teacher ? ConversationAnchor(selectedEntry.Owner) : ChatActionFor(selectedEntry);
                 var radio = (RadioButton)Modes.Children[Array.IndexOf(Options, selectedMode)];
-                if (radio.IsChecked != true) radio.IsChecked = true;
+                if (radio.IsChecked != true)
+                {
+                    syncingHistoryAction = true;
+                    try { radio.IsChecked = true; }
+                    finally { syncingHistoryAction = false; }
+                }
             }
             if (selectedEntry.LastWorkflow != null && WorkflowAvailable) Workflow.Open();
             // The composer in a conversation is always a fresh turn; clear any stale draft
@@ -3337,27 +3495,158 @@ public partial class MainWindow : Window
     private async void MenuClearAll(object sender, RoutedEventArgs e)
     {
         menuEntry = null;
-        var visible = History.Items.Cast<Entry>().Where(Owns).ToList();
-        if (visible.Count == 0) return;
-        var question = visible.Any(x => x.Active)
-            ? "清空全部会话与任务记录？进行中的任务将被取消。"
-            : "清空全部会话与任务记录？";
-        if (MessageBox.Show(this, question, "确认清空", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
-        foreach (var entry in visible)
+        if (clearingHistory || !AccountCurrent || activeAccount is not ("student" or "teacher")) return;
+        var key = activeAccount;
+        var epoch = chatHistoryEpoch;
+        var ct = lifetime.Token;
+        var server = new List<StudioSessionSummary>();
+        if (!service.Offline)
         {
-            if (!Owns(entry)) return;
-            if (!await ChatDeleteRemoteAsync(entry) || !Owns(entry)) return;
-            entry.Dropped = true;
-            if (entry.Active && entry.Info.Id.Length > 0 && !ChatDeleteAlreadyCancelledStudio(entry))
+            try
             {
-                try { entry.Update(await ChatCancelJobAsync(entry, entry.Info.Id, lifetime.Token)); } catch { }
+                var seen = new HashSet<string>(StringComparer.Ordinal);
+                for (var page = 1; page <= ChatMaxPages; page++)
+                {
+                    var result = await ChatStudio.ListSessionsAsync(page, 50, null, ct);
+                    if (!AccountCurrent || key != activeAccount || epoch != chatHistoryEpoch) return;
+                    if (result?.Items is { Count: > 0 })
+                        foreach (var session in result.Items)
+                            if (session != null && !string.IsNullOrWhiteSpace(session.Id) && session.TurnCount > 0 && seen.Add(session.Id))
+                                server.Add(session);
+                    if (result == null || !result.HasMore) break;
+                }
             }
-            entries.Remove(entry);
+            catch (Exception ex) when (ex is ServiceError or AuthRequired or System.Net.Http.HttpRequestException or TaskCanceledException)
+            {
+                if (AccountCurrent && key == activeAccount)
+                    ShowClearAllPrompt("无法读取当前账号的完整历史，未删除任何内容：" + UiFailureText(ex) + "\n请稍后重试。", "清空全部历史", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
         }
-        if (!Owns(visible[0])) return;
-        History.SelectedItem = null;
-        UpdateComposer();
-        Render();
+        var loaded = entries.Where(x => x.Owner == key && !x.Dropped).ToList();
+        // Only server-confirmed, already-persisted sessions are in scope. Unsaved/local-only rows,
+        // offline views and a conversation whose first turn is still being saved stay untouched.
+        var protectedIds = new HashSet<string>(StringComparer.Ordinal);
+        var skippedCount = 0;
+        var confirmedLoaded = new List<Entry>();
+        foreach (var entry in loaded)
+        {
+            ChatEntryLink? link = null;
+            if (chatEntryLinks.TryGetValue(entry, out var foundLink)) link = foundLink;
+            if (service.Offline || link == null || !link.StudioBacked ||
+                string.IsNullOrWhiteSpace(link.SessionId) || TaskSidebarFirstSaveInFlight(entry))
+            {
+                skippedCount++;
+                if (link != null && !string.IsNullOrWhiteSpace(link.SessionId)) protectedIds.Add(link.SessionId);
+            }
+            else confirmedLoaded.Add(entry);
+        }
+        var targetIds = server.Select(x => x.Id)
+            .Where(id => !string.IsNullOrWhiteSpace(id) && !protectedIds.Contains(id))
+            .Distinct(StringComparer.Ordinal).ToList();
+        var targetSet = new HashSet<string>(targetIds, StringComparer.Ordinal);
+        // A bound row absent from the confirmed server snapshot (for example a pending first
+        // save) is preserved and reported as skipped, never deleted based on a mutable local link.
+        foreach (var entry in confirmedLoaded.ToList())
+        {
+            if (chatEntryLinks.TryGetValue(entry, out var confirmed) && targetSet.Contains(confirmed.SessionId)) continue;
+            confirmedLoaded.Remove(entry);
+            skippedCount++;
+            if (confirmed != null && !string.IsNullOrWhiteSpace(confirmed.SessionId)) targetSet.Remove(confirmed.SessionId);
+        }
+        // targetSet is authoritative after the snapshot-vs-loaded reconciliation above.
+        targetIds = targetIds.Where(targetSet.Contains).ToList();
+        var totalTargets = targetSet.Count;
+        if (totalTargets == 0)
+        {
+            ShowClearAllPrompt(skippedCount > 0
+                ? $"当前没有可移入回收站的已入库会话。另有 {skippedCount} 条尚未入库、离线或正在首次保存的会话已原样保留，不会删除。"
+                : "当前账号没有可清空的会话。", "清空全部历史", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+        var visibleTargets = confirmedLoaded.Where(History.Items.Contains).Count();
+        var hiddenCount = Math.Max(0, totalTargets - visibleTargets);
+        var activeCount = confirmedLoaded.Count(x => x.Active);
+        var question = $"将把当前账号已确认入库的 {totalTargets} 条会话移入回收站（可在回收站恢复，不会删除回收站、整理本或其他账号内容）。\n";
+        if (hiddenCount > 0) question += $"其中 {hiddenCount} 条在当前筛选之外或尚未加载，也属于本次清空范围。\n";
+        if (activeCount > 0) question += $"其中 {activeCount} 条任务正在进行，将先取消。\n";
+        if (skippedCount > 0) question += $"另有 {skippedCount} 条尚未入库、离线或正在首次保存的会话已跳过并原样保留，不会删除或计入回收站。\n";
+        question += "\n确定继续吗？";
+        if (ShowClearAllPrompt(question, "确认清空全部历史", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
+        clearingHistory = true;
+        var processed = 0;
+        var failedMessage = "";
+        try
+        {
+            foreach (var id in targetIds)
+            {
+                if (!AccountCurrent || key != activeAccount) { failedMessage = "账号已变化，已中止，未处理新账号的数据。"; break; }
+                if (epoch != chatHistoryEpoch) { failedMessage = "会话视图已重置，已中止，请重新确认剩余历史。"; break; }
+                // Snapshot mapping: never pick up a local row that finished its first save after confirmation.
+                var loadedMatches = confirmedLoaded.Where(x => !x.Dropped &&
+                    chatEntryLinks.TryGetValue(x, out var link) && link.SessionId == id).ToList();
+                try
+                {
+                    if (loadedMatches.Count == 0)
+                    {
+                        await ChatStudio.DeleteSessionAsync(id, ct);
+                    }
+                    else
+                    {
+                        foreach (var entry in loadedMatches)
+                        {
+                            if (!await ChatDeleteRemoteAsync(entry, quiet: true)) { failedMessage = "未能移入回收站：" + Shorten(entry.Title, 24); break; }
+                            if (!AccountCurrent || key != activeAccount) { failedMessage = "账号已变化，已中止。"; break; }
+                            entry.Dropped = true;
+                            if (entry.Active && entry.Info.Id.Length > 0 && !ChatDeleteAlreadyCancelledStudio(entry))
+                            {
+                                try { entry.Update(await ChatCancelJobAsync(entry, entry.Info.Id, lifetime.Token)); } catch { }
+                            }
+                            entries.Remove(entry);
+                        }
+                        if (failedMessage.Length > 0) break;
+                    }
+                    taskSidebarPendingSessions.RemoveAll(x => x.Id == id);
+                    taskSidebarFailedSessions.Remove(id);
+                    processed++;
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested) { failedMessage = "操作已取消。"; break; }
+                catch (Exception ex) when (ex is ServiceError or AuthRequired or System.Net.Http.HttpRequestException or TaskCanceledException)
+                {
+                    failedMessage = UiFailureText(ex);
+                    break;
+                }
+            }
+        }
+        finally
+        {
+            clearingHistory = false;
+            var remaining = Math.Max(0, totalTargets - processed);
+            if (AccountCurrent && key == activeAccount && epoch == chatHistoryEpoch)
+            {
+                TaskSidebarPopulateFilters();
+                TaskSidebarUpdateLoadMoreUi();
+                UpdateComposer();
+                Render();
+                NotifySessionCatalogChanged();
+            }
+            if (failedMessage.Length > 0)
+                ShowClearAllPrompt($"已移入回收站 {processed} 条；失败或剩余 {remaining} 条尚未处理。" +
+                    (skippedCount > 0 ? $"另有 {skippedCount} 条未入库、离线或正在首次保存的会话已原样保留。" : "") +
+                    $"\n{failedMessage}\n\n已移入回收站的会话可在回收站恢复；可稍后重试未处理部分。",
+                    "清空全部历史未完成", MessageBoxButton.OK, MessageBoxImage.Warning);
+            else if (totalTargets > 0 && AccountCurrent && key == activeAccount)
+                ShowClearAllPrompt($"已将当前账号已入库的 {processed} 条会话移入回收站，可在回收站恢复。" +
+                    (skippedCount > 0 ? $"另有 {skippedCount} 条未入库、离线或正在首次保存的会话已原样保留。" : ""),
+                    "清空全部历史", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+    }
+
+    private bool TaskSidebarFirstSaveInFlight(Entry entry)
+    {
+        if (!entry.Active) return false;
+        if (ChatActiveRoute(entry) is { PendingTurnId.Length: 0 }) return true;
+        return chatEntryLinks.TryGetValue(entry, out var link) && link.Summary is { TurnCount: 0 };
     }
 
     private async Task DropEntryAsync(Entry entry)
@@ -3378,6 +3667,7 @@ public partial class MainWindow : Window
             History.SelectedIndex = Math.Min(index, History.Items.Count - 1);
         UpdateComposer();
         Render();
+        NotifySessionCatalogChanged();
     }
 
     // =====================================================================
@@ -3621,11 +3911,17 @@ public partial class MainWindow : Window
             welcomeOffset.Y = 0;
         }
         Sharing.Close();
+        Trash.Close();
         Textbook.Close();
-        TeachingDesk.Close();
-        ExerciseGenerator.Close();
-        ReviewGenerator.Close();
-        PracticeLoop.Close();
+        // A real exit (prompted "停止任务并退出" or no task running) must not leave background
+        // polling alive; ForceClose cancels and releases every workbench view immediately.
+        TeachingDesk.ForceClose();
+        ExerciseGenerator.ForceClose();
+        ReviewGenerator.ForceClose();
+        PracticeLoop.ForceClose();
+        CoachHome.ForceClose();
+        noticeTimer?.Stop();
+        trayIcon?.Dispose();
         Pomodoro.Shutdown();
         reminderTimer.Stop();
         offlineTimer.Stop();

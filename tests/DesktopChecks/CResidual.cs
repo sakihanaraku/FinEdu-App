@@ -42,6 +42,23 @@ internal static partial class Program
     private static StackPanel NoteCards(UiSession s) => (StackPanel)GetField(s.Main, "notebookCards")!;
     private static string NoteStatus(UiSession s) => (string)GetField(s.Main, "notebookStatus")!;
 
+    // Round2's 4B reading layout is the default notebook view (plain-text reading cards built from
+    // /round2/refs/notebook/outline). These legacy checks exercise the original card editor
+    // (markdown excerpt, masking, quick mastery, inline edit); select the built-in 卡片编辑 view
+    // toggle that production keeps for that workflow instead of weakening the checks.
+    private static void SwitchNotebookToCardEditing(MainWindow main)
+    {
+        var toggle = GetField(main, "notebookReadingModeButton") as Button;
+        Assert(toggle != null, "notebook view toggle missing");
+        if (toggle!.Content?.ToString() == "卡片编辑")
+        {
+            Click(toggle);
+            WaitFor(() => GetField(main, "notebookReadingMode") is false, "notebook did not switch to the built-in card editing view");
+            Pump(120);
+        }
+        Assert(toggle.Content?.ToString() == "目录阅读", "card editing view must offer the way back to the reading layout");
+    }
+
     private static string PhaseLinkSession(MainWindow main, object entry)
     {
         var links = GetField(main, "chatEntryLinks")!;
@@ -58,6 +75,7 @@ internal static partial class Program
         WaitFor(() => ((FrameworkElement)s.Main.FindName("NotebookHost")!).Visibility == Visibility.Visible &&
                       NoteEntries(s).Count == expected && !(bool)GetField(s.Main, "notebookBusy")! && NoteCards(s).Children.Count == expected,
             $"embedded notebook did not load {expected} fixture entries (status: {NoteStatus(s)})");
+        SwitchNotebookToCardEditing(s.Main);
         s.Main.UpdateLayout();
     }
 

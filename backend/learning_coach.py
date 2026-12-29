@@ -51,6 +51,9 @@ ERR_WRITE = '学习计划保存失败，请检查本地数据。'
 RATINGS = ('again', 'hard', 'good', 'easy')
 RATING_LABELS = {'again': '忘记了', 'hard': '有点模糊', 'good': '记得', 'easy': '很熟练'}
 RATING_SCORE = {'again': 0.2, 'hard': 0.5, 'good': 0.8, 'easy': 1.0}
+# Round2 evidence ledger writes its own observations with these fixed weights.
+MASTERY_NEW_WEIGHT = 0.3
+FIRST_OBSERVATION_FACTOR = 0.8
 
 RISK_HIGH = fc.RISK_HIGH
 RISK_MEDIUM = fc.RISK_MEDIUM
@@ -614,7 +617,10 @@ def _read_study(root) -> tuple[dict, list[dict]]:
     try:
         data = study._read_archive_data(root)
         progress = data['progress'] if isinstance(data.get('progress'), dict) else study._default_progress()
-        mistakes = [m for m in data.get('mistakes', []) if isinstance(m, dict) and m.get('id')]
+        # 第 8 阶段：学生确认误判后作废的错题保留可查阅，但不再进入复习队列、风险、计划与
+        # 薄弱点建议；旧文件没有 voided 字段时视为有效。
+        mistakes = [m for m in data.get('mistakes', [])
+                    if isinstance(m, dict) and m.get('id') and not m.get('voided')]
         return progress, mistakes
     except (study.StudyError, OSError) as exc:
         logger.warning('Study archive unreadable while planning: %s', type(exc).__name__)
@@ -1078,7 +1084,52 @@ def review_queue(root, now: datetime | None = None) -> dict:
 
 # --------------------------------------------------------------------------- review completion
 
-def complete_review(root, item_id: str, rating: str, now: datetime | None = None) -> dict:
+def _schedule_next(previous: dict, rating: str, today: date) -> dict:
+    ease = float(previous.get('ease', 2.5) or 2.5)
+    interval = int(previous.get('interval', 1) or 1)
+    reps = int(previous.get('reps', 0) or 0)
+    lapses = int(previous.get('lapses', 0) or 0)
+    if rating == 'again':
+        interval, reps, lapses = 1, 0, lapses + 1
+        ease = max(1.3, ease - 0.2)
+    elif rating == 'hard':
+        interval, reps = max(1, round(interval * 1.2)), reps + 1
+        ease = max(1.3, ease - 0.15)
+    elif rating == 'good':
+        interval = 1 if reps == 0 else max(1, round(interval * ease))
+        reps += 1
+    else:  # easy
+        interval = max(2, round(max(1, interval) * ease * 1.3) + 1) if reps else 3
+        reps += 1
+        ease = min(3.2, ease + 0.15)
+    interval = min(interval, 120)
+    due = today + timedelta(days=interval)
+    return {'due': due.isoformat(), 'interval': interval, 'ease': round(ease, 2), 'reps': reps,
+            'lapses': lapses, 'lastReview': today.isoformat(), 'lastResult': rating}
+
+
+def _evidence_module():
+    try:
+        from .round2 import evidence
+        return evidence
+    except Exception:
+        return None
+
+
+def _evidence_subject(knowledge: str) -> str:
+    try:
+        concept = _CONCEPTS.get(resolve_concept(knowledge) or knowledge)
+        return concept.subject if concept is not None else ''
+    except Exception:
+        return ''
+
+
+def _durable_hooks_disabled() -> bool:
+    """测试/故障注入：让证据登记或生效失败而不影响旧业务返回（由对账恢复）。"""
+    return False
+
+
+def complete_review(root, item_id: str, rating: str, now: datetime | None = None, round2_store=None) -> dict:
     if not isinstance(item_id, str) or not item_id.strip() or len(item_id) > 100:
         raise CoachError('复习条目无效，请刷新后重试。')
     if rating not in RATINGS:
@@ -1112,7 +1163,9 @@ def complete_review(root, item_id: str, rating: str, now: datetime | None = None
                 raise CoachError('未找到这道错题，可能已删除。', 404)
             knowledge = resolve_concept(row.get('topic') or '') or '未分类'
             previous = _mistake_memory(state, row, today)
-            if previous.get('lastReview') == today.isoformat():
+            # Newly synced archive/practice entries are anchored today with lastResult == ''.
+            # They have not been reviewed yet; only a real review result makes same-day retry a no-op.
+            if previous.get('lastReview') == today.isoformat() and previous.get('lastResult') in RATINGS:
                 return already_reviewed(knowledge, previous)
             updated = fc.review(previous, score, today)
             updated['mistakeId'] = mistake_id
@@ -1140,7 +1193,7 @@ def complete_review(root, item_id: str, rating: str, now: datetime | None = None
             if not knowledge:
                 raise CoachError('复习条目无效，请刷新后重试。')
             previous = _kp_memory(state, knowledge, today, _current_mastery(progress, state, knowledge))
-            if previous.get('lastReview') == today.isoformat():
+            if previous.get('lastReview') == today.isoformat() and previous.get('lastResult') in RATINGS:
                 return already_reviewed(knowledge, previous)
             updated = _observe_knowledge(state, knowledge, score, today,
                                          _current_mastery(progress, state, knowledge))
@@ -1148,9 +1201,31 @@ def complete_review(root, item_id: str, rating: str, now: datetime | None = None
         else:
             raise CoachError('复习条目无效，请刷新后重试。')
         evidence = [mm.evidence_of(score, 'self-rating', None)]
+        # 第 8 阶段：旧写入前先把本次复习的证据与掌握度观测以 pending 登记（DPAPI 加密），
+        # 旧状态保存成功后再 activate 生效；失败/中断由对账按 state.reviews/knowledge 确认。
+        before_value = _current_mastery(progress, state, knowledge)
+        ev = _evidence_module()
+        ev_doc = ev_op = None
+        staged = False
+        if ev is not None and round2_store is not None:
+            try:
+                ev_doc, ev_op = ev.review_event(
+                    item_id, rating, knowledge, _evidence_subject(knowledge), today.isoformat(),
+                    mastery_before=before_value, score=score,
+                    mistake_id=item_id.split(':', 1)[1] if item_id.startswith('mistake:') else '')
+                ev.stage_evidence(round2_store, [ev_doc], [ev_op])
+                staged = True
+            except Exception:
+                logger.warning('Review evidence could not be staged; it will replay on reconcile.')
+                staged = False
         report = _apply_mastery(root, state, progress, {knowledge: (evidence, source)}, today, now)
         plan, plan_changed = _sync_plan(root, state, progress, mistakes, today, now, save=False)
         _save_state(root, state, now)
+        if staged and ev is not None and ev_doc is not None and ev_op is not None:
+            try:
+                ev.activate_evidence(round2_store, {ev_doc['id']: {}}, [ev_op['id']])
+            except Exception:
+                logger.warning('Review evidence activation could not finish; it will replay later.')
         return {
             'itemId': item_id, 'rating': rating, 'ratingLabel': RATING_LABELS[rating],
             'knowledge': knowledge, 'mastery': report.get(knowledge),
@@ -1160,7 +1235,7 @@ def complete_review(root, item_id: str, rating: str, now: datetime | None = None
         }
 
 
-def complete_task(root, task_id: str, now: datetime | None = None) -> dict:
+def complete_task(root, task_id: str, now: datetime | None = None, round2_store=None) -> dict:
     if not isinstance(task_id, str) or not task_id.strip():
         raise CoachError('任务无效，请刷新后重试。')
     today = _today(now)
@@ -1171,13 +1246,35 @@ def complete_task(root, task_id: str, now: datetime | None = None) -> dict:
         task = next((t for t in plan['tasks'] if t.get('id') == task_id), None)
         if task is None:
             raise CoachError('未找到这个今日任务，请刷新后重试。', 404)
+        ev = _evidence_module()
+        learn_op = None
+        staged = False
         if task.get('status') != 'done':
             task['status'] = 'done'
             if task.get('kind') == 'learn' and task.get('knowledge'):
-                # 「学习新知识」不产生证据：只把记忆锚点挪到今天，不写掌握度、不留历史点。
-                _expose_knowledge(state, task['knowledge'],
-                                  _current_mastery(progress, state, task['knowledge']), today)
+                knowledge = str(task['knowledge'])
+                # 第 8 阶段：学习新知识的掌握度观测也进入可重放账本（无逐题证据，按旧状态确认）。
+                # 上游掌握度模型仍按「学习新知识不产生掌握度证据」处理：只重锚记忆，
+                # 不写 progress.mastery、不追加 masteryHistory；Round2 账本独立记录该学习操作。
+                if ev is not None and round2_store is not None:
+                    try:
+                        learn_op = ev.ledger_op(
+                            knowledge, before=_current_mastery(progress, state, knowledge), score=0.45,
+                            weight=MASTERY_NEW_WEIGHT, first_factor=FIRST_OBSERVATION_FACTOR,
+                            source='学习新知识', kind='learn', event_ids=[], date=today.isoformat(),
+                            op_id=f'op:learn:{today.isoformat()}:{ev._topic_token(knowledge)}'[:96])
+                        ev.stage_evidence(round2_store, [], [learn_op])
+                        staged = True
+                    except Exception:
+                        logger.warning('Learn-task evidence could not be staged; it will replay on reconcile.')
+                        learn_op, staged = None, False
+                _expose_knowledge(state, knowledge, _current_mastery(progress, state, knowledge), today)
         _save_state(root, state, now)
+        if staged and ev is not None and learn_op is not None:
+            try:
+                ev.activate_evidence(round2_store, {}, [str(learn_op.get('id'))])
+            except Exception:
+                logger.warning('Learn-task evidence activation could not finish; it will replay later.')
         return _home_payload(state, progress, mistakes, plan, today, now)
 
 
@@ -2412,7 +2509,35 @@ def variant_brief(root, *, mistake_id: str = '', knowledge: str = '', topic: str
     }
 
 
-def variants_submit(root, session_id: str, answers: list, now: datetime | None = None) -> dict:
+def diagnosis_variant_brief(question: dict, count: int = VARIANT_COUNT) -> dict:
+    """Build the AI-variant prompt payload straight from a diagnosed practice question.
+
+    Used when a variant request depends on the current diagnosis: the material scope is the
+    question the student just answered (stem, knowledge point, reference answer), never a
+    legacy mistake entry. ``errorType`` stays empty because it only exists after grading and is
+    not part of the disclosed preview; the prompt then only contains the previewed fields.
+    """
+    if type(count) is not int or not 1 <= count <= VARIANT_MAX:
+        raise CoachError(f'变式题数量需为 1–{VARIANT_MAX} 道。')
+    if not isinstance(question, dict):
+        raise CoachError('未找到本次诊断的题目，请重新选择。')
+    raw = str(question.get('knowledge') or '').strip()[:MAX_KNOWLEDGE]
+    knowledge = resolve_concept(raw) or raw or '未分类'
+    topic = (raw or knowledge).strip()[:80]
+    concept = _CONCEPTS.get(knowledge)
+    return {
+        'mistakeId': '', 'knowledge': knowledge, 'topic': topic, 'errorType': '', 'count': count,
+        'origin': 'diagnosis',
+        'subject': concept.subject if concept else '',
+        # AI 变式的验证闸门只覆盖数学数值 / 符号题型；其他学科直接走概念自述型模板题。
+        'aiSupported': concept is None or concept.subject == '数学',
+        'question': str(question.get('stem') or '')[:400],
+        'correctAnswer': str(question.get('answer') or '')[:200],
+        'concept': {'summary': concept.summary, 'keyPoints': list(concept.key_points)} if concept else {},
+    }
+
+
+def variants_submit(root, session_id: str, answers: list, now: datetime | None = None, round2_store=None) -> dict:
     if not isinstance(session_id, str) or not session_id.strip():
         raise CoachError('请先生成变式训练题。')
     if not isinstance(answers, list) or len(answers) > 20:
@@ -2449,6 +2574,23 @@ def variants_submit(root, session_id: str, answers: list, now: datetime | None =
         knowledge = session.get('knowledge') or '未分类'
         observation = round(score_points / total, 2) if total else 0.0
         _observe_knowledge(state, knowledge, observation, today, _current_mastery(progress, state, knowledge))
+        # 第 8 阶段：变式逐题证据 + 掌握度观测在旧写入前 pending 登记，保存成功后才生效。
+        ev = _evidence_module()
+        ev_docs: list[dict] = []
+        ev_ops: list[dict] = []
+        staged = False
+        if ev is not None and round2_store is not None:
+            try:
+                ev_docs, ev_ops = ev.variant_docs(
+                    session, results, subject=_evidence_subject(session.get('knowledge') or knowledge),
+                    mastery_before=_current_mastery(progress, state, knowledge), observation=observation,
+                    day=today.isoformat(), model_evidence=evidence)
+                if ev_docs:
+                    ev.stage_evidence(round2_store, ev_docs, ev_ops)
+                    staged = True
+            except Exception:
+                logger.warning('Variant evidence could not be staged; it will replay on reconcile.')
+                ev_docs, ev_ops, staged = [], [], False
         report = _apply_mastery(root, state, progress, {knowledge: (evidence, '变式训练')}, today, now)
         session.update(status='done', results=results, score=percent, correct=correct, total=total,
                        submittedAt=_stamp(now))
@@ -2471,6 +2613,12 @@ def variants_submit(root, session_id: str, answers: list, now: datetime | None =
                     logger.warning('Could not update the mistake review schedule: %s', type(exc).__name__)
         plan, _ = _sync_plan(root, state, progress, mistakes, today, now, save=False)
         _save_state(root, state, now)
+        if staged and ev is not None and ev_docs:
+            try:
+                ev.activate_evidence(round2_store, {doc['id']: {} for doc in ev_docs},
+                                     [str(op.get('id')) for op in ev_ops])
+            except Exception:
+                logger.warning('Variant evidence activation could not finish; it will replay later.')
         if percent >= 80:
             summary = f'变式训练完成：{correct}/{total} 题正确（{percent}%），「{knowledge}」掌握度 {round((report.get(knowledge) or {}).get("after", observation) * 100)}%。'
         elif percent >= 50:
@@ -2796,7 +2944,7 @@ def retest_generate(root, *, knowledge: list | None = None, count: int = RETEST_
             'note': '覆盖多个知识点的混合复测，提交后对比复测前后的掌握度。'}
 
 
-def retest_submit(root, retest_id: str, answers: list, now: datetime | None = None) -> dict:
+def retest_submit(root, retest_id: str, answers: list, now: datetime | None = None, round2_store=None) -> dict:
     if not isinstance(retest_id, str) or not retest_id.strip():
         raise CoachError('请先生成复测题。')
     if not isinstance(answers, list) or len(answers) > 20:
@@ -2841,6 +2989,25 @@ def retest_submit(root, retest_id: str, answers: list, now: datetime | None = No
         observations = {kp: sum(values) / len(values) for kp, values in grouped.items() if values}
         for kp, observation in observations.items():
             _observe_knowledge(state, kp, observation, today, _current_mastery(progress, state, kp))
+        # 第 8 阶段：复测逐题证据 + 按知识点的掌握度观测在旧写入前 pending 登记。
+        ev = _evidence_module()
+        ev_docs: list[dict] = []
+        ev_ops: list[dict] = []
+        staged = False
+        if ev is not None and round2_store is not None:
+            try:
+                subjects = {str(r.get('knowledge') or ''): _evidence_subject(str(r.get('knowledge') or ''))
+                            for r in results if isinstance(r, dict)}
+                before_map = {kp: _current_mastery(progress, state, kp) for kp in grouped}
+                ev_docs, ev_ops = ev.retest_docs(retest, results, knowledge_subjects=subjects,
+                                                 mastery_before=before_map, day=today.isoformat(),
+                                                 model_evidence=evidence)
+                if ev_docs:
+                    ev.stage_evidence(round2_store, ev_docs, ev_ops)
+                    staged = True
+            except Exception:
+                logger.warning('Retest evidence could not be staged; it will replay on reconcile.')
+                ev_docs, ev_ops, staged = [], [], False
         report = _apply_mastery(root, state, progress,
                                 {kp: (evidence_by_kp[kp], '阶段复测') for kp in observations}, today, now)
         mastery_rows = [report[kp] for kp in grouped if kp in report]
@@ -2863,6 +3030,12 @@ def retest_submit(root, retest_id: str, answers: list, now: datetime | None = No
         retest['summary'] = '；'.join(bits) + f"。建议 {RETEST_INTERVAL_DAYS} 天后再次复测。"
         plan, _ = _sync_plan(root, state, progress, mistakes, today, now, save=False)
         _save_state(root, state, now)
+        if staged and ev is not None and ev_docs:
+            try:
+                ev.activate_evidence(round2_store, {doc['id']: {} for doc in ev_docs},
+                                     [str(op.get('id')) for op in ev_ops])
+            except Exception:
+                logger.warning('Retest evidence activation could not finish; it will replay later.')
         return {
             'retestId': retest['id'], 'score': percent, 'correct': correct, 'total': total,
             'results': results, 'mastery': mastery_rows, 'summary': retest['summary'],

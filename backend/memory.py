@@ -90,7 +90,8 @@ INVALID_PARAMS = -32602
 INTERNAL_ERROR = -32603
 
 # Fields stored in the account database. kindLabel is derived on the way out.
-ENTRY_FIELDS = ('id', 'kind', 'content', 'subject', 'tags', 'evidence', 'source', 'createdAt', 'updatedAt')
+ENTRY_FIELDS = ('id', 'kind', 'content', 'subject', 'tags', 'evidence', 'source', 'createdAt', 'updatedAt',
+                'refs')
 
 
 def _now() -> str:
@@ -105,9 +106,28 @@ def _dedupe_key(entry: Mapping) -> tuple[str, str, str]:
     return (str(entry.get('kind', '')), _fold(str(entry.get('subject', ''))), _fold(str(entry.get('content', ''))))
 
 
+def _refs(value) -> list[str]:
+    """证据 key 列表（第 8 阶段）：用于误判更正时只移除该证据支撑的薄弱点。"""
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise MemoryFailure(ERR_TAGS_FORMAT)
+    refs: list[str] = []
+    for item in value:
+        if not isinstance(item, str):
+            raise MemoryFailure(ERR_TAGS_FORMAT)
+        ref = item.strip()
+        if not ref or len(ref) > 120 or any(ch.isspace() for ch in ref):
+            continue
+        if ref not in refs and len(refs) < 30:
+            refs.append(ref)
+    return refs
+
+
 def _canon(entry: Mapping) -> dict:
     """Normalise one stored entry to the canonical field set (no derived fields)."""
     tags = entry.get('tags')
+    refs = entry.get('refs')
     return {
         'id': str(entry.get('id', '')),
         'kind': str(entry.get('kind', 'note')),
@@ -118,6 +138,7 @@ def _canon(entry: Mapping) -> dict:
         'source': str(entry.get('source', '学习记忆')),
         'createdAt': str(entry.get('createdAt', '')),
         'updatedAt': str(entry.get('updatedAt', '')),
+        'refs': [str(r) for r in refs] if isinstance(refs, list) else [],
     }
 
 
@@ -135,6 +156,7 @@ def _public(entry: Mapping) -> dict:
         'source': canon['source'],
         'createdAt': canon['createdAt'],
         'updatedAt': canon['updatedAt'],
+        'refs': canon['refs'],
     }
 
 
@@ -436,6 +458,7 @@ class MemoryMCPServer:
         if len(evidence) > MAX_EVIDENCE:
             raise MemoryFailure(ERR_EVIDENCE)
         tags = _tags(args.get('tags'))
+        refs = _refs(args.get('refs'))
         source = args.get('source', '学习记忆')
         if source not in TOOL_SOURCES:
             raise MemoryFailure(ERR_SOURCE)
@@ -460,6 +483,9 @@ class MemoryMCPServer:
                 updated['tags'] = tags
             if 'source' in args:
                 updated['source'] = source
+            if refs:
+                existing_refs = updated.get('refs') if isinstance(updated.get('refs'), list) else []
+                updated['refs'] = list(dict.fromkeys([*existing_refs, *refs]))[:30]
             self._update(updated)
             return {'created': False, 'updated': True, 'entry': _public(updated), 'message': MSG_UPDATED}
 
@@ -471,6 +497,9 @@ class MemoryMCPServer:
             updated['tags'] = _merge_tags(existing['tags'], tags)
             if evidence:
                 updated['evidence'] = evidence
+            if refs:
+                existing_refs = updated.get('refs') if isinstance(updated.get('refs'), list) else []
+                updated['refs'] = list(dict.fromkeys([*existing_refs, *refs]))[:30]
             updated['updatedAt'] = now
             self._update(updated)
             return {'created': False, 'updated': True, 'entry': _public(updated), 'message': MSG_MERGED}
@@ -478,7 +507,8 @@ class MemoryMCPServer:
         if len(entries) >= MAX_ENTRIES:
             raise MemoryFailure(ERR_LIMIT)
         entry = {'id': MEMORY_PREFIX + uuid4().hex[:10], 'kind': kind, 'content': content, 'subject': subject,
-                 'tags': tags, 'evidence': evidence, 'source': source, 'createdAt': now, 'updatedAt': now}
+                 'tags': tags, 'evidence': evidence, 'source': source, 'createdAt': now, 'updatedAt': now,
+                 'refs': refs}
         self._insert(entry)
         return {'created': True, 'updated': False, 'entry': _public(entry), 'message': MSG_CREATED}
 
@@ -594,7 +624,7 @@ class MemoryClient:
             raise MemoryFailure(ERR_INTERNAL) from None
 
     def remember(self, kind: str, content: str, *, subject: str = '', tags=None, evidence: str = '',
-                 memory_id: str | None = None, source: str = '学习记忆') -> dict:
+                 memory_id: str | None = None, source: str = '学习记忆', refs=None) -> dict:
         arguments = {'kind': kind, 'content': content, 'source': source}
         if subject:
             arguments['subject'] = subject
@@ -602,6 +632,8 @@ class MemoryClient:
             arguments['tags'] = list(tags)
         if evidence:
             arguments['evidence'] = evidence
+        if refs:
+            arguments['refs'] = list(refs)
         if memory_id:
             arguments['id'] = memory_id
         return self.call('remember', arguments)
@@ -665,22 +697,36 @@ def build_memory_prompt(workspace) -> str:
     return build_prompt_memory(entries, snapshot['report'], recent)
 
 
-def record_weaknesses(workspace, round_number: int, grade) -> None:
-    """Turn a graded review's mistakes into per-topic weakness entries. Never raises."""
+def record_weaknesses(workspace, round_number: int, grade, refs_by_topic: dict | None = None) -> list[dict]:
+    """Turn a graded review's mistakes into per-topic weakness entries. Never raises.
+
+    第 8 阶段：``refs_by_topic`` 把薄弱点记忆关联到本次作业点评的统一证据 key，
+    误判更正时才能只移除该证据支撑的薄弱点；旧记忆没有 refs 时只展示待核实。
+    返回新建/合并的 ``{'topic','id'}`` 列表供证据记录反向链接。
+    """
     topics = [t.strip() for t in (grade.topics or []) if isinstance(t, str) and t.strip()]
     if not grade.mistakes or not topics:
-        return
+        return []
     prefix = f'作业点评第 {round_number} 轮（{grade.score:g} 分）：'
     evidence = (prefix + '；'.join(grade.mistakes)[:400])[:MAX_EVIDENCE]
     client = MemoryClient(MemoryMCPServer(workspace))
+    remembered: list[dict] = []
     for topic in topics:
         try:
-            client.remember('weakness', f'在「{topic}」相关题目上存在薄弱点，需要针对练习。',
-                            subject=topic[:MAX_SUBJECT], tags=['错题'], evidence=evidence, source='作业点评')
+            refs = (refs_by_topic or {}).get(topic) or []
+            result = client.remember('weakness', f'在「{topic}」相关题目上存在薄弱点，需要针对练习。',
+                                     subject=topic[:MAX_SUBJECT], tags=['错题'], evidence=evidence,
+                                     source='作业点评', refs=refs)
+            entry = result.get('entry') if isinstance(result, dict) else None
+            if isinstance(entry, dict) and entry.get('id'):
+                remembered.append({'topic': topic, 'id': entry['id'],
+                                   'kind': entry.get('kind'), 'source': entry.get('source'),
+                                   'content': entry.get('content'), 'refs': entry.get('refs') or []})
         except MemoryFailure:
             logger.warning('Weak-topic memory could not be recorded.')
         except STORAGE_ERRORS:
             logger.warning('Weak-topic memory could not be stored.')
+    return remembered
 
 
 _MARKER_LINE = re.compile(r'^[ \t]*FINEDU_MEMORY:[ \t]*')

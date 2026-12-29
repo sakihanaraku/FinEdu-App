@@ -596,7 +596,9 @@ _SUBAGENT_WORD = 'FINEDUSUBAGENT'
 _STUDY_WORD = 'FINEDUSTUDY'
 _MEMORY_WORD = 'FINEDUMEMORY'
 _GRADE_WORD = 'FINEDUGRADE'
-_HIDDEN_WORDS = (_STUDY_WORD, _MEMORY_WORD, _GRADE_WORD)
+# 第 8 阶段：模型在追问里提出的“更正先前误判”候选（只登记预览候选，绝不直接改证据）。
+_CORRECTION_WORD = 'FINEDUCORRECTION'
+_HIDDEN_WORDS = (_STUDY_WORD, _MEMORY_WORD, _GRADE_WORD, _CORRECTION_WORD)
 _REMOVED = '\x00'
 _SKIP_H = ' \t`*_~>#-:：'
 _SKIP_ALL = ' \t\r\n`*_~>#-:：'
@@ -974,7 +976,7 @@ def scan_hidden_protocols(text: str, *, role: str = ROLE_STUDENT) -> dict[str, A
     """
     if not isinstance(text, str) or not text:
         return {'clean': '', 'suggestion': None, 'meta': None, 'subagent': None,
-                'study_ops': [], 'memories': [], 'grade': None}
+                'study_ops': [], 'memories': [], 'grade': None, 'corrections': []}
     scan = _scan_protocols(text)
     clean, suggestion, meta = _resolve_scan(scan, role=role, allow_suggestion=True)
     subagent: dict[str, Any] | None = None
@@ -993,6 +995,7 @@ def scan_hidden_protocols(text: str, *, role: str = ROLE_STUDENT) -> dict[str, A
         'study_ops': list(captures.get(_STUDY_WORD, [])),
         'memories': list(captures.get(_MEMORY_WORD, [])),
         'grade': (captures.get(_GRADE_WORD) or [None])[0],
+        'corrections': [p for p in (captures.get(_CORRECTION_WORD) or []) if isinstance(p, dict)],
     }
 
 

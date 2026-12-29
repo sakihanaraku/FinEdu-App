@@ -74,6 +74,10 @@ public partial class FileDrawer : UserControl
     internal bool IsInputOpen => InputOverlay.Visibility == Visibility.Visible;
     internal bool ShowingRecent => Active?.ShowingRecent == true;
 
+    /// <summary>Raised when the student clicks the in-drawer "收起文件栏" entry. The host may subscribe;
+    /// when nobody subscribes the drawer asks its MainWindow directly so the entry always works.</summary>
+    internal event Action? CollapseRequested;
+
     public FileDrawer()
     {
         InitializeComponent();
@@ -87,6 +91,40 @@ public partial class FileDrawer : UserControl
             if (Active is { } tab) StartAsyncListLoad(tab, listLoadVersion);
         };
         PreviewKeyDown += OnDrawerPreviewKeyDown;
+        QuickActions.SizeChanged += (_, _) => ApplyQuickActionLayout();
+    }
+
+    private void DrawerCollapseClick(object sender, RoutedEventArgs e)
+    {
+        // Collapse the drawer only: tabs, previews and files stay exactly as they are.
+        if (CollapseRequested != null)
+        {
+            CollapseRequested.Invoke();
+            return;
+        }
+        if (Window.GetWindow(this) is MainWindow main) main.CloseFileDrawer();
+    }
+
+    /// <summary>Keeps the three quick actions equal-width when there is room and wraps them when narrow.</summary>
+    private void ApplyQuickActionLayout()
+    {
+        var width = QuickActions.ActualWidth;
+        if (width <= 0) return;
+        var columns = width >= 273 ? 3 : width >= 182 ? 2 : 1;
+        var buttonWidth = Math.Floor((width - 3 * (columns - 1)) / columns);
+        if (buttonWidth < 60) return;
+        var buttons = new[] { RevealButton, ChangesButton, TerminalButton };
+        for (var i = 0; i < buttons.Length; i++)
+        {
+            var row = i / columns;
+            var col = i % columns;
+            buttons[i].Width = buttonWidth;
+            buttons[i].Margin = new Thickness(
+                col == 0 ? 0 : 3,
+                row == 0 ? 0 : 3,
+                0,
+                0);
+        }
     }
 
     private FileTab? Active => activeIndex >= 0 && activeIndex < tabs.Count ? tabs[activeIndex] : null;
@@ -116,6 +154,7 @@ public partial class FileDrawer : UserControl
         tabs = [new FileTab { Folder = root, RootFolder = root, Title = "产物" }];
         activeIndex = 0;
         ResetPreviewState();
+        NoTabsPanel.Visibility = Visibility.Collapsed;
         HideInput();
         RootHint.Text = root;
         RootHint.ToolTip = root;
@@ -140,6 +179,7 @@ public partial class FileDrawer : UserControl
         tabs = [];
         activeIndex = -1;
         ResetPreviewState();
+        NoTabsPanel.Visibility = Visibility.Collapsed;
         HideInput();
         updatingUi = true;
         try { FileList.ItemsSource = null; SearchBox.Text = ""; } finally { updatingUi = false; }
@@ -245,12 +285,12 @@ public partial class FileDrawer : UserControl
                 Padding = new Thickness(4, 2, 4, 2),
                 Background = Brushes.Transparent,
                 BorderThickness = new Thickness(0),
-                IsEnabled = tabs.Count > 1,
-                Opacity = tabs.Count > 1 ? 0.75 : 0.3,
-                ToolTip = tabs.Count > 1 ? "关闭分页" : "至少保留一个分页",
+                Opacity = 0.75,
+                ToolTip = "关闭此分页（不收起文件栏，不删除文件）",
             };
             AutomationProperties.SetAutomationId(close, $"DrawerTabClose_{index}");
             AutomationProperties.SetName(close, "关闭分页 " + tab.Title);
+            AutomationProperties.SetHelpText(close, "只关闭这个分页；右侧文件栏保持展开，磁盘文件不会被删除。");
             Grid.SetColumn(close, 1);
             close.Click += (_, _) => CloseTab(index);
             grid.Children.Add(close);
@@ -266,65 +306,99 @@ public partial class FileDrawer : UserControl
         var tab = new FileTab { Folder = root, RootFolder = root, Fresh = true, Title = "新分页" };
         tabs.Add(tab);
         activeIndex = tabs.Count - 1;
-        ResetPreviewState();
-        updatingUi = true;
-        SearchBox.Text = "";
-        updatingUi = false;
-        UpdateSearchVisual();
-        RenderTabs();
-        RenderQuickChips();
-        RenderBreadcrumb();
-        UpdateViewBadge();
-        UpdateNavState();
-        RefreshList();
-        SetStatus("已新建分页，浏览当前账户目录。");
+        ActivateTab("已新建分页，浏览当前账户目录。");
     }
 
     private void SelectTab(int index)
     {
         if (index < 0 || index >= tabs.Count || index == activeIndex) return;
         activeIndex = index;
-        var tab = tabs[activeIndex];
+        ActivateTab("已切换到分页：" + Active?.Title);
+    }
+
+    /// <summary>
+    /// Shared "show the active tab" path used by SelectTab, CloseTab and ShowWorkspaceFolder. It restores
+    /// the tab's own search, folder/list and selection, and reopens its saved inline preview when the file
+    /// still exists. With no active tab it shows the explicit zero-tab hint instead.
+    /// </summary>
+    private void ActivateTab(string? status = null)
+    {
+        var tab = Active;
+        HideInput();
         ResetPreviewState();
         updatingUi = true;
-        SearchBox.Text = tab.Search;
-        updatingUi = false;
+        try { SearchBox.Text = tab?.Search ?? ""; } finally { updatingUi = false; }
         UpdateSearchVisual();
         RenderTabs();
         RenderQuickChips();
         RenderBreadcrumb();
         UpdateViewBadge();
         UpdateNavState();
+        if (tab == null)
+        {
+            ShowNoTabsState();
+            return;
+        }
+        NoTabsPanel.Visibility = Visibility.Collapsed;
         RefreshList();
         if (tab.PreviewPath is { Length: > 0 } path && File.Exists(path))
         {
             var entry = Entries().FirstOrDefault(e => string.Equals(e.FullPath, path, StringComparison.OrdinalIgnoreCase)) ?? BuildEntry(path);
             ShowPreview(entry, silent: true);
         }
-        SetStatus("已切换到分页：" + tab.Title);
+        if (status != null) SetStatus(status);
     }
 
     private void CloseTab(int index)
     {
-        if (tabs.Count <= 1 || index < 0 || index >= tabs.Count) return;
+        if (index < 0 || index >= tabs.Count) return;
         var wasActive = index == activeIndex;
         tabs.RemoveAt(index);
-        if (activeIndex >= tabs.Count) activeIndex = tabs.Count - 1;
-        else if (index < activeIndex) activeIndex--;
+        if (tabs.Count == 0)
+        {
+            // Closing the last tab only empties the drawer: the drawer stays open, no file is deleted.
+            activeIndex = -1;
+            RenderTabs();
+            ShowNoTabsState();
+            return;
+        }
+        if (wasActive)
+        {
+            activeIndex = Math.Min(index, tabs.Count - 1);
+            ActivateTab("已关闭分页。");
+            return;
+        }
+        if (index < activeIndex) activeIndex--;
         RenderTabs();
-        if (!wasActive) return;
-        var tab = tabs[activeIndex];
+        // Closing an inactive tab must not disturb the active tab's list, search, selection or preview.
+        SetStatus("已关闭分页。");
+    }
+
+    private void ShowNoTabsState()
+    {
+        CancelPendingListLoad();
         ResetPreviewState();
         updatingUi = true;
-        SearchBox.Text = tab.Search;
-        updatingUi = false;
+        try
+        {
+            FileList.ItemsSource = null;
+            FileList.SelectedItem = null;
+            SearchBox.Text = "";
+        }
+        finally { updatingUi = false; }
+        selectedEntry = null;
+        previewEntry = null;
+        currentPreview = null;
         UpdateSearchVisual();
-        RenderQuickChips();
-        RenderBreadcrumb();
+        EmptyPanel.Visibility = Visibility.Collapsed;
+        FileList.Visibility = Visibility.Collapsed;
+        NoTabsPanel.Visibility = Visibility.Visible;
+        QuickChips.Children.Clear();
+        BreadcrumbPanel.Children.Clear();
+        CountText.Text = "0 个分页";
         UpdateViewBadge();
         UpdateNavState();
-        RefreshList();
-        SetStatus("已关闭分页。");
+        SetStatus("当前没有打开的分页。点击「新建分页」或「打开文件夹」继续；已有文件均未被删除。");
     }
 
     private void UpdateTabTitle(FileTab tab)
@@ -1216,6 +1290,12 @@ public partial class FileDrawer : UserControl
             index = tabs.Count - 1;
         }
         if (index < 0) index = activeIndex;
+        if (index < 0 && !dedicatedTab)
+        {
+            // Zero tabs (the last tab was closed): a direct preview request opens a fresh tab for the file.
+            tabs.Add(new FileTab { Folder = folder, RootFolder = root, Title = title ?? FolderLabel(folder) });
+            index = tabs.Count - 1;
+        }
         if (index < 0 || index >= tabs.Count) return false;
         activeIndex = index;
 
@@ -1230,6 +1310,7 @@ public partial class FileDrawer : UserControl
         tab.PreviewPath = full;
         tab.BackStack.Clear();
         ResetPreviewState();
+        NoTabsPanel.Visibility = Visibility.Collapsed;
         HideInput();
         updatingUi = true;
         SearchBox.Text = "";
@@ -1254,46 +1335,26 @@ public partial class FileDrawer : UserControl
         try { full = Path.GetFullPath(folder); } catch (Exception ex) when (ex is ArgumentException or NotSupportedException) { return; }
         try { Directory.CreateDirectory(full); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
         if (!Directory.Exists(full)) return;
-        var existingIndex = tabs.FindIndex(t => !t.Fresh && string.Equals(t.RootFolder, full, StringComparison.OrdinalIgnoreCase) &&
-                                               string.Equals(t.Folder, full, StringComparison.OrdinalIgnoreCase));
+        // A workspace root tab is identified by its RootFolder, not its current Folder: the student may
+        // have navigated into a subfolder, opened a preview or built a back stack there. Re-entering the
+        // workspace must focus that same tab and restore its saved state instead of duplicating/resetting it.
+        var existingIndex = tabs.FindIndex(t => !t.Fresh && !t.DeliveryPreview &&
+                                               string.Equals(t.RootFolder, full, StringComparison.OrdinalIgnoreCase));
         if (existingIndex >= 0)
         {
             activeIndex = existingIndex;
+            ActivateTab("已进入工作区：" + full);
+            return;
         }
-        else
-        {
-            var tab = new FileTab { Folder = full, RootFolder = full, Title = title ?? FolderLabel(full), Fresh = false };
-            tabs.Add(tab);
-            activeIndex = tabs.Count - 1;
-        }
-        var currentTab = tabs[activeIndex];
-        currentTab.Folder = full;
-        currentTab.RootFolder = full;
-        currentTab.Title = title ?? FolderLabel(full);
-        currentTab.Fresh = false;
-        currentTab.ShowingRecent = false;
-        currentTab.Search = "";
-        currentTab.SelectedPath = null;
-        currentTab.PreviewPath = null;
-        currentTab.BackStack.Clear();
-        ResetPreviewState();
-        HideInput();
-        updatingUi = true;
-        SearchBox.Text = "";
-        updatingUi = false;
-        UpdateSearchVisual();
-        RenderTabs();
-        RenderQuickChips();
-        RenderBreadcrumb();
-        UpdateViewBadge();
-        UpdateNavState();
-        RefreshList();
-        SetStatus("已进入工作区：" + full);
+        var tab = new FileTab { Folder = full, RootFolder = full, Title = title ?? FolderLabel(full), Fresh = false };
+        tabs.Add(tab);
+        activeIndex = tabs.Count - 1;
+        ActivateTab("已进入工作区：" + full);
     }
 
     internal void SetTabRoot(string folder)
     {
-        if (!connected || Active is not { } tab) return;
+        if (!connected) return;
         string full;
         try { full = Path.GetFullPath(folder); }
         catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
@@ -1306,6 +1367,14 @@ public partial class FileDrawer : UserControl
             SetStatus("文件夹不存在或已被移除。", true);
             return;
         }
+        if (Active is not { } tab)
+        {
+            // Zero tabs: choosing a folder creates a new tab instead of silently doing nothing.
+            tabs.Add(new FileTab { Folder = full, RootFolder = full, Title = FolderLabel(full), Fresh = false });
+            activeIndex = tabs.Count - 1;
+            ActivateTab("已打开文件夹：" + full);
+            return;
+        }
         tab.RootFolder = full;
         tab.Folder = full;
         tab.Fresh = false;
@@ -1315,6 +1384,7 @@ public partial class FileDrawer : UserControl
         tab.PreviewPath = null;
         tab.BackStack.Clear();
         ResetPreviewState();
+        NoTabsPanel.Visibility = Visibility.Collapsed;
         updatingUi = true;
         SearchBox.Text = "";
         updatingUi = false;

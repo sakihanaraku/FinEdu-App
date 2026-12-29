@@ -62,9 +62,11 @@ public partial class MainWindow
             if (!tutor && !coach) UpdateOtherHomeExamples();
             SyncHomeContext();
             RefreshHomeContextUI();
+            Round2HomeOnWelcome();
         }
         else
         {
+            Round2HomeHide();
             Composer.HorizontalAlignment = HorizontalAlignment.Stretch;
             Composer.MaxWidth = double.PositiveInfinity;
             Composer.Padding = new Thickness(12, 14, 12, 11);
@@ -521,9 +523,10 @@ public partial class MainWindow
     {
         if (sender is Button { Tag: string prompt } && prompt.Trim().Length > 0)
         {
-            Prompt.Text = prompt;
+            // 3A: a suggestion never replaces an unsent draft; it becomes an explicit prefill choice.
+            OfferPrefill(prompt);
+            RefreshInput();
             Prompt.Focus();
-            Prompt.CaretIndex = Prompt.Text.Length;
         }
     }
 

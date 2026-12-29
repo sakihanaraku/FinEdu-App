@@ -100,7 +100,7 @@ public partial class MainWindow
 
     private void TopBarNewTaskClick(object sender, RoutedEventArgs e) => NewTask(sender, e);
 
-    private void TopBarOpenDrawerClick(object sender, RoutedEventArgs e) => OpenFileDrawer();
+    private void TopBarOpenDrawerClick(object sender, RoutedEventArgs e) => ToggleFileDrawer(sender, e);
 
     private void TopBarSettingsClick(object sender, RoutedEventArgs e) => _ = OpenSettingsAsync();
 

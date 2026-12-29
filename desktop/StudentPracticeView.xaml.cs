@@ -1,9 +1,12 @@
 using System.IO;
 using System.Net.Http;
+using System.Text.Json;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Media;
+using System.Windows.Threading;
 
 namespace FinEduApp;
 
@@ -40,6 +43,12 @@ public partial class StudentPracticeView : UserControl
     private bool bindingRecords;
     private bool editingMeta;
     private bool opened;
+    // 4A: 逐题永久书签（服务端 /round2/bookmarks，targetKind=practice）与从「近期」定位回原题的状态。
+    private readonly Dictionary<(string RecordId, int QuestionNo), string> bookmarkIds = [];
+    private string pendingLocateRecordId = "";
+    private int pendingLocateQuestionNo;
+    private string locateHighlightKey = "";
+    private bool bookmarkBusy;
 
     private ModelInfo[] models = [];
     private ModelInfo? selectedModel;
@@ -57,12 +66,48 @@ public partial class StudentPracticeView : UserControl
     private string? runningJobId;
     private string? runningStage;
     private TextBlock? progressLabel;
+    // True after navigation hid this page while a job is still generating in the background.
+    private bool detached;
+
+    // ---- responsive layout state (compact standby for narrow standalone workbench windows) ----
+    private const double CompactWidth = 560;
+    private bool? compactChrome;
+    private int stageColumns = 4;
+    private int bodyLayoutKey = -1;
+    private Grid? generateRow;
+    private List<StackPanel>? generateFields;
+    private Grid? diagnoseTop;
+    private Border? diagnoseScore;
+    private Border? diagnosePieCard;
+    private Grid? diagnosePieGrid;
+    private FrameworkElement? diagnoseChart;
+    private StackPanel? diagnoseLegend;
+    private readonly List<Action<bool>> masteryLayouts = [];
 
     public event Action? Back;
     /// <summary>Raised when the student wants to continue the conversation in 学习教练.</summary>
     public event Action? CoachRequested;
+    /// <summary>Raised when the student explicitly asks the 学习教练 about one practice question or set.</summary>
+    internal event Action<PracticeCoachReference>? ReferenceRequested;
     /// <summary>Raised when the student wants to read the study archive.</summary>
     public event Action? ArchiveRequested;
+    /// <summary>Raised after a practice-question bookmark is added/removed or a deleted record's bookmarks are invalidated.</summary>
+    internal event Action? BookmarksChanged;
+    /// <summary>Raised when a running background job starts, finishes or resumes (tray tooltip + close prompt).</summary>
+    internal event Action? BackgroundChanged;
+    /// <summary>Raised once per terminal background outcome: (source, title, isError, recordId, stageKey).</summary>
+    internal event Action<string, string, bool, string, string>? TaskCompleted;
+
+    /// <summary>True while this page still has a generation job in flight, visible or in the background.</summary>
+    internal bool IsGenerating => runningStage != null;
+    internal string GeneratingLabel
+    {
+        get
+        {
+            var p = current;
+            return p == null || runningStage == null ? "学生练习" : $"练习 · {p.DisplayTitle}（{StageTitle(runningStage)}）";
+        }
+    }
 
     public StudentPracticeView()
     {
@@ -71,6 +116,30 @@ public partial class StudentPracticeView : UserControl
         ModelSelector.EffortPicked += PickEffort;
         ModelSelector.ResetRequested += ResetModelSelection;
         ModelSelector.RefreshRequested += ReloadModelsAsync;
+        SizeChanged += (_, _) => ApplyResponsiveLayout();
+        Loaded += (_, _) => ApplyResponsiveLayout();
+        StageHost.SizeChanged += (_, _) => ApplyBodyLayout();
+        StageStrip.SizeChanged += (_, _) => ApplyStageColumns();
+    }
+
+    /// <summary>The local (never generated) practice reference payloads for the current account and record.</summary>
+    internal PracticeCoachReferenceSet BuildCoachReference() =>
+        PracticeReferenceBuilder.Build(records, current?.Id);
+
+    private void ReferenceQuestionClick(int number)
+    {
+        if (current is not { } record || number < 1 || number > record.Questions.Count) return;
+        var set = PracticeReferenceBuilder.Build(records, record.Id);
+        var entry = set.Entries.FirstOrDefault(e => e.RecordId == record.Id && !e.IsSummary && e.QuestionNo == number);
+        if (entry != null) ReferenceRequested?.Invoke(entry);
+    }
+
+    private void ReferenceSummaryClick()
+    {
+        if (current is not { } record || record.Questions.Count == 0) return;
+        var set = PracticeReferenceBuilder.Build(records, record.Id);
+        var entry = set.Entries.FirstOrDefault(e => e.RecordId == record.Id && e.IsSummary);
+        if (entry != null) ReferenceRequested?.Invoke(entry);
     }
 
     private static SolidColorBrush Freeze(byte r, byte g, byte b)
@@ -98,6 +167,15 @@ public partial class StudentPracticeView : UserControl
     internal void Open(Backend service, CancellationToken lifetimeToken, string? modelId = null,
         string? effort = null, string? recordId = null)
     {
+        // Coming back to a page whose previous job is still running resumes it in place instead of
+        // discarding the in-flight generation. Results stay in `current` and are saved when they land.
+        if (detached && ReferenceEquals(backend, service) && IsBusy && !token.IsCancellationRequested)
+        {
+            detached = false;
+            opened = true;
+            BackgroundChanged?.Invoke();
+            return;
+        }
         if (opened && ReferenceEquals(backend, service) && store != null && !token.IsCancellationRequested)
         {
             if (recordId is { Length: > 0 })
@@ -114,6 +192,7 @@ public partial class StudentPracticeView : UserControl
                     SetStatus($"已打开「{routed.DisplayTitle}」，内容自动保存在本机。");
                 }
             }
+            _ = RefreshBookmarksAsync();
             return;
         }
         Close();
@@ -141,17 +220,34 @@ public partial class StudentPracticeView : UserControl
             ? "还没有练习记录，点击「新建练习」开始四步闭环。"
             : "已加载本机练习记录，所有内容自动保存在本机。");
         _ = LoadInitialAsync();
+        _ = RefreshBookmarksAsync();
     }
 
-    public void Close()
+    public void Close() => CloseCore(force: false);
+
+    /// <summary>Closes the page and tears down any in-flight job; used when the window itself is exiting.</summary>
+    internal void ForceClose() => CloseCore(force: true);
+
+    private void CloseCore(bool force)
     {
         SaveStore(quiet: true);
-        jobCts?.Cancel();
-        jobCts?.Dispose();
+        if (!force && runningStage != null && !token.IsCancellationRequested)
+        {
+            // Navigation must not cancel an AI generation: keep polling and save the result when it lands.
+            detached = true;
+            opened = false;
+            BackgroundChanged?.Invoke();
+            return;
+        }
+        detached = false;
+        var cts = jobCts;
         jobCts = null;
+        var wasBusy = runningStage != null;
         runningJobId = null;
         runningStage = null;
         linked?.Cancel();
+        cts?.Cancel();
+        cts?.Dispose();
         linked?.Dispose();
         linked = null;
         token = CancellationToken.None;
@@ -164,6 +260,12 @@ public partial class StudentPracticeView : UserControl
         opened = false;
         progressLabel = null;
         StageHost.Children.Clear();
+        bookmarkIds.Clear();
+        pendingLocateRecordId = "";
+        pendingLocateQuestionNo = 0;
+        locateHighlightKey = "";
+        bookmarkBusy = false;
+        if (wasBusy) BackgroundChanged?.Invoke();
     }
 
     private async Task LoadInitialAsync()
@@ -418,6 +520,8 @@ public partial class StudentPracticeView : UserControl
             SetStatus("删除时写入本地文件失败：" + ex.Message, true);
             return;
         }
+        // 删除原练习后立即让服务端书签失效：失效书签只保留位置提示，不再展示已删正文。
+        _ = NotifyPracticeTargetsDeletedAsync(target.Id);
         current = records.FirstOrDefault();
         BindRecords(current?.Id);
         if (current != null)
@@ -543,6 +647,18 @@ public partial class StudentPracticeView : UserControl
     {
         StageHost.Children.Clear();
         progressLabel = null;
+        // Layout references point at elements of the previous stage page; the builders below
+        // register fresh ones for the page they create.
+        generateRow = null;
+        generateFields = null;
+        diagnoseTop = null;
+        diagnoseScore = null;
+        diagnosePieCard = null;
+        diagnosePieGrid = null;
+        diagnoseChart = null;
+        diagnoseLegend = null;
+        masteryLayouts.Clear();
+        bodyLayoutKey = -1;
         if (current == null) return;
         RenderRecordHeader();
         RenderStageStrip();
@@ -578,6 +694,7 @@ public partial class StudentPracticeView : UserControl
         Grid.SetRow(footer, 2);
         root.Children.Add(footer);
         StageHost.Children.Add(root);
+        ApplyBodyLayout();
     }
 
     private string BusyText(string stage) => stage switch
@@ -603,13 +720,20 @@ public partial class StudentPracticeView : UserControl
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.2, GridUnitType.Star) });
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(10) });
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(84) });
-        row.Children.Add(ColumnField(0, "练习范围 / 知识点",
-            InputBox(p.Scope, false, 46, v => p.Scope = v, "练习范围", "PracticeScope", 300)));
-        row.Children.Add(ColumnField(2, "题型",
-            InputBox(p.Format, false, 46, v => p.Format = v, "题型", "PracticeFormat", 300)));
-        row.Children.Add(ColumnField(4, "难度要求",
-            InputBox(p.Difficulty, false, 46, v => p.Difficulty = v, "难度要求", "PracticeDifficulty", 300)));
-        row.Children.Add(ColumnField(6, "题量", CountBox(p)));
+        row.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        var scopeField = ColumnField(0, "练习范围 / 知识点",
+            InputBox(p.Scope, false, 46, v => p.Scope = v, "练习范围", "PracticeScope", 300));
+        var formatField = ColumnField(2, "题型",
+            InputBox(p.Format, false, 46, v => p.Format = v, "题型", "PracticeFormat", 300));
+        var difficultyField = ColumnField(4, "难度要求",
+            InputBox(p.Difficulty, false, 46, v => p.Difficulty = v, "难度要求", "PracticeDifficulty", 300));
+        var countField = ColumnField(6, "题量", CountBox(p));
+        generateRow = row;
+        generateFields = [scopeField, formatField, difficultyField, countField];
+        row.Children.Add(scopeField);
+        row.Children.Add(formatField);
+        row.Children.Add(difficultyField);
+        row.Children.Add(countField);
         panel.Children.Add(row);
         panel.Children.Add(FieldLabel("补充要求（可选）"));
         panel.Children.Add(InputBox(p.Notes, true, 46, v => p.Notes = v, "补充要求", "PracticeNotes", 2000));
@@ -620,7 +744,7 @@ public partial class StudentPracticeView : UserControl
 
         if (p.Questions.Count > 0)
         {
-            stack.Children.Add(Label($"本次练习共 {p.Questions.Count} 题（参考答案已隐藏）", 12, FontWeights.SemiBold)
+            stack.Children.Add(Label($"本次练习共 {p.Questions.Count} 题（参考答案已隐藏）", 12, FontWeights.SemiBold, wrap: true)
                 .WithMargin(2, 4, 0, 6));
             for (var i = 0; i < p.Questions.Count; i++)
                 stack.Children.Add(QuestionCard(p.Questions[i], i, withOptions: true));
@@ -648,7 +772,7 @@ public partial class StudentPracticeView : UserControl
     {
         if (!p.HasQuestions) return EmptyHint("请先在「生成练习」出题，再回到这里作答。");
         var stack = new StackPanel();
-        progressLabel = Label(SubmitProgress(p), 12, FontWeights.SemiBold, Muted).WithMargin(2, 0, 0, 6);
+        progressLabel = Label(SubmitProgress(p), 12, FontWeights.SemiBold, Muted, wrap: true).WithMargin(2, 0, 0, 6);
         stack.Children.Add(progressLabel);
         for (var i = 0; i < p.Questions.Count; i++)
         {
@@ -688,6 +812,39 @@ public partial class StudentPracticeView : UserControl
                 p.Answers[index] = v;
                 UpdateProgress();
             }, $"第 {index + 1} 题作答", $"PracticeAnswer_{q.Id}", 2000));
+            // 第 9 阶段：真实的提示使用记录。提示只是本地题目资料，不调用模型；是否打开提示由学生自愿决定，
+            // 不要求为了统计填写任何额外内容。打开过就记 true（成长反馈显示“使用了提示”），
+            // 未打开按本次作答的界面记录在提交时明确上报 false；旧记录无此字段仍保持未知。
+            bool hintUsed = HintAt(p, index) == true;
+            var hintRow = new WrapPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 2, 0, 0) };
+            var hintButton = ActionButton(hintUsed ? "已使用提示" : "查看提示", false, (_, _) =>
+            {
+                EnsureHint(p, index);
+                p.HintUsed[index] = true;
+                p.Touch();
+                SaveStore(quiet: true);
+                if (ReferenceEquals(p, current) && selectedStage == "submit") RenderStageHost();
+            }, $"PracticeHint_{q.Id}", !hintUsed);
+            hintButton.FontSize = 12;
+            hintRow.Children.Add(hintButton);
+            hintRow.Children.Add(Label(hintUsed ? "已记为使用了提示，不扣分" : "可选：打开后记为使用了提示；没打开只表示没看本应用提示，不代表独立完成", 11.5, foreground: Muted, wrap: true)
+                .WithMargin(8, 8, 0, 0));
+            inner.Children.Add(hintRow);
+            if (hintUsed)
+            {
+                var hintBox = new Border
+                {
+                    Background = PaleAmber, BorderBrush = Line, BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(8), Padding = new Thickness(9, 6, 9, 7),
+                    Margin = new Thickness(0, 5, 0, 0),
+                };
+                AutomationProperties.SetAutomationId(hintBox, $"PracticeHintText_{q.Id}");
+                var hintStack = new StackPanel();
+                hintStack.Children.Add(Label("提示（来自这道题本身，不是评分依据）", 11.5, FontWeights.SemiBold, Amber, wrap: true));
+                hintStack.Children.Add(Label(HintText(q), 12.5, foreground: Ink, wrap: true).WithMargin(0, 3, 0, 0));
+                hintBox.Child = hintStack;
+                inner.Children.Add(hintBox);
+            }
             stack.Children.Add(card);
         }
         return stack;
@@ -707,6 +864,32 @@ public partial class StudentPracticeView : UserControl
     }
 
     private static string AnswerAt(PracticeRecord p, int index) => index < p.Answers.Count ? p.Answers[index] : "";
+
+    private static bool? HintAt(PracticeRecord p, int index) =>
+        index >= 0 && index < p.HintUsed.Count ? p.HintUsed[index] : null;
+
+    private static void EnsureHint(PracticeRecord p, int index)
+    {
+        while (p.HintUsed.Count <= index) p.HintUsed.Add(null);
+    }
+
+    /// <summary>
+    /// 第 9 阶段：作答前可选的本地提示。只按题目元数据（知识点 + 题型）给出解题思路，
+    /// 绝不使用 q.Explanation / q.Answer：两者是完整解析与标准答案，只在提交并诊断后的
+    /// 「诊断结果」里由 ReviewCard 原入口展示。提示是本地生成的，不调用模型。
+    /// </summary>
+    private static string HintText(PracticeQuestion q)
+    {
+        var topic = string.IsNullOrWhiteSpace(q.Knowledge) ? "这道题" : "「" + q.Knowledge.Trim() + "」";
+        var step = (q.Type ?? "").Trim() switch
+        {
+            "choice" => "先把题干中的已知条件逐条圈出来，再逐个检查选项是否满足这些条件；能排除的先排除，不要只凭印象选。",
+            "judge" => "先找题干里决定对错的关键词或条件，再想一想有没有反例，最后判断并写出理由。",
+            "fill" => "先写出已知量和要求的量，回想相关定义或公式，把中间步骤写在草稿上，再填入最终结果并检查。",
+            _ => "先写出已知条件和要求的量，联想相关定义、公式或方法，把解题过程分成几步写在草稿上，再检查一遍。",
+        };
+        return $"关于 {topic} 的思路提示：{step} 这是本地生成的学习提示，不包含标准答案或完整解析；提交并诊断后，可在「诊断结果」查看原参考答案与解析。";
+    }
 
     private static string OptionLetter(string option)
     {
@@ -730,6 +913,8 @@ public partial class StudentPracticeView : UserControl
         top.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(230) });
         top.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(12) });
         top.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        top.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        diagnoseTop = top;
 
         var scoreCard = new Border { Background = PaleTeal, CornerRadius = new CornerRadius(12), Padding = new Thickness(14, 12, 14, 12) };
         AutomationProperties.SetName(scoreCard, $"本次得分 {d.Score} 分");
@@ -740,13 +925,15 @@ public partial class StudentPracticeView : UserControl
         var scoreRow = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center };
         scoreRow.Children.Add(Label(d.Score.ToString("0"), 46, FontWeights.Bold, Teal));
         scoreRow.Children.Add(Label("/ 100", 14, foreground: Muted).WithMargin(4, 0, 0, 12));
-        var scoreDetail = Label($"正确 {d.Correct} · 部分正确 {d.Partial} · 错误 {d.Wrong}", 11.5, foreground: Muted);
+        var scoreDetail = Label($"正确 {d.Correct} · 部分正确 {d.Partial} · 错误 {d.Wrong}", 11.5, foreground: Muted, wrap: true);
         scoreDetail.HorizontalAlignment = HorizontalAlignment.Center;
+        scoreDetail.TextAlignment = TextAlignment.Center;
         scoreStack.Children.Add(scoreCaption);
         scoreStack.Children.Add(scoreRow);
         scoreStack.Children.Add(scoreDetail);
         scoreCard.Child = scoreStack;
         top.Children.Add(scoreCard);
+        diagnoseScore = scoreCard;
 
         var pieCard = new Border
         {
@@ -755,7 +942,10 @@ public partial class StudentPracticeView : UserControl
         };
         AutomationProperties.SetName(pieCard, $"作答分布：正确 {d.Correct} 题，部分正确 {d.Partial} 题，错误 {d.Wrong} 题");
         AutomationProperties.SetAutomationId(pieCard, "PracticePie");
-        var pieRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        var pieGrid = new Grid { VerticalAlignment = VerticalAlignment.Center };
+        pieGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        pieGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        pieGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         var chartHost = new Grid { Width = 168, Height = 168, Margin = new Thickness(0, 0, 16, 0), VerticalAlignment = VerticalAlignment.Center };
         chartHost.Children.Add(new PieChart
         {
@@ -770,11 +960,16 @@ public partial class StudentPracticeView : UserControl
         centerText.Children.Add(centerCaption);
         centerText.Children.Add(centerValue);
         chartHost.Children.Add(centerText);
-        pieRow.Children.Add(chartHost);
+        pieGrid.Children.Add(chartHost);
         var legend = new StackPanel { VerticalAlignment = VerticalAlignment.Center, MinWidth = 170 };
         foreach (var row in d.Distribution) legend.Children.Add(LegendRow(row));
-        pieRow.Children.Add(legend);
-        pieCard.Child = pieRow;
+        Grid.SetColumn(legend, 1);
+        pieGrid.Children.Add(legend);
+        pieCard.Child = pieGrid;
+        diagnosePieCard = pieCard;
+        diagnosePieGrid = pieGrid;
+        diagnoseChart = chartHost;
+        diagnoseLegend = legend;
         Grid.SetColumn(pieCard, 2);
         top.Children.Add(pieCard);
         stack.Children.Add(top);
@@ -803,7 +998,7 @@ public partial class StudentPracticeView : UserControl
         AutomationProperties.SetName(rank, "掌握程度排行");
         AutomationProperties.SetAutomationId(rank, "PracticeMasteryList");
         var rankStack = new StackPanel();
-        rankStack.Children.Add(Label("掌握程度排行（按掌握度从高到低）", 13, FontWeights.SemiBold).WithMargin(0, 0, 0, 8));
+        rankStack.Children.Add(Label("掌握程度排行（按掌握度从高到低）", 13, FontWeights.SemiBold, wrap: true).WithMargin(0, 0, 0, 8));
         for (var i = 0; i < d.Mastery.Count; i++) rankStack.Children.Add(MasteryRow(i + 1, d.Mastery[i]));
         rank.Child = rankStack;
         stack.Children.Add(rank);
@@ -839,40 +1034,83 @@ public partial class StudentPracticeView : UserControl
         return grid;
     }
 
-    private static FrameworkElement MasteryRow(int rank, PracticeMasteryRow row)
+    private FrameworkElement MasteryRow(int rank, PracticeMasteryRow row)
     {
         var grid = new Grid { Margin = new Thickness(0, 0, 0, 7) };
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(26) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(150) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(58) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(74) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(56) });
         var number = Label(rank.ToString("00"), 11.5, FontWeights.SemiBold, Muted).Center();
         var name = new TextBlock
         {
-            Text = row.Knowledge, FontSize = 12.5, Foreground = Ink, TextTrimming = TextTrimming.CharacterEllipsis,
-            VerticalAlignment = VerticalAlignment.Center, ToolTip = row.Knowledge, Margin = new Thickness(0, 0, 8, 0),
+            Text = row.Knowledge, FontSize = 12.5, Foreground = Ink, VerticalAlignment = VerticalAlignment.Center,
+            ToolTip = row.Knowledge,
         };
         var bar = MasteryBar(row.Mastery, LevelColor(row.Level));
         var percent = Label($"{Math.Round(row.Mastery * 100)}%", 12.5, FontWeights.SemiBold, Ink).Center();
         percent.HorizontalAlignment = HorizontalAlignment.Right;
-        percent.Margin = new Thickness(8, 0, 8, 0);
         var level = Badge(row.Level, LevelInk(row.Level), LevelFill(row.Level));
         level.HorizontalAlignment = HorizontalAlignment.Left;
         var detail = Label($"{row.Correct}/{row.Total} 题", 11.5, foreground: Muted).Center();
         detail.HorizontalAlignment = HorizontalAlignment.Right;
-        Grid.SetColumn(name, 1);
-        Grid.SetColumn(bar, 2);
-        Grid.SetColumn(percent, 3);
-        Grid.SetColumn(level, 4);
-        Grid.SetColumn(detail, 5);
         grid.Children.Add(number);
         grid.Children.Add(name);
         grid.Children.Add(bar);
         grid.Children.Add(percent);
         grid.Children.Add(level);
         grid.Children.Add(detail);
+
+        void Layout(bool compact)
+        {
+            grid.ColumnDefinitions.Clear();
+            grid.RowDefinitions.Clear();
+            if (!compact)
+            {
+                // Original single-line layout: 26 + 150 + bar* + 58 + 74 + 56.
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(26) });
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(150) });
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(58) });
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(74) });
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(56) });
+                grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                name.TextWrapping = TextWrapping.NoWrap;
+                name.TextTrimming = TextTrimming.CharacterEllipsis;
+                name.Margin = new Thickness(0, 0, 8, 0);
+                percent.Margin = new Thickness(8, 0, 8, 0);
+                bar.Margin = new Thickness(0, 0, 8, 0);
+                level.Margin = new Thickness(0);
+                detail.Margin = new Thickness(0);
+                Grid.SetRowSpan(name, 1); Grid.SetRowSpan(bar, 1); Grid.SetRowSpan(detail, 1);
+                Place(number, 0, 0, 1); Place(name, 1, 0, 1); Place(bar, 2, 0, 1);
+                Place(percent, 3, 0, 1); Place(level, 4, 0, 1); Place(detail, 5, 0, 1);
+            }
+            else
+            {
+                // Compact: 3 lines per item — rank/name/percent, bar, level/detail — every value stays visible.
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(26) });
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                for (var r = 0; r < 3; r++) grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                name.TextWrapping = TextWrapping.Wrap;
+                name.TextTrimming = TextTrimming.None;
+                name.Margin = new Thickness(0, 0, 6, 0);
+                percent.Margin = new Thickness(4, 0, 0, 0);
+                bar.Margin = new Thickness(0, 5, 0, 0);
+                level.Margin = new Thickness(0, 5, 0, 0);
+                detail.Margin = new Thickness(0, 5, 0, 0);
+                Grid.SetRowSpan(name, 1); Grid.SetRowSpan(bar, 1); Grid.SetRowSpan(detail, 1);
+                Place(number, 0, 0, 1); Place(name, 1, 0, 2); Place(percent, 3, 0, 1);
+                Place(bar, 1, 1, 3); Place(level, 1, 2, 1); Place(detail, 2, 2, 2);
+            }
+        }
+        static void Place(FrameworkElement element, int column, int row, int span)
+        {
+            Grid.SetColumn(element, column);
+            Grid.SetRow(element, row);
+            Grid.SetColumnSpan(element, span);
+        }
+
+        masteryLayouts.Add(Layout);
+        Layout(false);
         return grid;
     }
 
@@ -898,6 +1136,13 @@ public partial class StudentPracticeView : UserControl
             CornerRadius = new CornerRadius(10), Padding = new Thickness(12, 9, 12, 10), Margin = new Thickness(0, 0, 0, 7),
         };
         AutomationProperties.SetAutomationId(card, $"PracticeReview_{q.Id}");
+        if (locateHighlightKey == q.Id + ":" + (index + 1))
+        {
+            card.BorderBrush = SoftTeal;
+            card.BorderThickness = new Thickness(2);
+            card.Background = PaleTeal;
+            AutomationProperties.SetName(card, $"已定位：第 {index + 1} 题");
+        }
         var stack = new StackPanel();
         var head = new WrapPanel { Margin = new Thickness(0, 0, 0, 5) };
         head.Children.Add(Badge(item.VerdictLabel, VerdictInk(item.Verdict), VerdictFill(item.Verdict)));
@@ -905,6 +1150,11 @@ public partial class StudentPracticeView : UserControl
         head.Children.Add(Badge(q.Knowledge, Amber, PaleAmber));
         head.Children.Add(Label($"{item.Score:0.#} / {item.Max:0.#} 分", 12, FontWeights.SemiBold, Muted).WithMargin(0, 0, 8, 0).Center());
         if (item.ErrorType.Length > 0) head.Children.Add(Badge("错因：" + item.ErrorType, Danger, PaleDanger));
+        var reference = ActionButton("引用此题问教练", false, (_, _) => ReferenceQuestionClick(index + 1), $"PracticeReference_{q.Id}");
+        reference.Margin = new Thickness(4, 0, 0, 0);
+        reference.Padding = new Thickness(8, 2, 8, 2);
+        head.Children.Add(reference);
+        head.Children.Add(QuestionBookmarkButton(q, index));
         stack.Children.Add(head);
         stack.Children.Add(new MarkdownView { Text = q.Stem, Compact = true, FontSize = 13.5, Margin = new Thickness(0, 0, 0, 4) });
         stack.Children.Add(AnswerLine("我的作答", item.Answer.Length > 0 ? item.Answer : "（未作答）",
@@ -1012,9 +1262,9 @@ public partial class StudentPracticeView : UserControl
         var box = new StackPanel { Margin = new Thickness(0, 8, 0, 0) };
         if (runningStage == stage)
         {
-            var stopRow = new StackPanel { Orientation = Orientation.Horizontal };
+            var stopRow = new WrapPanel { Orientation = Orientation.Horizontal };
             stopRow.Children.Add(ActionButton("停止本次任务", false, StopRunningClick, "PracticeStop"));
-            stopRow.Children.Add(Label("正在处理中，作答内容会保留；离开页面会自动保存。", 11.5, foreground: Muted).Center());
+            stopRow.Children.Add(Label("正在处理中，作答内容会保留；离开页面会自动保存。", 11.5, foreground: Muted, wrap: true).Center());
             box.Children.Add(stopRow);
             return box;
         }
@@ -1028,12 +1278,13 @@ public partial class StudentPracticeView : UserControl
                     row.Children.Add(ActionButton("开始作答 →", true, (_, _) => SelectStage("submit"), "PracticeToSubmit"));
                     row.Children.Add(ActionButton("重新生成", false, async (_, _) => await RunStageAsync("generate"),
                         "PracticeRegenerate", !IsBusy && HasModel));
+                    row.Children.Add(ActionButton("引用练习问教练", false, (_, _) => ReferenceSummaryClick(), "PracticeReferenceSummary"));
                 }
                 else
                 {
                     row.Children.Add(ActionButton("生成练习", true, async (_, _) => await RunStageAsync("generate"),
                         "PracticeStartGenerate", !IsBusy && HasModel));
-                    row.Children.Add(Label("出题需要一点时间，可以先检查上面的参数。", 11.5, foreground: Muted)
+                    row.Children.Add(Label("出题需要一点时间，可以先检查上面的参数。", 11.5, foreground: Muted, wrap: true)
                         .WithMargin(0, 0, 0, 0).Center());
                 }
                 break;
@@ -1175,6 +1426,7 @@ public partial class StudentPracticeView : UserControl
                         "diagnose" => $"诊断完成，本次得分 {p.Diagnosis?.Score} 分；可把结果交给教练记忆分析。",
                         _ => "已交给教练记忆，教练分析已生成。",
                     });
+                    RaiseTaskCompleted(p, stage, false);
                     return;
                 }
                 if (snapshot.State is "failed" or "cancelled")
@@ -1190,7 +1442,7 @@ public partial class StudentPracticeView : UserControl
         {
             // Stopped manually by the student (not closing the whole window).
             if (ct.IsCancellationRequested || !ReferenceEquals(p, current)) return;
-            Fail(p, stage, "已手动停止本次任务，可调整后重试。");
+            Fail(p, stage, "已手动停止本次任务，可调整后重试。", notify: false);
         }
         catch (Exception ex)
         {
@@ -1200,7 +1452,7 @@ public partial class StudentPracticeView : UserControl
         }
     }
 
-    private void Fail(PracticeRecord p, string stage, string message, bool isError = false)
+    private void Fail(PracticeRecord p, string stage, string message, bool isError = false, bool notify = true)
     {
         p.SetStageError(stage, message);
         FinishRun();
@@ -1208,6 +1460,27 @@ public partial class StudentPracticeView : UserControl
         RefreshRows();
         RenderRecord();
         SetStatus(message, isError);
+        if (notify) RaiseTaskCompleted(p, stage, isError);
+    }
+
+    private void RaiseTaskCompleted(PracticeRecord p, string stage, bool isError)
+    {
+        var title = StageTitle(stage) + (isError ? "未完成" : "已完成");
+        TaskCompleted?.Invoke("practice", title, isError, p.Id, stage);
+        BackgroundChanged?.Invoke();
+    }
+
+    /// <summary>Requests cancellation of the running job (tray "stop tasks and exit").</summary>
+    internal Task CancelBackground()
+    {
+        var service = backend;
+        var jobId = runningJobId;
+        jobCts?.Cancel();
+        if (service != null && jobId is { Length: > 0 } && jobId != "starting")
+        {
+            try { return service.Cancel(jobId, CancellationToken.None); } catch { }
+        }
+        return Task.CompletedTask;
     }
 
     private void FinishRun()
@@ -1225,6 +1498,7 @@ public partial class StudentPracticeView : UserControl
             case "generate":
                 p.Questions = (result.Questions ?? []).Select(ToQuestion).ToList();
                 p.Answers = p.Questions.Select(_ => "").ToList();
+                p.HintUsed = p.Questions.Select(_ => (bool?)null).ToList();
                 p.Diagnosis = null;
                 p.Handoff = null;
                 p.Analysis = "";
@@ -1332,11 +1606,22 @@ public partial class StudentPracticeView : UserControl
         payload["title"] = Fit(p.DisplayTitle, 80);
         payload["subject"] = Fit(p.Subject, 40);
         payload["questions"] = p.Questions.Select(QuestionPayload).ToList();
-        payload["answers"] = p.Questions.Select((q, i) => new Dictionary<string, object>
+        var answers = new List<Dictionary<string, object>>();
+        for (var i = 0; i < p.Questions.Count; i++)
         {
-            ["id"] = q.Id,
-            ["answer"] = Fit(AnswerAt(p, i), 2000),
-        }).ToList();
+            var q = p.Questions[i];
+            // 提交这一刻把本次作答界面的明确观察写下来：打开过提示=true；本次界面未打开=false。
+            // 旧记录/其他入口的既有证据没有这个字段，仍然是“未记录”，不会走到这里被补成 false。
+            EnsureHint(p, i);
+            if (p.HintUsed[i] is null) p.HintUsed[i] = false;
+            answers.Add(new Dictionary<string, object>
+            {
+                ["id"] = q.Id,
+                ["answer"] = Fit(AnswerAt(p, i), 2000),
+                ["hintUsed"] = p.HintUsed[i] == true,
+            });
+        }
+        payload["answers"] = answers;
         return payload;
     }
 
@@ -1360,6 +1645,282 @@ public partial class StudentPracticeView : UserControl
         return payload;
     }
 
+    // ---------------------------------------------------------------- responsive layout
+
+    /// <summary>
+    /// The standalone student workbench can be docked beside the file drawer at ~300 DIP wide.
+    /// Chrome switches once per threshold (never rebuilds forms), while the stage pages re-flow
+    /// inside ApplyBodyLayout based on the real body width. Wide layouts are the original ones.
+    /// </summary>
+    private void ApplyResponsiveLayout()
+    {
+        if (!IsInitialized) return;
+        var width = ActualWidth;
+        if (width <= 0) return;
+        ApplyWelcomeLayout(width);
+        ApplyCreateLayout(width);
+        var compact = width < CompactWidth;
+        if (compactChrome == compact) return;
+        compactChrome = compact;
+
+        HeaderPanel.Orientation = compact ? Orientation.Vertical : Orientation.Horizontal;
+        if (compact)
+        {
+            HeaderSub.VerticalAlignment = VerticalAlignment.Top;
+            HeaderSub.Margin = new Thickness(0, 4, 0, 0);
+        }
+        else
+        {
+            HeaderSub.VerticalAlignment = VerticalAlignment.Bottom;
+            HeaderSub.Margin = new Thickness(12, 0, 0, 6);
+        }
+
+        // Footer: wide = status left + buttons right on one line; compact = wrapping status on top and a
+        // WrapPanel of model/back buttons below so both stay reachable at full size.
+        DockPanel.SetDock(FooterActions, compact ? Dock.Bottom : Dock.Right);
+        FooterActions.Margin = compact ? new Thickness(0, 8, 0, 0) : new Thickness(14, 0, 0, 0);
+        FooterActions.HorizontalAlignment = compact ? HorizontalAlignment.Right : HorizontalAlignment.Stretch;
+        PracticeStatus.TextWrapping = compact ? TextWrapping.Wrap : TextWrapping.NoWrap;
+        PracticeStatus.TextTrimming = compact ? TextTrimming.None : TextTrimming.CharacterEllipsis;
+
+        ApplyRecordLayout(compact);
+    }
+
+    private int welcomeColumns;
+
+    private void ApplyWelcomeLayout(double viewWidth)
+    {
+        var bodyWidth = Math.Max(200, Math.Min(700, viewWidth - 36));
+        if (double.IsNaN(WelcomeBody.Width) || Math.Abs(WelcomeBody.Width - bodyWidth) > 0.5) WelcomeBody.Width = bodyWidth;
+        WelcomeTitle.FontSize = bodyWidth < 440 ? 21 : 25;
+        var columns = bodyWidth < 440 ? 1 : bodyWidth < 688 ? 2 : 4;
+        if (welcomeColumns == columns) return;
+        welcomeColumns = columns;
+        StepsGrid.Rows = (4 + columns - 1) / columns;
+        StepsGrid.Columns = columns;
+        var steps = new[] { StepOne, StepTwo, StepThree, StepFour };
+        for (var i = 0; i < steps.Length; i++)
+        {
+            steps[i].Margin = columns switch
+            {
+                4 => i == 0 ? new Thickness(0, 0, 6, 0) : i == 3 ? new Thickness(6, 0, 0, 0) : new Thickness(6, 0, 6, 0),
+                2 => new Thickness(i % 2 == 0 ? 0 : 4, 0, i % 2 == 0 ? 4 : 0, i < 2 ? 8 : 0),
+                _ => new Thickness(0, 0, 0, i < 3 ? 8 : 0),
+            };
+        }
+    }
+
+    private bool? createStacked;
+
+    private void ApplyCreateLayout(double viewWidth)
+    {
+        var target = Math.Max(200, Math.Min(590, viewWidth - 28));
+        if (double.IsNaN(CreateBody.Width) || Math.Abs(CreateBody.Width - target) > 0.5) CreateBody.Width = target;
+        var stack = target < 400;
+        if (createStacked == stack) return;
+        createStacked = stack;
+        CreateMetaGrid.ColumnDefinitions.Clear();
+        CreateMetaGrid.RowDefinitions.Clear();
+        CreateMetaGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        if (stack)
+        {
+            CreateMetaGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            CreateMetaGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            Grid.SetColumn(CreateSubjectField, 0);
+            Grid.SetRow(CreateSubjectField, 0);
+            CreateSubjectField.Margin = new Thickness(0);
+            Grid.SetColumn(CreateGradeField, 0);
+            Grid.SetRow(CreateGradeField, 1);
+            CreateGradeField.Margin = new Thickness(0, 10, 0, 0);
+        }
+        else
+        {
+            CreateMetaGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            CreateMetaGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(12) });
+            CreateMetaGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            Grid.SetColumn(CreateSubjectField, 0);
+            Grid.SetRow(CreateSubjectField, 0);
+            CreateSubjectField.Margin = new Thickness(0);
+            Grid.SetColumn(CreateGradeField, 2);
+            Grid.SetRow(CreateGradeField, 0);
+            CreateGradeField.Margin = new Thickness(0);
+        }
+    }
+
+    private void ApplyRecordLayout(bool compact)
+    {
+        RecordLayout.ColumnDefinitions.Clear();
+        RecordLayout.RowDefinitions.Clear();
+        if (compact)
+        {
+            // Narrow workbench: record list on top (internally scrolling, capped height) and the whole
+            // record page below; the outer scroller keeps every stage/body/footer control reachable at
+            // small window heights. Widths come from the viewport, so nothing is clipped horizontally.
+            RecordLayout.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            RecordLayout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            RecordLayout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(10) });
+            RecordLayout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            Grid.SetColumn(RecordListPane, 0);
+            Grid.SetRow(RecordListPane, 0);
+            Grid.SetColumn(RecordWorkPane, 0);
+            Grid.SetRow(RecordWorkPane, 2);
+            RecordListPane.MaxHeight = 190;
+            RecordScroll.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
+        }
+        else
+        {
+            // Original 218 / 12 / * split; the stage body keeps its own internal vertical scroll.
+            RecordLayout.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(218) });
+            RecordLayout.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(12) });
+            RecordLayout.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            RecordLayout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+            Grid.SetColumn(RecordListPane, 0);
+            Grid.SetRow(RecordListPane, 0);
+            Grid.SetColumn(RecordWorkPane, 2);
+            Grid.SetRow(RecordWorkPane, 0);
+            RecordListPane.MaxHeight = double.PositiveInfinity;
+            RecordScroll.VerticalScrollBarVisibility = ScrollBarVisibility.Disabled;
+        }
+        RecordMeta.TextWrapping = compact ? TextWrapping.Wrap : TextWrapping.NoWrap;
+        RecordMeta.TextTrimming = compact ? TextTrimming.None : TextTrimming.CharacterEllipsis;
+    }
+
+    private void ApplyStageColumns()
+    {
+        var width = StageStrip.ActualWidth;
+        if (width <= 0) return;
+        // 4 stages stay visible: 4 columns when wide, 2x2 at workbench widths, one column when tiny.
+        var columns = width >= 520 ? 4 : width >= 246 ? 2 : 1;
+        if (columns == stageColumns) return;
+        stageColumns = columns;
+        var factory = new FrameworkElementFactory(typeof(UniformGrid));
+        factory.SetValue(UniformGrid.ColumnsProperty, columns);
+        factory.SetValue(UniformGrid.RowsProperty, (4 + columns - 1) / columns);
+        StageStrip.ItemsPanel = new ItemsPanelTemplate { VisualTree = factory };
+    }
+
+    private void ApplyBodyLayout()
+    {
+        var width = StageHost.ActualWidth;
+        if (width <= 0) return;
+        var generateCompact = width < 520;
+        var diagnoseStacked = width < 640;
+        var pieOuter = diagnoseStacked ? width : width - 242;
+        // 168 chart + 16 gap + 170 legend = 354 needed inside the pie card (its padding/border take 30).
+        var pieStacked = pieOuter < 384;
+        var masteryCompact = width < 560;
+        var key = (generateCompact ? 1 : 0) | (diagnoseStacked ? 2 : 0) | (pieStacked ? 4 : 0) | (masteryCompact ? 8 : 0);
+        if (key == bodyLayoutKey) return;
+        bodyLayoutKey = key;
+        if (generateRow != null) ApplyGenerateLayout(generateCompact);
+        if (diagnoseTop != null || diagnosePieGrid != null) ApplyDiagnoseLayout(diagnoseStacked, pieStacked, masteryCompact);
+    }
+
+    private void ApplyGenerateLayout(bool compact)
+    {
+        var row = generateRow;
+        var fields = generateFields;
+        if (row == null || fields == null) return;
+        row.ColumnDefinitions.Clear();
+        row.RowDefinitions.Clear();
+        if (compact)
+        {
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            for (var i = 0; i < fields.Count; i++)
+            {
+                row.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                Grid.SetColumn(fields[i], 0);
+                Grid.SetRow(fields[i], i);
+                fields[i].Margin = i < fields.Count - 1 ? new Thickness(0, 0, 0, 10) : new Thickness(0);
+            }
+        }
+        else
+        {
+            // Original 1.2* / 10 / 1.2* / 10 / 1.2* / 10 / 84 columns.
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.2, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(10) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.2, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(10) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.2, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(10) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(84) });
+            row.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            var columns = new[] { 0, 2, 4, 6 };
+            for (var i = 0; i < fields.Count && i < columns.Length; i++)
+            {
+                Grid.SetColumn(fields[i], columns[i]);
+                Grid.SetRow(fields[i], 0);
+                fields[i].Margin = new Thickness(0);
+            }
+        }
+    }
+
+    private void ApplyDiagnoseLayout(bool stacked, bool pieStacked, bool masteryCompact)
+    {
+        if (diagnoseTop is { } top && diagnoseScore is { } score && diagnosePieCard is { } pie)
+        {
+            top.ColumnDefinitions.Clear();
+            top.RowDefinitions.Clear();
+            if (stacked)
+            {
+                top.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                top.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                top.RowDefinitions.Add(new RowDefinition { Height = new GridLength(8) });
+                top.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                Grid.SetColumn(score, 0);
+                Grid.SetRow(score, 0);
+                Grid.SetColumn(pie, 0);
+                Grid.SetRow(pie, 2);
+            }
+            else
+            {
+                top.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(230) });
+                top.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(12) });
+                top.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                top.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                Grid.SetColumn(score, 0);
+                Grid.SetRow(score, 0);
+                Grid.SetColumn(pie, 2);
+                Grid.SetRow(pie, 0);
+            }
+        }
+        if (diagnosePieGrid is { } pieGrid && diagnoseChart is { } chart && diagnoseLegend is { } legend)
+        {
+            pieGrid.ColumnDefinitions.Clear();
+            pieGrid.RowDefinitions.Clear();
+            if (pieStacked)
+            {
+                // Chart above a full-width legend when 168 + 170 + padding no longer fits.
+                pieGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                pieGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                pieGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                chart.HorizontalAlignment = HorizontalAlignment.Center;
+                chart.Margin = new Thickness(0, 0, 0, 10);
+                Grid.SetColumn(chart, 0);
+                Grid.SetRow(chart, 0);
+                legend.HorizontalAlignment = HorizontalAlignment.Stretch;
+                legend.MinWidth = 0;
+                Grid.SetColumn(legend, 0);
+                Grid.SetRow(legend, 1);
+            }
+            else
+            {
+                pieGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                pieGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                pieGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                chart.HorizontalAlignment = HorizontalAlignment.Stretch;
+                chart.Margin = new Thickness(0, 0, 16, 0);
+                Grid.SetColumn(chart, 0);
+                Grid.SetRow(chart, 0);
+                legend.HorizontalAlignment = HorizontalAlignment.Stretch;
+                legend.MinWidth = 170;
+                Grid.SetColumn(legend, 1);
+                Grid.SetRow(legend, 0);
+            }
+        }
+        foreach (var apply in masteryLayouts) apply(masteryCompact);
+    }
+
     // ---------------------------------------------------------------- field helpers
 
     private static string Shorten(string text, int max)
@@ -1375,7 +1936,7 @@ public partial class StudentPracticeView : UserControl
             Foreground = foreground ?? Ink, TextWrapping = wrap ? TextWrapping.Wrap : TextWrapping.NoWrap,
         };
 
-    private static TextBlock FieldLabel(string text) => Label(text, 11.5, FontWeights.SemiBold, Muted).WithMargin(0, 5, 0, 3);
+    private static TextBlock FieldLabel(string text) => Label(text, 11.5, FontWeights.SemiBold, Muted, wrap: true).WithMargin(0, 5, 0, 3);
 
     private static Border FormCard() => new()
     {
@@ -1422,7 +1983,7 @@ public partial class StudentPracticeView : UserControl
     private static DockPanel CardHeader(string title)
     {
         var dock = new DockPanel { LastChildFill = true, Margin = new Thickness(0, 0, 0, 4) };
-        dock.Children.Add(Label(title, 12, FontWeights.SemiBold, Teal).Center());
+        dock.Children.Add(Label(title, 12, FontWeights.SemiBold, Teal, wrap: true).Center());
         return dock;
     }
 
@@ -1458,7 +2019,7 @@ public partial class StudentPracticeView : UserControl
         return box;
     }
 
-    private static FrameworkElement ColumnField(int column, string label, TextBox box)
+    private static StackPanel ColumnField(int column, string label, TextBox box)
     {
         var stack = new StackPanel();
         stack.Children.Add(FieldLabel(label));
@@ -1475,12 +2036,24 @@ public partial class StudentPracticeView : UserControl
             CornerRadius = new CornerRadius(10), Padding = new Thickness(12, 9, 12, 10), Margin = new Thickness(0, 0, 0, 7),
         };
         AutomationProperties.SetAutomationId(card, $"PracticeQuestion_{q.Id}");
+        if (locateHighlightKey == q.Id + ":" + (index + 1))
+        {
+            card.BorderBrush = SoftTeal;
+            card.BorderThickness = new Thickness(2);
+            card.Background = PaleTeal;
+            AutomationProperties.SetName(card, $"已定位：第 {index + 1} 题");
+        }
         var stack = new StackPanel();
         var head = new WrapPanel { Margin = new Thickness(0, 0, 0, 5) };
         head.Children.Add(Label($"第 {index + 1} 题", 12.5, FontWeights.SemiBold).WithMargin(0, 0, 8, 0).Center());
         head.Children.Add(Badge(q.TypeLabel, Teal, PaleTeal));
         head.Children.Add(Badge(q.Difficulty, Muted, Mist));
         head.Children.Add(Badge(q.Knowledge, Amber, PaleAmber));
+        var reference = ActionButton("引用此题问教练", false, (_, _) => ReferenceQuestionClick(index + 1), $"PracticeQuestionReference_{q.Id}");
+        reference.Margin = new Thickness(4, 0, 0, 0);
+        reference.Padding = new Thickness(8, 2, 8, 2);
+        head.Children.Add(reference);
+        head.Children.Add(QuestionBookmarkButton(q, index));
         stack.Children.Add(head);
         stack.Children.Add(new MarkdownView { Text = q.Stem, Compact = true, FontSize = 14, Margin = new Thickness(0, 0, 0, 4) });
         if (withOptions)
@@ -1488,6 +2061,177 @@ public partial class StudentPracticeView : UserControl
                 stack.Children.Add(Label(option, 12.5, foreground: Ink, wrap: true).WithMargin(4, 0, 0, 2));
         card.Child = stack;
         return card;
+    }
+
+    // —— 4A 逐题永久书签 + 从「近期」精确定位回原练习原题 ——
+
+    private static string JsonText(JsonElement el, string name) =>
+        el.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() ?? "" : "";
+
+    private static int JsonInt(JsonElement el, string name) =>
+        el.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out var n) ? n : 0;
+
+    private bool QuestionBookmarked(string recordId, int number) => bookmarkIds.ContainsKey((recordId, number));
+
+    private Button QuestionBookmarkButton(PracticeQuestion q, int index)
+    {
+        var recordId = current?.Id ?? "";
+        var number = index + 1;
+        var marked = QuestionBookmarked(recordId, number);
+        var button = ActionButton(marked ? "已书签" : "书签", false, (_, _) => ToggleQuestionBookmark(number), $"PracticeBookmark_{q.Id}");
+        button.Margin = new Thickness(4, 0, 0, 0);
+        button.Padding = new Thickness(8, 2, 8, 2);
+        AutomationProperties.SetName(button, (marked ? "移除书签：" : "书签：") + $"第 {number} 题");
+        return button;
+    }
+
+    /// <summary>从「近期」打开一条练习书签：打开对应练习记录并定位到签下的那道题。</summary>
+    internal bool OpenAt(Backend service, CancellationToken lifetimeToken, string recordId, int questionNo, string? modelId = null, string? effort = null)
+    {
+        if (string.IsNullOrWhiteSpace(recordId) || questionNo < 1) return false;
+        if (!new PracticeStore(service.AccountRoot).Load().Any(p => p.Id == recordId)) return false;
+        locateHighlightKey = "";
+        // Open() 内部的 Close() 会清空 pending 定位，所以先打开记录，再挂上定位。
+        Open(service, lifetimeToken, modelId, effort, recordId);
+        pendingLocateRecordId = recordId;
+        pendingLocateQuestionNo = questionNo;
+        ApplyPendingLocate();
+        return true;
+    }
+
+    private void ApplyPendingLocate()
+    {
+        if (pendingLocateRecordId.Length == 0 || current == null || current.Id != pendingLocateRecordId) return;
+        var number = pendingLocateQuestionNo;
+        pendingLocateRecordId = "";
+        pendingLocateQuestionNo = 0;
+        if (number < 1 || number > current.Questions.Count)
+        {
+            locateHighlightKey = "";
+            SetStatus("原练习中已找不到这道题；书签已失效，不再显示原题内容。", true);
+            return;
+        }
+        var q = current.Questions[number - 1];
+        locateHighlightKey = q.Id + ":" + number;
+        selectedStage = current.HasDiagnosis && (current.Diagnosis?.Items?.Count ?? 0) >= number
+            ? "diagnose"
+            : current.HasQuestions ? "submit" : "generate";
+        SaveStore(quiet: true);
+        BindRecords(current.Id);
+        ShowRecordPanel();
+        RenderRecord();
+        var cardId = (selectedStage == "diagnose" ? "PracticeReview_" : "PracticeQuestion_") + q.Id;
+        Dispatcher.BeginInvoke(new Action(() =>
+        {
+            if (!opened || current == null) return;
+            var card = FindByAutomationId(this, cardId);
+            card?.BringIntoView();
+        }), DispatcherPriority.Loaded);
+    }
+
+    private static FrameworkElement? FindByAutomationId(DependencyObject root, string automationId)
+    {
+        var count = VisualTreeHelper.GetChildrenCount(root);
+        for (var i = 0; i < count; i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            if (child is FrameworkElement fe && AutomationProperties.GetAutomationId(fe) == automationId) return fe;
+            var found = FindByAutomationId(child, automationId);
+            if (found != null) return found;
+        }
+        return null;
+    }
+
+    private async Task RefreshBookmarksAsync()
+    {
+        if (backend == null) return;
+        try
+        {
+            var json = await backend.Round2Request(HttpMethod.Get, "round2/bookmarks", null, CancellationToken.None);
+            bookmarkIds.Clear();
+            if (json.ValueKind == JsonValueKind.Object && json.TryGetProperty("items", out var items) && items.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var it in items.EnumerateArray())
+                {
+                    if (JsonText(it, "targetKind") != "practice" || JsonText(it, "state") != "active") continue;
+                    var no = JsonInt(it, "questionNo");
+                    var id = JsonText(it, "id");
+                    var target = JsonText(it, "targetId");
+                    if (no > 0 && id.Length > 0 && target.Length > 0) bookmarkIds[(target, no)] = id;
+                }
+            }
+            if (opened && IsVisible && current != null && runningStage == null) RenderStageHost();
+        }
+        catch (Exception)
+        {
+            // 书签读取失败不影响练习本身；按钮保持未标记状态，写操作时再提示。
+        }
+    }
+
+    private async void ToggleQuestionBookmark(int number)
+    {
+        if (bookmarkBusy || current == null || backend == null) return;
+        var record = current;
+        if (number < 1 || number > record.Questions.Count) return;
+        var q = record.Questions[number - 1];
+        var key = (record.Id, number);
+        bookmarkBusy = true;
+        try
+        {
+            if (bookmarkIds.TryGetValue(key, out var existing) && existing.Length > 0)
+            {
+                await backend.Round2Request(HttpMethod.Delete, "round2/bookmarks/" + Uri.EscapeDataString(existing), null, CancellationToken.None);
+                bookmarkIds.Remove(key);
+                SetStatus($"已取消第 {number} 题的书签。");
+            }
+            else
+            {
+                var stem = q.Stem ?? "";
+                var preview = stem.Length > 120 ? stem[..120] : stem;
+                var body = new Dictionary<string, object?>
+                {
+                    ["targetKind"] = "practice",
+                    ["targetId"] = record.Id,
+                    ["questionNo"] = number,
+                    ["title"] = record.DisplayTitle,
+                    ["subject"] = record.Subject,
+                    ["topic"] = q.Knowledge,
+                    ["preview"] = preview,
+                    ["positionLabel"] = $"练习第 {number} 题",
+                };
+                var json = await backend.Round2Request(HttpMethod.Post, "round2/bookmarks", body, CancellationToken.None);
+                var id = json.ValueKind == JsonValueKind.Object && json.TryGetProperty("item", out var item) ? JsonText(item, "id") : "";
+                if (id.Length > 0) bookmarkIds[key] = id;
+                SetStatus($"已把第 {number} 题加入书签，可在「近期」里再次定位。");
+            }
+            BookmarksChanged?.Invoke();
+            if (opened && ReferenceEquals(current, record)) RenderStageHost();
+        }
+        catch (Exception ex)
+        {
+            SetStatus("书签操作失败：" + ex.Message, true);
+        }
+        finally
+        {
+            bookmarkBusy = false;
+        }
+    }
+
+    private async Task NotifyPracticeTargetsDeletedAsync(string recordId)
+    {
+        if (backend == null || recordId.Length == 0) return;
+        try
+        {
+            await backend.Round2Request(HttpMethod.Post, "round2/bookmarks/targets/delete",
+                new Dictionary<string, object?> { ["targetKind"] = "practice", ["targetId"] = recordId }, CancellationToken.None);
+        }
+        catch (Exception)
+        {
+            // 服务端不可达时由欢迎区刷新时再对齐；本机已删除的记录不会再被打开。
+        }
+        foreach (var key in bookmarkIds.Keys.Where(k => k.RecordId == recordId).ToList()) bookmarkIds.Remove(key);
+        if (pendingLocateRecordId == recordId) { pendingLocateRecordId = ""; pendingLocateQuestionNo = 0; }
+        BookmarksChanged?.Invoke();
     }
 
     private static FrameworkElement AnswerLine(string title, string text, Brush color)

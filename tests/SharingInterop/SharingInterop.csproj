@@ -7,6 +7,8 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../../desktop/Backend.cs;../../desktop/SharingApi.cs" />
+    <!-- Backend.cs's DTO records now live in real desktop files: include them so the interop
+         harness compiles against the current real desktop types (no test-only stubs). -->
+    <Compile Include="../../desktop/Backend.cs;../../desktop/SharingApi.cs;../../desktop/Backend.Coach.cs;../../desktop/StudioApi.cs" />
   </ItemGroup>
 </Project>

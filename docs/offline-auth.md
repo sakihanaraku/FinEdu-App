@@ -70,7 +70,7 @@ CUDA 版额外构建：`powershell -NoProfile -ExecutionPolicy Bypass -File serv
 - `offline/local/`、`offline/managed/` 分开保存授权；文件名是用户名哈希，内容为 DPAPI 密封的到期时间与已见时间，额外绑定用户名、密码派生材料、账户盐及受管身份。通过同目录临时文件原子替换，不落盘令牌或明文口令。不改变原 profile、学习库解密材料、共享 v1 文件格式。
 - 后端请求前和返回前复核会话；桌面每秒显示剩余时间、每 15 秒复核会话，到期或无法确认时锁定主视图。不能防止有系统权限者恢复旧磁盘快照、篡改程序或直接查看未加密的共享文件和档案；这不是 Windows 文件系统级的多用户隔离。
 
-## 远程 C 端交接
+## 远程 C 服务接入
 
 `backend/offline.py` 中的 `OfflineAuthority` 是本地受信适配器接口，不是接收客户端自报授权的 HTTP 路由。
 

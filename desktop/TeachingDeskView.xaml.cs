@@ -56,6 +56,11 @@ public partial class TeachingDeskView : UserControl
     private bool bindingProjects;
     private bool editingMeta;
     private bool opened;
+    private bool projectDeletePending;
+    // True after navigation hid this page while a job is still generating in the background.
+    private bool detached;
+    // Narrow-window layout (list stacked above the work pane, wrapping rows, vertical forms).
+    private bool compactLayout;
 
     private ModelInfo[] models = [];
     private ModelInfo? selectedModel;
@@ -89,10 +94,30 @@ public partial class TeachingDeskView : UserControl
     internal event Action<string, string, string, DeliveryPackage?>? RecordProgress;
     /// <summary>Raised when text is selected inside a draft Markdown preview (snapshot null on clear/unload).</summary>
     internal event Action<MarkdownView, string, TextSelectionSnapshot?>? PreviewSelectionChanged;
+    /// <summary>Raised when a running background job starts, finishes or resumes (tray tooltip + close prompt).</summary>
+    internal event Action? BackgroundChanged;
+    /// <summary>Raised once per terminal background outcome: (source, title, isError, recordId, stageKey).</summary>
+    internal event Action<string, string, bool, string, string>? TaskCompleted;
 
     internal void ShowStatus(string text, bool isError = false) => SetStatus(text, isError);
 
     public string SelectedStage => selectedStage;
+
+    /// <summary>True while this page still has a generation job in flight, visible or in the background.</summary>
+    internal bool IsGenerating => runningStage != null;
+    private string BackgroundSource => IsStandalone ? (studentMode ? "student-review" : standaloneStage) : "teaching";
+    internal string GeneratingLabel
+    {
+        get
+        {
+            var p = current;
+            if (runningStage == null) return IsStandalone ? StageTitle(standaloneStage) : "教师工作台";
+            var stage = StageTitle(runningStage);
+            return IsStandalone
+                ? $"{stage} · {p?.DisplayTitle ?? "教学任务"}"
+                : $"教学 · {p?.DisplayTitle ?? "教学项目"}（{stage}）";
+        }
+    }
 
     internal bool IsStandalone => standaloneStage.Length > 0;
     internal string StandaloneStage => standaloneStage;
@@ -111,10 +136,17 @@ public partial class TeachingDeskView : UserControl
 
     /// <summary>The student's own 作业点评 workbench: same page, own store file and own wording.</summary>
     private bool StudentReview => IsStandalone && studentMode;
+    private string CurrentDesktopProjectFile => standaloneStage switch
+    {
+        "exercise" => "exercise-generators.json",
+        "review" => studentMode ? "student-review-generators.json" : "review-generators.json",
+        _ => "teaching-projects.json",
+    };
 
     private void ApplyStandaloneChrome()
     {
         if (!IsStandalone) return;
+        UpdateTeacherEntryVisibility();
         StageStrip.Visibility = Visibility.Collapsed;
         WelcomeSteps.Visibility = Visibility.Collapsed;
         CloseButton.Content = studentMode ? "返回今日学习" : "返回备课讨论";
@@ -180,6 +212,10 @@ public partial class TeachingDeskView : UserControl
         ModelSelector.EffortPicked += PickEffort;
         ModelSelector.ResetRequested += ResetModelSelection;
         ModelSelector.RefreshRequested += ReloadModelsAsync;
+        InitializeContextUi();
+        InitializeOutcomeUi();
+        SizeChanged += (_, _) => ApplyResponsiveLayout();
+        Loaded += (_, _) => ApplyResponsiveLayout();
     }
 
     private static SolidColorBrush Freeze(byte r, byte g, byte b)
@@ -230,6 +266,15 @@ public partial class TeachingDeskView : UserControl
         // The same instance serves the teacher's generator and the student's 作业点评 page;
         // re-apply the chrome whenever the account side changes.
         if (IsStandalone && student != studentMode) ConfigureStandalone(standaloneStage, student);
+        // Coming back to a page whose previous job is still running resumes it in place instead of
+        // discarding the in-flight generation. Results stay in `current` and are saved when they land.
+        if (detached && ReferenceEquals(backend, service) && IsBusy && !token.IsCancellationRequested)
+        {
+            detached = false;
+            opened = true;
+            BackgroundChanged?.Invoke();
+            return;
+        }
         // Re-entering while already bound (e.g. clicking another stage radio in the top bar)
         // switches stage without wiping unsaved inputs or restarting model loading.
         if (opened && ReferenceEquals(backend, service) && store != null && !token.IsCancellationRequested)
@@ -243,7 +288,13 @@ public partial class TeachingDeskView : UserControl
                 var routed = projects.FirstOrDefault(p => p.Id == projectId);
                 if (routed != null && !ReferenceEquals(routed, current))
                 {
+                    if (HasPendingOutcomeDraft && outcomeOverlay?.Visibility == Visibility.Visible)
+                    {
+                        SetStatus("当前成果草稿有未保存的修改，请先回到「成果与版本」保存成功后再切换课题。", true);
+                        return;
+                    }
                     current = routed;
+                    ResetContextForProject();
                     reviewFiles.Clear();
                     exerciseDelivery = null;
                     exerciseDeliveryProjectId = "";
@@ -262,21 +313,22 @@ public partial class TeachingDeskView : UserControl
             SelectStage(NormalizeStage(stageKey), notify: false);
             return;
         }
+        if (HasPendingOutcomeDraft && outcomeOverlay?.Visibility == Visibility.Visible)
+        {
+            SetStatus("当前成果草稿有未保存的修改，请先回到「成果与版本」保存成功后再切换页面或账户。", true);
+            return;
+        }
         Close();
         backend = service;
         opened = true;
         linked = CancellationTokenSource.CreateLinkedTokenSource(lifetimeToken);
         token = linked.Token;
-        store = new TeachingStore(service.AccountRoot, standaloneStage switch
-        {
-            "exercise" => "exercise-generators.json",
-            "review" => studentMode ? "student-review-generators.json" : "review-generators.json",
-            _ => "teaching-projects.json",
-        });
+        store = new TeachingStore(service.AccountRoot, CurrentDesktopProjectFile);
         projects = store.Load();
         current = projectId is { Length: > 0 }
             ? projects.FirstOrDefault(p => p.Id == projectId) ?? projects.FirstOrDefault()
             : projects.FirstOrDefault();
+        ResetContextForProject();
         selectedStage = IsStandalone ? standaloneStage : NormalizeStage(stageKey);
         editingMeta = false;
         preferredModelId = modelId ?? "";
@@ -325,29 +377,58 @@ public partial class TeachingDeskView : UserControl
         await RunStageAsync(stageKey, false);
     }
 
-    public void Close()
+    public void Close() => CloseCore(force: false);
+
+    /// <summary>Closes the page and tears down any in-flight job; used when the window itself is exiting.</summary>
+    internal void ForceClose() => CloseCore(force: true);
+
+    private void CloseCore(bool force)
     {
+        // A failed/unsaved outcome draft must never be discarded by a page switch: keep the
+        // overlay, edits and retry state alive. Returning to this page resumes the same editor.
+        if (!force && HasUnsavedOutcomeDraft && outcomeOverlay?.Visibility == Visibility.Visible)
+        {
+            outcomeMessage = "成果草稿有未保存的修改，已保留在当前编辑页；请先在「成果与版本」中保存成功后再离开。";
+            RenderOutcome();
+            NotifyOutcomeChanged();
+            return;
+        }
+        CloseOutcomeNow();
         SaveStore(quiet: true);
-        jobCts?.Cancel();
-        jobCts?.Dispose();
+        if (!force && runningStage != null && !token.IsCancellationRequested)
+        {
+            // Navigation must not cancel an AI generation: keep polling and save the result when it lands.
+            detached = true;
+            opened = false;
+            BackgroundChanged?.Invoke();
+            return;
+        }
+        detached = false;
+        var cts = jobCts;
         jobCts = null;
+        var wasBusy = runningStage != null;
         runningJobId = null;
         runningStage = null;
         liveText = "";
         livePreview = null;
         linked?.Cancel();
+        cts?.Cancel();
+        cts?.Dispose();
         linked?.Dispose();
         linked = null;
         token = CancellationToken.None;
         backend = null;
         store = null;
         current = null;
+        ResetContextForProject();
         projects = [];
         models = [];
         selectedModel = null;
         opened = false;
         reviewFiles.Clear();
         StageHost.Children.Clear();
+        UpdateTeacherEntryVisibility();
+        if (wasBusy) BackgroundChanged?.Invoke();
     }
 
     private async Task LoadInitialAsync(string? autoRunProjectId = null)
@@ -455,8 +536,9 @@ public partial class TeachingDeskView : UserControl
             candidate.BeginAnimation(UIElement.OpacityProperty, null);
             candidate.Visibility = Visibility.Collapsed;
         }
-        if (wasVisible) return;
+        if (wasVisible) { UpdateTeacherEntryVisibility(); return; }
         panel.Visibility = Visibility.Visible;
+        UpdateTeacherEntryVisibility();
         if (IsLoaded && Motion.Enabled) Motion.Enter(panel, 10, Motion.Page);
     }
 
@@ -478,6 +560,7 @@ public partial class TeachingDeskView : UserControl
 
     private void RenderModelHeader()
     {
+        UpdateTeacherEntryVisibility();
         if (IsStandalone)
         {
             HeaderTitle.Text = StageTitle(standaloneStage);
@@ -488,8 +571,142 @@ public partial class TeachingDeskView : UserControl
         }
         HeaderTitle.Text = current != null && ProjectPanel.Visibility == Visibility.Visible
             ? StageTitle(selectedStage) : "教学产出工作台";
-        HeaderSub.Text = current != null && ProjectPanel.Visibility == Visibility.Visible
-            ? StageHeaderSub(selectedStage) : "设计 → 练习 → 点评 · 阶段确认流转";
+            HeaderSub.Text = current != null && ProjectPanel.Visibility == Visibility.Visible
+                ? StageHeaderSub(selectedStage) : "设计 → 练习 → 点评 · 阶段确认流转";
+    }
+
+    // 教学背景与进度 / 成果与版本 belong to the formal teacher three-stage workbench only.
+    // Standalone generators (teacher exercise/review and the student's own review page) never
+    // show these entries; nor do the welcome/create panels or a closed/unbound page.
+    private void UpdateTeacherEntryVisibility()
+    {
+        var show = !IsStandalone && opened && current != null && ProjectPanel.Visibility == Visibility.Visible;
+        var visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        if (TeachingContextButton.Visibility != visibility) TeachingContextButton.Visibility = visibility;
+        if (TeachingOutcomeButton.Visibility != visibility) TeachingOutcomeButton.Visibility = visibility;
+    }
+
+    // 950x660 / 1160x790 with the task sidebar open can leave the workbench only ~300/372 DIPs
+    // wide. Below this breakpoint the project list stacks above the work pane, rows wrap and the
+    // stage page scrolls vertically; wider layouts keep the original three-column design.
+    private const double CompactWidthBreakpoint = 640;
+
+    private void ApplyResponsiveLayout()
+    {
+        var w = ActualWidth;
+        if (double.IsNaN(w) || w <= 0) return;
+        var compact = w < CompactWidthBreakpoint;
+        var changed = compact != compactLayout;
+        compactLayout = compact;
+        if (compact)
+        {
+            HeaderTitle.FontSize = 21;
+            HeaderSub.MaxWidth = Math.Max(120, w - 24);
+            HeaderSub.Margin = new Thickness(0, 2, 0, 6);
+            HeaderSub.VerticalAlignment = VerticalAlignment.Center;
+            TeachingContextButton.Margin = new Thickness(0, 0, 8, 6);
+            TeachingOutcomeButton.Margin = new Thickness(0, 0, 0, 6);
+
+            Grid.SetRow(FooterActions, 1);
+            Grid.SetColumn(FooterActions, 0);
+            Grid.SetColumnSpan(FooterActions, 2);
+            FooterActions.HorizontalAlignment = HorizontalAlignment.Left;
+            FooterActions.Margin = new Thickness(0, 6, 0, 0);
+            Grid.SetColumnSpan(TeachingStatus, 2);
+            TeachingStatus.TextWrapping = TextWrapping.Wrap;
+            TeachingStatus.TextTrimming = TextTrimming.None;
+
+            WelcomeSteps.Columns = 1;
+            WelcomeSteps.Rows = 3;
+
+            CreateSubjectGrid.ColumnDefinitions[1].Width = new GridLength(0);
+            CreateSubjectGrid.ColumnDefinitions[2].Width = new GridLength(0);
+            Grid.SetRow(CreateSubjectLeft, 0); Grid.SetColumn(CreateSubjectLeft, 0); Grid.SetColumnSpan(CreateSubjectLeft, 3);
+            Grid.SetRow(CreateSubjectRight, 1); Grid.SetColumn(CreateSubjectRight, 0); Grid.SetColumnSpan(CreateSubjectRight, 3);
+            CreateSubjectRight.Margin = new Thickness(0, 8, 0, 0);
+            CreateDurationGrid.ColumnDefinitions[0].Width = new GridLength(1, GridUnitType.Star);
+            CreateDurationGrid.ColumnDefinitions[1].Width = new GridLength(0);
+            CreateDurationGrid.ColumnDefinitions[2].Width = new GridLength(0);
+            Grid.SetRow(CreateDurationLeft, 0); Grid.SetColumn(CreateDurationLeft, 0); Grid.SetColumnSpan(CreateDurationLeft, 3);
+            Grid.SetRow(CreateDurationRight, 1); Grid.SetColumn(CreateDurationRight, 0); Grid.SetColumnSpan(CreateDurationRight, 3);
+            CreateDurationRight.Margin = new Thickness(0, 8, 0, 0);
+
+            Grid.SetRow(ProjectListPane, 0); Grid.SetRowSpan(ProjectListPane, 1);
+            Grid.SetColumn(ProjectListPane, 0); Grid.SetColumnSpan(ProjectListPane, 3);
+            ProjectListPane.MaxHeight = 180;
+            ProjectListPane.Margin = new Thickness(0);
+            Grid.SetRow(WorkPane, 2); Grid.SetRowSpan(WorkPane, 1);
+            Grid.SetColumn(WorkPane, 0); Grid.SetColumnSpan(WorkPane, 3);
+            WorkPane.Margin = new Thickness(0, 12, 0, 0);
+
+            ProjectTitleRow.Orientation = Orientation.Vertical;
+            ProjectTitle.TextWrapping = TextWrapping.Wrap;
+            ProjectTitle.TextTrimming = TextTrimming.None;
+            ProjectTitle.MaxWidth = Math.Max(120, w - 70);
+            ProjectMeta.TextWrapping = TextWrapping.Wrap;
+            ProjectMeta.TextTrimming = TextTrimming.None;
+            EditMetaButton.Margin = new Thickness(0, 5, 0, 0);
+            EditMetaButton.HorizontalAlignment = HorizontalAlignment.Left;
+
+            StageStrip.ItemsPanel = (ItemsPanelTemplate)FindResource("StageStripPanelCompact");
+        }
+        else
+        {
+            HeaderTitle.FontSize = 25;
+            HeaderSub.MaxWidth = double.PositiveInfinity;
+            HeaderSub.Margin = new Thickness(12, 0, 0, 6);
+            HeaderSub.VerticalAlignment = VerticalAlignment.Bottom;
+            TeachingContextButton.Margin = new Thickness(18, 0, 0, 0);
+            TeachingOutcomeButton.Margin = new Thickness(8, 0, 0, 0);
+
+            Grid.SetRow(FooterActions, 0);
+            Grid.SetColumn(FooterActions, 1);
+            Grid.SetColumnSpan(FooterActions, 1);
+            FooterActions.HorizontalAlignment = HorizontalAlignment.Right;
+            FooterActions.Margin = new Thickness(14, 0, 0, 0);
+            Grid.SetColumnSpan(TeachingStatus, 1);
+            TeachingStatus.TextWrapping = TextWrapping.NoWrap;
+            TeachingStatus.TextTrimming = TextTrimming.CharacterEllipsis;
+
+            WelcomeSteps.Columns = 0;
+            WelcomeSteps.Rows = 1;
+
+            CreateSubjectGrid.ColumnDefinitions[1].Width = new GridLength(12);
+            CreateSubjectGrid.ColumnDefinitions[2].Width = new GridLength(1, GridUnitType.Star);
+            Grid.SetRow(CreateSubjectLeft, 0); Grid.SetColumn(CreateSubjectLeft, 0); Grid.SetColumnSpan(CreateSubjectLeft, 1);
+            Grid.SetRow(CreateSubjectRight, 0); Grid.SetColumn(CreateSubjectRight, 2); Grid.SetColumnSpan(CreateSubjectRight, 1);
+            CreateSubjectRight.Margin = new Thickness(0);
+            CreateDurationGrid.ColumnDefinitions[0].Width = new GridLength(200);
+            CreateDurationGrid.ColumnDefinitions[1].Width = new GridLength(12);
+            CreateDurationGrid.ColumnDefinitions[2].Width = new GridLength(1, GridUnitType.Star);
+            Grid.SetRow(CreateDurationLeft, 0); Grid.SetColumn(CreateDurationLeft, 0); Grid.SetColumnSpan(CreateDurationLeft, 1);
+            Grid.SetRow(CreateDurationRight, 0); Grid.SetColumn(CreateDurationRight, 2); Grid.SetColumnSpan(CreateDurationRight, 1);
+            CreateDurationRight.Margin = new Thickness(0);
+
+            Grid.SetRow(ProjectListPane, 0); Grid.SetRowSpan(ProjectListPane, 3);
+            Grid.SetColumn(ProjectListPane, 0); Grid.SetColumnSpan(ProjectListPane, 1);
+            ProjectListPane.MaxHeight = double.PositiveInfinity;
+            ProjectListPane.Margin = new Thickness(0);
+            Grid.SetRow(WorkPane, 0); Grid.SetRowSpan(WorkPane, 3);
+            Grid.SetColumn(WorkPane, 2); Grid.SetColumnSpan(WorkPane, 1);
+            WorkPane.Margin = new Thickness(0);
+
+            ProjectTitleRow.Orientation = Orientation.Horizontal;
+            ProjectTitle.TextWrapping = TextWrapping.NoWrap;
+            ProjectTitle.TextTrimming = TextTrimming.CharacterEllipsis;
+            ProjectTitle.MaxWidth = 480;
+            ProjectMeta.TextWrapping = TextWrapping.NoWrap;
+            ProjectMeta.TextTrimming = TextTrimming.CharacterEllipsis;
+            EditMetaButton.Margin = new Thickness(10, 0, 0, 0);
+            EditMetaButton.HorizontalAlignment = HorizontalAlignment.Center;
+
+            StageStrip.ItemsPanel = (ItemsPanelTemplate)FindResource("StageStripPanelWide");
+        }
+        if (changed && current != null && ProjectPanel.Visibility == Visibility.Visible)
+        {
+            // Rebuild rows that switch between columns/wrapping so every control stays reachable.
+            RenderProject();
+        }
     }
 
     private void BindProjects(string? selectedId)
@@ -618,6 +835,7 @@ public partial class TeachingDeskView : UserControl
         created.Touch();
         projects.Insert(0, created);
         current = created;
+        ResetContextForProject();
         store?.Save(projects);
         BindProjects(created.Id);
         ShowProjectPanel();
@@ -636,50 +854,135 @@ public partial class TeachingDeskView : UserControl
         SetStatus("项目已创建。请填写教案参数并生成教学设计；确认教案后会自动带入练习生成。");
     }
 
-    private void DeleteProjectClick(object sender, RoutedEventArgs e)
+    private async void DeleteProjectClick(object sender, RoutedEventArgs e)
     {
         if (current == null || backend == null) return;
-        if (runningStage != null)
+        if (projectDeletePending) return;
+        if (HasPendingOutcomeDraft && outcomeOverlay?.Visibility == Visibility.Visible)
         {
-            SetStatus("请等待当前生成完成或先停止生成，再删除项目。", true);
+            SetStatus("当前成果草稿有未保存的修改，请先保存成功后再删除项目。", true);
+            return;
+        }
+        if (runningStage != null || outcomeBusy || outcomeAdaptPending || outcomeClassifyPending || outcomeCompanionPending)
+        {
+            SetStatus("请等待当前生成或成果操作完成、先停止对应任务，再删除项目。", true);
             return;
         }
         var target = current;
         var noun = RecordNoun;
         var answer = MessageBox.Show(Window.GetWindow(this),
-            $"确定删除{noun}「{target.DisplayTitle}」吗？\n仅删除本机保存的{(IsStandalone ? "表单与草稿" : "三阶段草稿与表单")}，不删除左侧会话历史。",
-            "删除" + noun, MessageBoxButton.YesNo, MessageBoxImage.Warning);
+            $"确定将{noun}「{target.DisplayTitle}」移到回收站吗？\n原项目表单、对应成果、草稿与适配工作稿会一起移入回收站，之后可在回收站恢复；到期后自动彻底删除。仅收藏的快捷入口在项目移入期间失效，独立归档、学习记忆与摘录不受影响；左侧会话历史不会删除。",
+            "移到回收站", MessageBoxButton.YesNo, MessageBoxImage.Warning);
         if (answer != MessageBoxResult.Yes) return;
-        projects.Remove(target);
-        try { store?.Save(projects); }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        var worker = backend;
+        var localStore = store;
+        var localProjects = projects;
+        if (localStore == null || localProjects == null) return;
+        var projectFile = CurrentDesktopProjectFile;
+        projectDeletePending = true;
+        try
         {
-            SetStatus("删除时写入本地文件失败：" + ex.Message, true);
-            return;
+            CloseOutcomeNow();
+            var removedFavorites = 0; var preservedArchives = 0;
+            var trashId = "";
+            try
+            {
+                var round2Projects = await worker.Round2Request(HttpMethod.Get, "round2/teaching/projects", null, CancellationToken.None);
+                var rid = CurrentRound2ProjectId(round2Projects, target.Id);
+                // 没有后端成果的纯本机表单也进入同一回收站，由桌面快照负责恢复；绝不直接永久删。
+                var projectRef = rid.Length > 0 ? rid : target.Id;
+                var moveBody = new Dictionary<string, object?>
+                {
+                    ["title"] = target.DisplayTitle,
+                    ["desktopProject"] = new Dictionary<string, object?>
+                    {
+                        ["kind"] = "desktop-project-v1",
+                        ["file"] = projectFile,
+                        ["project"] = System.Text.Json.JsonSerializer.SerializeToElement(target),
+                    },
+                };
+                var moved = await worker.Round2Request(HttpMethod.Post,
+                    "round2/outcomes/projects/" + Uri.EscapeDataString(projectRef) + "/trash", moveBody, CancellationToken.None);
+                trashId = Str(moved, "trashId");
+                if (trashId.Length == 0) throw new ServiceError("回收站未返回条目编号，原项目未改动，请重试。");
+                int.TryParse(Str(moved, "removedFavorites"), out removedFavorites);
+                int.TryParse(Str(moved, "preservedArchives"), out preservedArchives);
+            }
+            catch (Exception ex) when (ex is ServiceError or HttpRequestException or TaskCanceledException)
+            {
+                if (ReferenceEquals(backend, worker))
+                    SetStatus("删除未完成：" + ex.Message + "；原项目与已有成果仍保留，可稍后重试。", true);
+                return;
+            }
+            // 后端快照已加密入站后，再原子换写本机项目清单；切换当前项目或关闭页面不取消这一步。
+            var index = localProjects.IndexOf(target);
+            if (index >= 0) localProjects.RemoveAt(index);
+            try { localStore.Save(localProjects); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                if (index >= 0) localProjects.Insert(Math.Min(index, localProjects.Count), target);
+                var rollbackOk = false;
+                var rollbackError = "";
+                try
+                {
+                    await worker.Round2Request(HttpMethod.Post,
+                        "round2/trash/" + Uri.EscapeDataString(trashId) + "/restore", null, CancellationToken.None);
+                    rollbackOk = true;
+                }
+                catch (Exception rex) when (rex is ServiceError or HttpRequestException or TaskCanceledException)
+                {
+                    rollbackError = rex.Message;
+                }
+                if (ReferenceEquals(backend, worker))
+                {
+                    SetStatus(rollbackOk
+                        ? "删除未完成：写入本地项目文件失败：" + ex.Message + "；已撤回回收站移入，原项目与对应成果仍保留，可稍后重试。"
+                        : "删除未完成：写入本地项目文件失败：" + ex.Message + "；对应成果暂存于回收站，但自动撤回未完成：" + rollbackError +
+                          "。请在回收站核对并恢复后再试，不要重复新建。", true);
+                }
+                return;
+            }
+            if (!ReferenceEquals(projects, localProjects) || !ReferenceEquals(store, localStore) ||
+                !ReferenceEquals(backend, worker) || !opened) return;
+            var cleanupNote = $" 对应成果已一并移入；仅收藏的快捷入口失效 {removedFavorites} 条，独立归档保留 {preservedArchives} 条。";
+            if (!ReferenceEquals(current, target))
+            {
+                BindProjects(current?.Id);
+                SetStatus($"已将原{noun}「{target.DisplayTitle}」移到回收站，当前查看的项目未受影响。" + cleanupNote);
+                return;
+            }
+            reviewFiles.Clear();
+            current = projects.FirstOrDefault();
+            ResetContextForProject();
+            BindProjects(current?.Id);
+            if (current != null)
+            {
+                ShowProjectPanel();
+                RenderProject();
+                SetStatus($"已将原{noun}「{target.DisplayTitle}」移到回收站，切换到下一条。" + cleanupNote);
+            }
+            else
+            {
+                ShowWelcome();
+                SetStatus($"已将原{noun}「{target.DisplayTitle}」移到回收站，工作台已无其他记录。" + cleanupNote);
+            }
         }
-        reviewFiles.Clear();
-        current = projects.FirstOrDefault();
-        BindProjects(current?.Id);
-        if (current != null)
-        {
-            ShowProjectPanel();
-            RenderProject();
-            SetStatus($"已删除原{noun}，切换到下一条。");
-        }
-        else
-        {
-            ShowWelcome();
-            SetStatus($"已删除全部{noun}。");
-        }
+        finally { projectDeletePending = false; }
     }
 
     private void RefreshClick(object sender, RoutedEventArgs e)
     {
         if (store == null) return;
+        if (HasPendingOutcomeDraft && outcomeOverlay?.Visibility == Visibility.Visible)
+        {
+            SetStatus("成果草稿有未保存的修改，请先回到「成果与版本」保存成功后再刷新列表。", true);
+            return;
+        }
         SaveStore(quiet: true);
         var selectedId = current?.Id;
         projects = store.Load();
         current = selectedId == null ? projects.FirstOrDefault() : projects.FirstOrDefault(p => p.Id == selectedId) ?? projects.FirstOrDefault();
+        ResetContextForProject();
         BindProjects(current?.Id);
         if (current != null)
         {
@@ -698,8 +1001,17 @@ public partial class TeachingDeskView : UserControl
     {
         if (bindingProjects || ProjectList.SelectedItem is not TeachingProject next) return;
         if (ReferenceEquals(current, next)) return;
+        if (HasPendingOutcomeDraft && outcomeOverlay?.Visibility == Visibility.Visible)
+        {
+            bindingProjects = true;
+            try { ProjectList.SelectedItem = current; }
+            finally { bindingProjects = false; }
+            SetStatus("成果草稿有未保存的修改，请先回到「成果与版本」保存成功后再切换课题。", true);
+            return;
+        }
         SaveStore(quiet: true);
         current = next;
+        ResetContextForProject();
         reviewFiles.Clear();
         if (!string.Equals(exerciseDeliveryProjectId, current.Id, StringComparison.Ordinal))
         {
@@ -926,6 +1238,7 @@ public partial class TeachingDeskView : UserControl
             InputBox(p.DesignGoal, true, 46, v => p.DesignGoal = v, "教学目标与重难点", "TeachingDesignGoal"));
         row1.AddRight("活动偏好（如：生活情境导入、小组探究）",
             InputBox(p.DesignActivity, true, 46, v => p.DesignActivity = v, "活动偏好", "TeachingDesignActivity"));
+        row1.SetCompact(compactLayout);
         panel.Children.Add((Grid)row1);
         panel.Children.Add(FieldLabel("参考材料 / 已导入的备课讨论纪要（可选）"));
         panel.Children.Add(InputBox(p.DesignRef, true, 46, v => p.DesignRef = v, "参考材料", "TeachingDesignRef"));
@@ -977,12 +1290,34 @@ public partial class TeachingDeskView : UserControl
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.2, GridUnitType.Star) });
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(10) });
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.35, GridUnitType.Star) });
-        row.Children.Add(ColumnField(0, "练习范围 / 知识点（留空覆盖课题）",
-            InputBox(p.ExerciseScope, false, 46, v => p.ExerciseScope = v, "练习范围", "TeachingExerciseScope")));
-        row.Children.Add(ColumnField(2, "题型与数量",
-            InputBox(p.ExerciseFormat, false, 46, v => p.ExerciseFormat = v, "题型与数量", "TeachingExerciseFormat")));
-        row.Children.Add(ColumnField(4, "难度与易错点要求",
-            InputBox(p.ExerciseDifficulty, false, 46, v => p.ExerciseDifficulty = v, "难度要求", "TeachingExerciseDifficulty")));
+        row.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        row.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        row.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        var scopeField = ColumnField(0, "练习范围 / 知识点（留空覆盖课题）",
+            InputBox(p.ExerciseScope, false, 46, v => p.ExerciseScope = v, "练习范围", "TeachingExerciseScope"));
+        var formatField = ColumnField(2, "题型与数量",
+            InputBox(p.ExerciseFormat, false, 46, v => p.ExerciseFormat = v, "题型与数量", "TeachingExerciseFormat"));
+        var difficultyField = ColumnField(4, "难度与易错点要求",
+            InputBox(p.ExerciseDifficulty, false, 46, v => p.ExerciseDifficulty = v, "难度要求", "TeachingExerciseDifficulty"));
+        row.Children.Add(scopeField);
+        row.Children.Add(formatField);
+        row.Children.Add(difficultyField);
+        if (compactLayout)
+        {
+            row.ColumnDefinitions[0].Width = new GridLength(1, GridUnitType.Star);
+            row.ColumnDefinitions[1].Width = new GridLength(0);
+            row.ColumnDefinitions[2].Width = new GridLength(0);
+            row.ColumnDefinitions[3].Width = new GridLength(0);
+            row.ColumnDefinitions[4].Width = new GridLength(0);
+            var fields = new[] { scopeField, formatField, difficultyField };
+            for (var fi = 0; fi < fields.Length; fi++)
+            {
+                Grid.SetRow(fields[fi], fi);
+                Grid.SetColumn(fields[fi], 0);
+                Grid.SetColumnSpan(fields[fi], 5);
+                fields[fi].Margin = fi == 0 ? new Thickness(0) : new Thickness(0, 8, 0, 0);
+            }
+        }
         panel.Children.Add(row);
 
         if (IsStandalone)
@@ -1034,6 +1369,7 @@ public partial class TeachingDeskView : UserControl
             InputBox(p.ReviewQuestion, true, 58, v => p.ReviewQuestion = v, StudentReview ? "题目与参考答案" : "原题与参考答案", "TeachingReviewQuestion"));
         row1.AddRight(StudentReview ? "点评要求" : "批改要求",
             InputBox(p.ReviewNotes, true, 58, v => p.ReviewNotes = v, StudentReview ? "点评要求" : "批改要求", "TeachingReviewNotes"));
+        row1.SetCompact(compactLayout);
         panel.Children.Add((Grid)row1);
 
         panel.Children.Add(FieldLabel(StudentReview ? "我的作答（可粘贴文字，也可只上传作业照片）" : "学生作答（可粘贴文字，也可只上传作业照片）"));
@@ -1209,9 +1545,9 @@ public partial class TeachingDeskView : UserControl
 
         if (isRunningThis)
         {
-            var stopRow = new StackPanel { Orientation = Orientation.Horizontal };
+            var stopRow = new WrapPanel { Orientation = Orientation.Horizontal };
             stopRow.Children.Add(ActionButton("停止本次生成", false, StopRunningClick, "TeachingStop"));
-            stopRow.Children.Add(Label("正在生成中，表单可继续编辑；离开页面会自动保存当前内容。", 11.5, foreground: Muted).WithMargin(0, 0, 0, 0).Center());
+            stopRow.Children.Add(Label("正在生成中，表单可继续编辑；离开页面会自动保存当前内容。", 11.5, foreground: Muted, wrap: true).WithMargin(0, 0, 0, 0).Center());
             box.Children.Add(stopRow);
             return box;
         }
@@ -1287,7 +1623,7 @@ public partial class TeachingDeskView : UserControl
         }
 
         // No draft yet: single clear primary call-to-action + mode note.
-        var startRow = new StackPanel { Orientation = Orientation.Horizontal };
+        var startRow = new WrapPanel { Orientation = Orientation.Horizontal };
         var label = stageKey switch { "design" => "生成教学设计", "exercise" => "生成练习卷", _ => ReviewStartLabel };
         var id = stageKey switch { "design" => "TeachingStartDesign", "exercise" => "TeachingStartExercise", _ => "TeachingStartReview" };
         var start = ActionButton(label, true, async (_, _) => await RunStageAsync(stageKey, false), id, !IsBusy && HasModel);
@@ -1300,7 +1636,7 @@ public partial class TeachingDeskView : UserControl
                 : p.DesignDraft.Length > 0 ? "已关联本项目教案草稿。" : "尚未生成教案，将按课题直接命题。",
             _ => StudentReview ? "缺少作答时会提示补充，不会凭空点评。" : "缺少学生作答时会提示补充，不会凭空批改。",
         };
-        startRow.Children.Add(Label(hint, 11.5, foreground: Muted).WithMargin(0, 0, 0, 0).Center());
+        startRow.Children.Add(Label(hint, 11.5, foreground: Muted, wrap: true).WithMargin(0, 0, 0, 0).Center());
         box.Children.Add(startRow);
         return box;
     }
@@ -1436,12 +1772,18 @@ public partial class TeachingDeskView : UserControl
             hasAttachments = reviewFiles.Count > 0;
         }
 
+        // 5A–5C：先把教师确认过的课题背景、班级/长期偏好与实际进度带入本次生成请求。
+        // 有效课时/课题背景同时用于原始 prompt 与追加块（同一组有效值，不改任何持久字段），避免两份内容互相矛盾（m11578）。
+        var contextBlock = "";
+        if (!IsStandalone && !ct.IsCancellationRequested) contextBlock = await BuildContextPromptAsync(p, ct);
+        var promptBudget = contextBlock.Length > 0 ? Math.Max(1500, 7800 - contextBlock.Length - 2) : 7800;
         var prompt = stageKey switch
         {
-            "design" => p.BuildDesignPrompt(revise),
-            "exercise" => p.BuildExercisePrompt(revise, IsStandalone ? p.DesignRef : p.DesignDraft),
+            "design" => p.BuildDesignPrompt(revise, IsStandalone ? null : contextEffectiveDurationMin, IsStandalone ? null : contextEffectiveBackground, promptBudget),
+            "exercise" => p.BuildExercisePrompt(revise, IsStandalone ? p.DesignRef : p.DesignDraft, IsStandalone ? null : contextEffectiveBackground, promptBudget),
             _ => studentMode ? p.BuildStudentReviewPrompt(revise, hasAttachments) : p.BuildReviewPrompt(revise, hasAttachments),
         };
+        if (contextBlock.Length > 0) prompt = prompt + "\n\n" + contextBlock;
 
         SetStageError(p, stageKey, "");
         runningStage = stageKey;
@@ -1472,6 +1814,7 @@ public partial class TeachingDeskView : UserControl
                 attachments: attachmentIds.Count > 0 ? attachmentIds : null);
             if (jobToken.IsCancellationRequested) return;
             runningJobId = job.Id;
+            if (!IsStandalone) ConsumeContextTaskSnapshot(p, stageKey);
             liveText = job.Answer ?? "";
             if (attachmentIds.Count > 0) reviewFiles.Clear();
             if (!ct.IsCancellationRequested) RenderStageHost();
@@ -1498,6 +1841,7 @@ public partial class TeachingDeskView : UserControl
                         ? $"{StageTitle(stageKey)}草稿已生成，请审阅内容并确认保存。"
                         : $"{StageTitle(stageKey)}草稿已生成，请审阅内容；确认后可自动进入下一阶段。");
                     RecordProgress?.Invoke(stageKey, p.Id, "completed", null);
+                    RaiseTaskCompleted(p, stageKey, false);
                     if (stageKey == "exercise" && finalText.Trim().Length > 0)
                         _ = BuildExerciseDeliveryAsync(p, job.Id, false);
                     return;
@@ -1515,6 +1859,7 @@ public partial class TeachingDeskView : UserControl
                     if (!ct.IsCancellationRequested) RenderProject();
                     SetStatus(message, snapshot.State == "failed");
                     RecordProgress?.Invoke(stageKey, p.Id, snapshot.State, null);
+                    RaiseTaskCompleted(p, stageKey, snapshot.State == "failed");
                     return;
                 }
 
@@ -1550,7 +1895,28 @@ public partial class TeachingDeskView : UserControl
             RenderProject();
             SetStatus(message, true);
             RecordProgress?.Invoke(stageKey, p.Id, "failed", null);
+            RaiseTaskCompleted(p, stageKey, true);
         }
+    }
+
+    private void RaiseTaskCompleted(TeachingProject p, string stageKey, bool isError)
+    {
+        var title = $"{StageTitle(stageKey)}{(isError ? "未完成" : "已完成")}";
+        TaskCompleted?.Invoke(BackgroundSource, title, isError, p.Id, stageKey);
+        BackgroundChanged?.Invoke();
+    }
+
+    /// <summary>Requests cancellation of the running job (tray "stop tasks and exit").</summary>
+    internal Task CancelBackground()
+    {
+        var service = backend;
+        var jobId = runningJobId;
+        jobCts?.Cancel();
+        if (service != null && jobId is { Length: > 0 } && jobId != "starting")
+        {
+            try { return service.Cancel(jobId, CancellationToken.None); } catch { }
+        }
+        return Task.CompletedTask;
     }
 
     private void FinishRun()
@@ -1797,24 +2163,40 @@ public partial class TeachingDeskView : UserControl
         },
     };
 
-    private static DockPanel CardHeader(string title, params (string Text, RoutedEventHandler Click, string Id, bool Enabled)[] buttons)
+    private FrameworkElement CardHeader(string title, params (string Text, RoutedEventHandler Click, string Id, bool Enabled)[] buttons)
     {
-        var dock = new DockPanel { LastChildFill = true, Margin = new Thickness(0, 0, 0, 4) };
-        var right = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
-        DockPanel.SetDock(right, Dock.Right);
-        foreach (var (text, click, id, enabled) in buttons)
+        Button MakeHeaderButton((string Text, RoutedEventHandler Click, string Id, bool Enabled) item)
         {
+            var (text, click, id, enabled) = item;
             var b = new Button
             {
                 Content = text, Style = (Style)Application.Current.Resources["GhostCompact"],
-                FontSize = 11, Padding = new Thickness(7, 2, 7, 2), Margin = new Thickness(4, 0, 0, 0),
+                FontSize = 11, Padding = new Thickness(7, 2, 7, 2), Margin = new Thickness(4, 0, 0, compactLayout ? 2 : 0),
                 IsEnabled = enabled,
             };
             AutomationProperties.SetName(b, text);
             AutomationProperties.SetAutomationId(b, id);
             b.Click += click;
-            right.Children.Add(b);
+            return b;
         }
+        if (compactLayout)
+        {
+            var stack = new StackPanel { Margin = new Thickness(0, 0, 0, 4) };
+            var titleBlock = Label(title, 12, FontWeights.SemiBold, Teal);
+            titleBlock.TextWrapping = TextWrapping.Wrap;
+            stack.Children.Add(titleBlock);
+            if (buttons.Length > 0)
+            {
+                var buttonRow = new WrapPanel { Margin = new Thickness(0, 4, 0, 0) };
+                foreach (var item in buttons) buttonRow.Children.Add(MakeHeaderButton(item));
+                stack.Children.Add(buttonRow);
+            }
+            return stack;
+        }
+        var dock = new DockPanel { LastChildFill = true, Margin = new Thickness(0, 0, 0, 4) };
+        var right = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+        DockPanel.SetDock(right, Dock.Right);
+        foreach (var item in buttons) right.Children.Add(MakeHeaderButton(item));
         dock.Children.Add(right);
         dock.Children.Add(Label(title, 12, FontWeights.SemiBold, Teal).WithMargin(0, 0, 0, 0).Center());
         return dock;
@@ -1853,27 +2235,59 @@ public partial class TeachingDeskView : UserControl
 
     private sealed class TwoColRow : Grid
     {
+        private readonly StackPanel left = new();
+        private readonly StackPanel right = new();
+        private readonly ColumnDefinition gap;
+        private readonly ColumnDefinition rightColumn;
+
         public TwoColRow(double minHeight)
         {
             ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(10) });
-            ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            gap = new ColumnDefinition { Width = new GridLength(10) };
+            ColumnDefinitions.Add(gap);
+            rightColumn = new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) };
+            ColumnDefinitions.Add(rightColumn);
+            RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         }
         public void AddLeft(string label, TextBox box)
         {
-            var stack = new StackPanel();
-            stack.Children.Add(FieldLabel(label));
-            stack.Children.Add(box);
-            Grid.SetColumn(stack, 0);
-            Children.Add(stack);
+            left.Children.Add(FieldLabel(label));
+            left.Children.Add(box);
+            Grid.SetRow(left, 0);
+            Grid.SetColumn(left, 0);
+            Children.Add(left);
         }
         public void AddRight(string label, TextBox box)
         {
-            var stack = new StackPanel();
-            stack.Children.Add(FieldLabel(label));
-            stack.Children.Add(box);
-            Grid.SetColumn(stack, 2);
-            Children.Add(stack);
+            right.Children.Add(FieldLabel(label));
+            right.Children.Add(box);
+            Grid.SetRow(right, 0);
+            Grid.SetColumn(right, 2);
+            Children.Add(right);
+        }
+        public void SetCompact(bool compact)
+        {
+            if (compact)
+            {
+                gap.Width = new GridLength(0);
+                rightColumn.Width = new GridLength(0);
+                Grid.SetColumnSpan(left, 3);
+                Grid.SetRow(right, 1);
+                Grid.SetColumn(right, 0);
+                Grid.SetColumnSpan(right, 3);
+                right.Margin = new Thickness(0, 8, 0, 0);
+            }
+            else
+            {
+                gap.Width = new GridLength(10);
+                rightColumn.Width = new GridLength(1, GridUnitType.Star);
+                Grid.SetColumnSpan(left, 1);
+                Grid.SetRow(right, 0);
+                Grid.SetColumn(right, 2);
+                Grid.SetColumnSpan(right, 1);
+                right.Margin = new Thickness(0);
+            }
         }
     }
 

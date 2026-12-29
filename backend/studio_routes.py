@@ -58,6 +58,7 @@ def add_studio_routes(
     *,
     body_limit: int = STUDIO_BODY_LIMIT,
     attachments_lookup: Callable[[Request, list[str]], list[dict[str, Any]]] | None = None,
+    delete_hook: Callable[[Request, str, str], Any] | None = None,
 ) -> None:
     """挂载 /studio 路由。``run(fn, *args)`` 允许调用方复用账户的线程池执行阻塞存储调用。"""
     async def call(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
@@ -93,6 +94,9 @@ def add_studio_routes(
 
     @api.delete('/studio/sessions/{sid}')
     async def studio_delete_session(request: Request, sid: str):
+        if delete_hook is not None:
+            # 1B：原桌面删除入口统一先进入第二轮回收站（完整快照 + 旧库软删除），不再物理删除。
+            return await call(delete_hook, request, 'session', sid)
         store = scope(request)
         return await call(store.delete_session, sid)
 
@@ -206,6 +210,8 @@ def add_studio_routes(
     @api.delete('/studio/notebook/entries/{entry_id}')
     async def studio_delete_entry(request: Request, entry_id: str):
         store = _student(scope(request))
+        if delete_hook is not None:
+            return await call(delete_hook, request, 'notebook', entry_id)
         return await call(store.delete_entry, entry_id)
 
     @api.patch('/studio/notebook/entries/{entry_id}/mastery')
