@@ -75,6 +75,7 @@ internal static class Program
             else if (args.Contains("--usage")) Test("usage sits inside the coach composer and below other composers", InlineUsageFollowsComposer);
             else if (args.Contains("--model-position")) Test("model popup follows the pill", ModelPopupPosition);
             else if (args.Contains("--welcome")) Test("welcome book floats gently and honours reduced motion", WelcomeBookFloats);
+            else if (args.Contains("--coach-home")) Test("coach home tabs, states and session updates enter through Motion and snap when animations are off", CoachHomeAnimations);
             else if (args.Contains("--quote")) Test("assistant selection toolbar rises through Motion and dismisses on wheel", LessonQuoteBar);
             else RunAll();
 
@@ -2087,6 +2088,7 @@ internal static class Program
         Test("chat actions menu uses the rounded FinEdu style and keeps its actions", ChatActionsMenuUsesTheme);
         Test("usage sits inside the coach composer and below other composers", InlineUsageFollowsComposer);
         Test("welcome book floats gently and honours reduced motion", WelcomeBookFloats);
+        Test("coach home tabs, states and session updates enter through Motion and snap when animations are off", CoachHomeAnimations);
 
         Test("sharing filters keep displayed results until their replacement arrives", SharingFiltersDoNotFlash);
     }
@@ -3036,6 +3038,131 @@ internal static class Program
         };
         host.Children.Add(view);
         return view;
+    }
+
+    private static void CoachHomeAnimations()
+    {
+        CoachHomeView? view = null;
+        CoachHomeView? quiet = null;
+        try
+        {
+            view = new CoachHomeView();
+            host.Children.Add(view);
+            var loading = (Grid)view.FindName("LoadingPanel")!;
+            var error = (FrameworkElement)view.FindName("ErrorPanel")!;
+            var content = (ScrollViewer)view.FindName("ContentScroll")!;
+            var today = (FrameworkElement)view.FindName("TodayPage")!;
+            var queue = (FrameworkElement)view.FindName("QueuePage")!;
+            var session = (Border)view.FindName("SessionPanel")!;
+            var body = (StackPanel)view.FindName("SessionBody")!;
+            var activeTab = typeof(CoachHomeView).GetField("activeTab", InstanceAny)!;
+            Pump(80);
+
+            loading.Visibility = Visibility.Collapsed;
+            content.Visibility = Visibility.Visible;
+            Pump(30);
+
+            activeTab.SetValue(view, "queue");
+            Invoke(view, "ShowActiveTab", true);
+            Assert(queue.Visibility == Visibility.Visible && today.Visibility == Visibility.Collapsed,
+                "tab switches should update page visibility synchronously");
+            Assert(Observe(() => queue.Opacity is > .05 and < .95, 400), "tab switch should fade the incoming page");
+            Pump(320);
+            Near(queue.Opacity, 1, .01, "tab page settle");
+
+            activeTab.SetValue(view, "today");
+            Invoke(view, "ShowActiveTab", false);
+            Pump(40);
+            Near(today.Opacity, 1, .01, "non-animated tab sync opacity");
+
+            Invoke(view, "ShowError", "读取失败");
+            Assert(error.Visibility == Visibility.Visible && Observe(() => error.Opacity is > .05 and < .95, 400),
+                "error state should enter through Motion");
+            Pump(300);
+
+            Invoke(view, "ShowLoadingState");
+            Assert(loading.Visibility == Visibility.Visible && content.Visibility == Visibility.Collapsed &&
+                   Observe(() => loading.Opacity is > .05 and < .95, 400), "loading state should enter through Motion");
+            Pump(300);
+
+            Invoke(view, "RevealContent");
+            Assert(error.Visibility == Visibility.Collapsed && loading.Visibility == Visibility.Collapsed &&
+                   content.Visibility == Visibility.Visible, "loaded state should replace the loading panel");
+            Assert(Observe(() => content.Opacity is > .05 and < .95, 400), "loaded content should enter through Motion");
+            Pump(320);
+            Near(content.Opacity, 1, .01, "content settle");
+
+            Invoke(view, "BeginSession");
+            Assert(session.Visibility == Visibility.Visible && content.Visibility == Visibility.Collapsed,
+                "session should take over the content area");
+            Assert(Observe(() => session.Opacity is > .05 and < .95, 400), "session panel should enter through Motion");
+            Pump(320);
+            Near(session.Opacity, 1, .01, "session panel settle");
+
+            Invoke(view, "ResetSessionBody"); // first render rides on the panel entrance
+            Invoke(view, "ResetSessionBody"); // later question changes reveal the body
+            body.Children.Add(new Border { Height = 24 });
+            Assert(Observe(() => body.Opacity is > .05 and < .95, 400), "session body replacements should rise in through Motion");
+            Pump(320);
+            Near(body.Opacity, 1, .01, "session body settle");
+
+            Invoke(view, "HideSession");
+            view.Close();
+            host.Children.Remove(view);
+            view = null;
+
+            SetAnimation(false);
+            quiet = new CoachHomeView();
+            host.Children.Add(quiet);
+            var quietLoading = (Grid)quiet.FindName("LoadingPanel")!;
+            var quietError = (FrameworkElement)quiet.FindName("ErrorPanel")!;
+            var quietContent = (ScrollViewer)quiet.FindName("ContentScroll")!;
+            var quietQueue = (FrameworkElement)quiet.FindName("QueuePage")!;
+            var quietSession = (Border)quiet.FindName("SessionPanel")!;
+            var quietBody = (StackPanel)quiet.FindName("SessionBody")!;
+            var quietTab = typeof(CoachHomeView).GetField("activeTab", InstanceAny)!;
+            Pump(60);
+            quietLoading.Visibility = Visibility.Collapsed;
+            quietContent.Visibility = Visibility.Visible;
+            Pump(30);
+
+            quietTab.SetValue(quiet, "queue");
+            Invoke(quiet, "ShowActiveTab", true);
+            Assert(quietQueue.Visibility == Visibility.Visible && !quietQueue.HasAnimatedProperties,
+                "reduced motion should switch tabs without animation");
+            Near(quietQueue.Opacity, 1, .001, "reduced-motion tab opacity");
+
+            Invoke(quiet, "ShowError", "读取失败");
+            Assert(quietError.Visibility == Visibility.Visible && !quietError.HasAnimatedProperties,
+                "reduced motion should show errors without animation");
+            Near(quietError.Opacity, 1, .001, "reduced-motion error opacity");
+
+            Invoke(quiet, "RevealContent");
+            Assert(quietContent.Visibility == Visibility.Visible && !quietContent.HasAnimatedProperties,
+                "reduced motion should show content without animation");
+            Near(quietContent.Opacity, 1, .001, "reduced-motion content opacity");
+
+            Invoke(quiet, "BeginSession");
+            Assert(quietSession.Visibility == Visibility.Visible && !quietSession.HasAnimatedProperties,
+                "reduced motion should show the session without animation");
+            Near(quietSession.Opacity, 1, .001, "reduced-motion session opacity");
+
+            Invoke(quiet, "ResetSessionBody");
+            Invoke(quiet, "ResetSessionBody");
+            quietBody.Children.Add(new Border { Height = 20 });
+            Pump(40);
+            Assert(!quietBody.HasAnimatedProperties && Math.Abs(quietBody.Opacity - 1) < .001,
+                "reduced motion should replace session content without animation");
+            quiet.Close();
+            host.Children.Remove(quiet);
+            quiet = null;
+        }
+        finally
+        {
+            view?.Close();
+            quiet?.Close();
+            SetAnimation(true);
+        }
     }
 
     private static void ModelPopupPosition()

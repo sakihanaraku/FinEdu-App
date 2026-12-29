@@ -2,9 +2,11 @@ using System.IO;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Documents;
 using System.Windows.Media;
 using System.Windows.Shapes;
+using System.Windows.Threading;
 
 namespace FinEduApp;
 
@@ -40,6 +42,8 @@ public partial class CoachHomeView : UserControl
     private string effort = "none";
     private int loadVersion;
     private bool busy;
+    private bool sessionRevealPending;
+    private bool suppressSessionReveal;
 
     private CoachHome? home;
     private CoachQueue? queue;
@@ -125,9 +129,7 @@ public partial class CoachHomeView : UserControl
         busy = false;
         ResetSession();
         HideSession();
-        ErrorPanel.Visibility = Visibility.Collapsed;
-        ContentScroll.Visibility = Visibility.Collapsed;
-        LoadingPanel.Visibility = Visibility.Visible;
+        ShowLoadingState();
         CoachStatus.Text = "";
         _ = LoadAsync(version, initial: true);
     }
@@ -182,12 +184,7 @@ public partial class CoachHomeView : UserControl
     {
         if (service is not { } backend || !Current) return;
         var ct = closed?.Token ?? CancellationToken.None;
-        if (initial)
-        {
-            LoadingPanel.Visibility = Visibility.Visible;
-            ContentScroll.Visibility = Visibility.Collapsed;
-            ErrorPanel.Visibility = Visibility.Collapsed;
-        }
+        if (initial) ShowLoadingState();
         CoachStatus.Text = "正在更新学习计划…";
         try
         {
@@ -206,10 +203,7 @@ public partial class CoachHomeView : UserControl
             history = historyTask.Result;
             forgetting = riskTask.Result;
             retests = retestTask.Result;
-            ErrorPanel.Visibility = Visibility.Collapsed;
-            LoadingPanel.Visibility = Visibility.Collapsed;
-            ContentScroll.Visibility = Visibility.Visible;
-            RenderAll();
+            RevealContent();
         }
         catch (OperationCanceledException) { }
         catch (AuthRequired)
@@ -222,6 +216,23 @@ public partial class CoachHomeView : UserControl
         }
     }
 
+    private void RevealContent()
+    {
+        ErrorPanel.Visibility = Visibility.Collapsed;
+        LoadingPanel.Visibility = Visibility.Collapsed;
+        ContentScroll.Visibility = Visibility.Visible;
+        RenderAll();
+        Motion.Enter(ContentScroll, 7, Motion.Page);
+    }
+
+    private void ShowLoadingState()
+    {
+        ErrorPanel.Visibility = Visibility.Collapsed;
+        ContentScroll.Visibility = Visibility.Collapsed;
+        LoadingPanel.Visibility = Visibility.Visible;
+        Motion.Enter(LoadingPanel, 4, Motion.Reveal);
+    }
+
     private void ShowError(string message)
     {
         LoadingPanel.Visibility = Visibility.Collapsed;
@@ -229,6 +240,7 @@ public partial class CoachHomeView : UserControl
         ErrorPanel.Visibility = Visibility.Visible;
         ErrorText.Text = message;
         CoachStatus.Text = "读取失败";
+        Motion.Enter(ErrorPanel, 5, Motion.Reveal);
     }
 
     private void RefreshClick(object sender, RoutedEventArgs e) => Reload();
@@ -252,13 +264,26 @@ public partial class CoachHomeView : UserControl
     private void TabClick(object sender, RoutedEventArgs e)
     {
         if (sender is not Button { Tag: string tab } || !Current) return;
+        var hadSession = SessionPanel.Visibility == Visibility.Visible;
         ExitSessionInternal(reload: false);
-        activeTab = NormalizeTab(tab);
-        ShowActiveTab();
+        var next = NormalizeTab(tab);
+        var animate = next != activeTab || hadSession;
+        activeTab = next;
+        ShowActiveTab(animate);
         RenderActive();
     }
 
-    private void ShowActiveTab()
+    private FrameworkElement ActivePage() => activeTab switch
+    {
+        "queue" => QueuePage,
+        "graph" => GraphPage,
+        "mastery" => MasteryPage,
+        "risk" => RiskPage,
+        "retest" => RetestPage,
+        _ => TodayPage,
+    };
+
+    private void ShowActiveTab(bool animate = false)
     {
         TodayPage.Visibility = activeTab == "today" ? Visibility.Visible : Visibility.Collapsed;
         QueuePage.Visibility = activeTab == "queue" ? Visibility.Visible : Visibility.Collapsed;
@@ -273,6 +298,7 @@ public partial class CoachHomeView : UserControl
             button.Foreground = active ? TealBrush : InkBrush;
             button.FontWeight = active ? FontWeights.SemiBold : FontWeights.Normal;
         }
+        if (animate) Motion.Enter(ActivePage(), 8, Motion.Page);
     }
 
     private void RenderAll()
@@ -315,7 +341,7 @@ public partial class CoachHomeView : UserControl
             ? $"{home.Greeting}，今天还有 {home.RemainingMinutes} 分钟的学习任务。"
             : home.Headline;
         var percent = home.Total > 0 ? (int)Math.Round(home.Done * 100.0 / home.Total) : 0;
-        TodayProgress.Value = percent;
+        Motion.Move(TodayProgress, RangeBase.ValueProperty, percent, Motion.Page);
         TodayProgressText.Text = $"{percent}%";
         TodayInsight.Text = home.Insight;
         var stats = new List<string>
@@ -560,6 +586,7 @@ public partial class CoachHomeView : UserControl
     {
         if (graph == null) return;
         var subjects = graph.Subjects ?? Array.Empty<CoachGraphSubject>();
+        var previousInfo = GraphSubjectInfo.Visibility == Visibility.Visible ? GraphSubjectInfo.Text : "";
         if (subjects.Length == 0)
         {
             GraphSubjectInfo.Visibility = Visibility.Collapsed;
@@ -584,6 +611,7 @@ public partial class CoachHomeView : UserControl
             }
         }
         GraphSubjectInfo.Visibility = Visibility.Visible;
+        if (GraphSubjectInfo.Text != previousInfo) Motion.Enter(GraphSubjectInfo, 3, Motion.Reveal);
     }
 
     private Button SubjectChip(string label, string subject, int count)
@@ -622,6 +650,7 @@ public partial class CoachHomeView : UserControl
             if (!Current || ct.IsCancellationRequested) return;
             graph = result;
             RenderGraph();
+            Motion.Enter(GraphList, 6, Motion.Page);
         }
         catch (Exception ex) when (ex is ServiceError or AuthRequired)
         {
@@ -689,6 +718,7 @@ public partial class CoachHomeView : UserControl
             var counts = graph.Nodes.GroupBy(n => n.Status).ToDictionary(g => g.Key, g => g.Count());
             var summary = $"已掌握 {counts.GetValueOrDefault("mastered")} · 巩固中 {counts.GetValueOrDefault("learning")} · 薄弱 {counts.GetValueOrDefault("weak")} · 未学 {counts.GetValueOrDefault("new")}";
             GraphDetail.Children.Add(Txt(summary, 12.5, TealBrush, wrap: true, semibold: true, margin: new Thickness(0, 14, 0, 0)));
+            Motion.Enter(GraphDetail, 6, Motion.Page);
             return;
         }
         var focusNode = graph.Nodes.FirstOrDefault(n => n.Name == graph.Focus);
@@ -743,6 +773,7 @@ public partial class CoachHomeView : UserControl
                 () => _ = StartKnowledgeReviewAsync(focusNode.Name), "CoachGraphRecall"));
             GraphDetail.Children.Add(actions);
         }
+        Motion.Enter(GraphDetail, 6, Motion.Page);
     }
 
     private void RenderMastery()
@@ -1082,7 +1113,7 @@ public partial class CoachHomeView : UserControl
         if (service is not { } backend) return;
         SessionTitle.Text = task.Title;
         SessionStatus.Text = "正在读取错题…";
-        SessionBody.Children.Clear();
+        ResetSessionBody();
         try
         {
             var ct = Token;
@@ -1113,7 +1144,7 @@ public partial class CoachHomeView : UserControl
     private void RenderDiagnosticTask(CoachTask task)
     {
         SessionTitle.Text = task.Title;
-        SessionBody.Children.Clear();
+        ResetSessionBody();
         SessionBody.Children.Add(Txt("用几道覆盖基础与常见易错点的题，摸清你的起点。做完后会得到各知识点的掌握度，并写进今天的计划。", 14, InkBrush, wrap: true, lineHeight: 24));
         SessionBody.Children.Add(Txt("共 5 道题，预计 10 分钟；做不出来也可以先填写能确定的部分。", 12.5, MutedBrush, wrap: true, margin: new Thickness(0, 8, 0, 0)));
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 16, 0, 0) };
@@ -1124,7 +1155,7 @@ public partial class CoachHomeView : UserControl
     private void RenderLearnTask(CoachTask task)
     {
         SessionTitle.Text = task.Title;
-        SessionBody.Children.Clear();
+        ResetSessionBody();
         var node = graph?.Nodes.FirstOrDefault(n => n.Name == task.Knowledge);
         var head = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 8) };
         head.Children.Add(Chip("学习新知", "#E4F2EF", "#006C63"));
@@ -1265,7 +1296,7 @@ public partial class CoachHomeView : UserControl
     private void RenderReviewCard(CoachQueueItem item, bool guided)
     {
         SessionTitle.Text = "复习错题";
-        SessionBody.Children.Clear();
+        ResetSessionBody();
 
         var head = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 8) };
         head.Children.Add(Chip(item.Knowledge, "#E4F2EF", "#006C63"));
@@ -1310,7 +1341,7 @@ public partial class CoachHomeView : UserControl
     private void RenderKnowledgeRecall(CoachQueueItem item, bool guided)
     {
         SessionTitle.Text = "无提示回忆";
-        SessionBody.Children.Clear();
+        ResetSessionBody();
 
         var head = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 8) };
         head.Children.Add(Chip("知识点", "#E4F2EF", "#006C63"));
@@ -1424,7 +1455,7 @@ public partial class CoachHomeView : UserControl
     private void RenderReviewDoneScreen(CoachReviewResult result)
     {
         SessionTitle.Text = "复习已记录";
-        SessionBody.Children.Clear();
+        ResetSessionBody();
         var card = new Border
         {
             Background = ChipBrush, CornerRadius = new CornerRadius(10), Padding = new Thickness(16, 12, 16, 14),
@@ -1459,7 +1490,7 @@ public partial class CoachHomeView : UserControl
         SessionTitle.Text = "错题变式训练";
         SessionProgress.Text = "";
         SessionStatus.Text = "正在生成同类变式题…";
-        SessionBody.Children.Clear();
+        ResetSessionBody();
         try
         {
             var ct = Token;
@@ -1488,7 +1519,7 @@ public partial class CoachHomeView : UserControl
         catch (Exception ex) when (ex is ServiceError or AuthRequired)
         {
             SessionStatus.Text = ex.Message;
-            SessionBody.Children.Clear();
+            ResetSessionBody();
             var actions = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 12, 0, 0) };
             actions.Children.Add(Btn("返回", "SecondaryCompact", () => ExitSession(activeTab)));
             SessionBody.Children.Add(actions);
@@ -1509,7 +1540,7 @@ public partial class CoachHomeView : UserControl
             _ => "",
         };
         SessionProgress.Text = $"{variantSession.Knowledge} · 第 {variantIndex + 1}/{items.Length} 题 · 约 {variantSession.Minutes} 分钟{sourceTag}";
-        SessionBody.Children.Clear();
+        ResetSessionBody();
         SessionBody.Children.Add(QuestionHeader(item));
         var stored = variantAnswers.GetValueOrDefault(item.Id);
         var controls = BuildAnswerControls(item, stored);
@@ -1577,7 +1608,7 @@ public partial class CoachHomeView : UserControl
     {
         SessionTitle.Text = "变式训练结果";
         SessionProgress.Text = $"{result.Knowledge} · {result.Correct}/{result.Total} 题正确 · {result.Score}%";
-        SessionBody.Children.Clear();
+        ResetSessionBody();
         SessionBody.Children.Add(ResultSummaryCard(result.Summary, result.Mastery));
         foreach (var item in result.Results)
             SessionBody.Children.Add(ResultItemCard(item));
@@ -1617,7 +1648,7 @@ public partial class CoachHomeView : UserControl
         SessionTitle.Text = diagnostic ? "入门诊断" : "阶段性能力复测";
         SessionProgress.Text = "";
         SessionStatus.Text = "正在按知识点抽题…";
-        SessionBody.Children.Clear();
+        ResetSessionBody();
         try
         {
             var ct = Token;
@@ -1632,7 +1663,7 @@ public partial class CoachHomeView : UserControl
         catch (Exception ex) when (ex is ServiceError or AuthRequired)
         {
             SessionStatus.Text = ex.Message;
-            SessionBody.Children.Clear();
+            ResetSessionBody();
             SessionBody.Children.Add(Btn("返回", "SecondaryCompact", () => ExitSession(activeTab)));
         }
         catch (OperationCanceledException) { }
@@ -1645,7 +1676,7 @@ public partial class CoachHomeView : UserControl
         var item = items[retestIndex];
         SessionTitle.Text = retestSession.Title;
         SessionProgress.Text = $"第 {retestIndex + 1}/{items.Length} 题 · 知识点：{item.Knowledge}";
-        SessionBody.Children.Clear();
+        ResetSessionBody();
         SessionBody.Children.Add(QuestionHeader(item));
         var stored = retestAnswers.GetValueOrDefault(item.Id);
         var controls = BuildAnswerControls(item, stored);
@@ -1722,7 +1753,7 @@ public partial class CoachHomeView : UserControl
     {
         SessionTitle.Text = guidedDiagnostic ? "入门诊断结果" : "阶段复测结果";
         SessionProgress.Text = $"{result.Correct}/{result.Total} 题正确 · {result.Score}%";
-        SessionBody.Children.Clear();
+        ResetSessionBody();
         var summaryCard = new Border
         {
             Background = ChipBrush, CornerRadius = new CornerRadius(10), Padding = new Thickness(16, 12, 16, 14),
@@ -1774,7 +1805,7 @@ public partial class CoachHomeView : UserControl
         SessionTitle.Text = task.Title;
         SessionProgress.Text = "";
         SessionStatus.Text = "正在按遗忘曲线出题…";
-        SessionBody.Children.Clear();
+        ResetSessionBody();
         try
         {
             var ct = Token;
@@ -1789,7 +1820,7 @@ public partial class CoachHomeView : UserControl
         catch (Exception ex) when (ex is ServiceError or AuthRequired)
         {
             SessionStatus.Text = ex.Message;
-            SessionBody.Children.Clear();
+            ResetSessionBody();
             var actions = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 12, 0, 0) };
             if (flow == SessionFlow.Guided)
             {
@@ -1811,7 +1842,7 @@ public partial class CoachHomeView : UserControl
         var item = items[dailyIndex];
         SessionTitle.Text = dailySession.Title;
         SessionProgress.Text = $"第 {dailyIndex + 1}/{items.Length} 题 · 知识点：{item.Knowledge} · 约 {dailySession.Minutes} 分钟";
-        SessionBody.Children.Clear();
+        ResetSessionBody();
         if (dailyIndex == 0)
         {
             if (dailySession.Scope.Length > 0)
@@ -1888,7 +1919,7 @@ public partial class CoachHomeView : UserControl
     {
         SessionTitle.Text = "今日遗忘复习结果";
         SessionProgress.Text = $"{result.Correct}/{result.Total} 题正确 · {result.Score}%";
-        SessionBody.Children.Clear();
+        ResetSessionBody();
         var summaryCard = new Border
         {
             Background = ChipBrush, CornerRadius = new CornerRadius(10), Padding = new Thickness(16, 12, 16, 14),
@@ -2225,8 +2256,32 @@ public partial class CoachHomeView : UserControl
         SessionPanel.Visibility = Visibility.Visible;
         ContentScroll.Visibility = Visibility.Collapsed;
         SessionStatus.Text = "";
+        suppressSessionReveal = true;
         SessionBody.Children.Clear();
         SessionScroll.ScrollToTop();
+        Motion.Enter(SessionPanel, 10, Motion.Page);
+    }
+
+    /// <summary>
+    /// Clears the session body and reveals the replacement content once layout catches up. The
+    /// first render after <see cref="BeginSession"/> is covered by the panel entrance itself.
+    /// </summary>
+    private void ResetSessionBody()
+    {
+        SessionBody.Children.Clear();
+        if (suppressSessionReveal)
+        {
+            suppressSessionReveal = false;
+            return;
+        }
+        if (sessionRevealPending || !Motion.Enabled || !IsLoaded || SessionPanel.Visibility != Visibility.Visible) return;
+        sessionRevealPending = true;
+        Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
+        {
+            sessionRevealPending = false;
+            if (!IsLoaded || SessionPanel.Visibility != Visibility.Visible || SessionBody.Children.Count == 0) return;
+            Motion.Enter(SessionBody, 7, Motion.Page);
+        }));
     }
 
     private void ResetSession()
@@ -2257,6 +2312,7 @@ public partial class CoachHomeView : UserControl
     private void HideSession()
     {
         SessionPanel.Visibility = Visibility.Collapsed;
+        suppressSessionReveal = false;
         SessionBody.Children.Clear();
         SessionTitle.Text = "";
         SessionProgress.Text = "";
@@ -2289,7 +2345,7 @@ public partial class CoachHomeView : UserControl
     {
         SessionTitle.Text = "今天的学习完成了";
         SessionProgress.Text = home != null ? $"{home.Done}/{home.Total} 项任务" : "";
-        SessionBody.Children.Clear();
+        ResetSessionBody();
         var card = new Border
         {
             Background = ChipBrush, CornerRadius = new CornerRadius(10), Padding = new Thickness(16, 12, 16, 14),

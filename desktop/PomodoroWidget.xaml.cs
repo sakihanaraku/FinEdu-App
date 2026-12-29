@@ -32,6 +32,9 @@ public partial class PomodoroWidget : UserControl
     private bool expanded = true;
     private bool feedbackIsError;
     private string feedback = "";
+    private PomodoroPhase shownPhase = PomodoroPhase.Focus;
+    private string shownCycle = "";
+    private string shownFeedback = "";
     private bool dragging;
     private Point dragOffset;
 
@@ -54,6 +57,9 @@ public partial class PomodoroWidget : UserControl
         clock = new PomodoroClock(settings);
         feedback = "";
         feedbackIsError = false;
+        shownPhase = clock.Phase;
+        shownCycle = clock.Cycle.Name;
+        shownFeedback = "";
         Render();
     }
 
@@ -68,7 +74,13 @@ public partial class PomodoroWidget : UserControl
         else
         {
             Render();
-            Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(ClampToParent));
+            // Clamp after layout, then let the card rise into place with the shared page rhythm.
+            Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
+            {
+                if (Visibility != Visibility.Visible) return;
+                ClampToParent();
+                Motion.Enter(this, 9, Motion.Page);
+            }));
         }
     }
 
@@ -261,12 +273,28 @@ public partial class PomodoroWidget : UserControl
     {
         var cycle = clock.Cycle;
         var editable = !clock.IsRunning;
+        var phaseChanged = clock.Phase != shownPhase;
+        shownPhase = clock.Phase;
+        var cycleChanged = shownCycle.Length > 0 && shownCycle != cycle.Name;
+        shownCycle = cycle.Name;
         var timeText = PomodoroClock.Format(clock.Remaining);
         TimeText.Text = timeText;
         CompactTimeText.Text = timeText;
         AutomationProperties.SetName(TimeText, timeText);
         PhaseLabel.Text = clock.IsRunning ? PhaseName(clock.Phase) + "中" : PhaseName(clock.Phase);
-        ProgressBar.Value = clock.Progress * 100;
+        if (phaseChanged)
+        {
+            // A new phase starts from empty: snap the bar instead of rewinding it backwards.
+            ProgressBar.BeginAnimation(RangeBase.ValueProperty, null);
+            ProgressBar.Value = clock.Progress * 100;
+            Motion.Enter(expanded ? TimeText : CompactTimeText, 5, Motion.Page);
+            Motion.Enter(PhaseLabel, 3, Motion.Reveal);
+        }
+        else
+        {
+            // Ease the bar between timer ticks so the countdown glides instead of stepping.
+            Motion.Move(ProgressBar, RangeBase.ValueProperty, clock.Progress * 100, 220);
+        }
 
         MinutesBox.IsEnabled = editable;
         MinusButton.IsEnabled = editable;
@@ -290,6 +318,7 @@ public partial class PomodoroWidget : UserControl
         var cycleText = $"推荐休息（{cycle.Name}）：短休 {cycle.ShortBreakMinutes} 分 · 每 {cycle.FocusesPerLongBreak} 个专注后长休 {cycle.LongBreakMinutes} 分";
         CycleHint.Text = cycleText;
         AutomationProperties.SetName(CycleHint, cycleText);
+        if (cycleChanged) Motion.Enter(CycleHint, 3, Motion.Reveal);
 
         StartPauseButton.Content = clock.IsRunning
             ? "暂停"
@@ -301,11 +330,16 @@ public partial class PomodoroWidget : UserControl
 
     private void RenderFeedback()
     {
+        var changed = shownFeedback != feedback || (feedback.Length > 0 && FeedbackText.Visibility != Visibility.Visible);
+        shownFeedback = feedback;
         FeedbackText.Text = feedback;
         FeedbackText.Foreground = feedbackIsError
             ? new SolidColorBrush(Color.FromRgb(0xAB, 0x39, 0x1F))
             : new SolidColorBrush(Color.FromRgb(0x00, 0x6C, 0x63));
-        FeedbackText.Visibility = feedback.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        var visible = feedback.Length > 0;
+        FeedbackText.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+        // Only animate new messages; the 200 ms timer re-renders the same text dozens of times.
+        if (changed && visible) Motion.Enter(FeedbackText, 3, Motion.Reveal);
     }
 
     private void CollapseClick(object sender, RoutedEventArgs e)
@@ -314,6 +348,8 @@ public partial class PomodoroWidget : UserControl
         BodyPanel.Visibility = expanded ? Visibility.Visible : Visibility.Collapsed;
         CompactTimeText.Visibility = expanded ? Visibility.Collapsed : Visibility.Visible;
         CollapseButton.Content = expanded ? "\uE70E" : "\uE70D";
+        if (expanded) Motion.Enter(BodyPanel, 7, Motion.Page);
+        else Motion.Enter(CompactTimeText, 0, Motion.Reveal);
         Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(ClampToParent));
     }
 

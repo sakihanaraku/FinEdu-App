@@ -49,6 +49,7 @@ internal static class Program
             Test("cycle tiers map every focus minute to fixed breaks", CycleChecks);
             Test("clock starts in focus, derives breaks from focus minutes and auto-cycles", ClockChecks);
             Test("widget only starts from focus, recommends breaks, locks minutes while running", WidgetChecks);
+            Test("widget animations honour motion and snap when animations are off", WidgetMotionChecks);
             Test("widget press-drag releases mouse capture on every exit path", PressDragChecks);
             Test("settings general page Pomodoro toggle persists and raises event", SettingsWindowChecks);
             Test("main window in-app overlay, close button and app menu stay in sync", MainWindowOverlayChecks);
@@ -276,6 +277,140 @@ internal static class Program
         shell.Content = null;
     }
 
+    private static void WidgetMotionChecks()
+    {
+        new PomodoroSettings(true, 25).Save();
+        var oldLeft = shell.Left;
+        var oldTop = shell.Top;
+        var oldOpacity = shell.Opacity;
+        // Off-screen windows stop receiving regular render ticks; borrow the same visible sliver
+        // approach MotionChecks uses so the timelines can be observed mid-flight.
+        shell.Left = SystemParameters.WorkArea.Right - 8;
+        shell.Top = SystemParameters.WorkArea.Bottom - 8;
+        shell.Opacity = 0.02;
+        try
+        {
+            Motion.AnimationOverride = true;
+            Pump(60);
+            var host = new Canvas { Width = 960, Height = 680 };
+            var widget = new PomodoroWidget();
+            host.Children.Add(widget);
+            shell.Content = host;
+            Canvas.SetLeft(widget, 40);
+            Canvas.SetTop(widget, 70);
+            widget.Configure(new PomodoroSettings(true, 25));
+            widget.Visibility = Visibility.Collapsed;
+            host.Measure(new Size(960, 680));
+            host.Arrange(new Rect(0, 0, 960, 680));
+            Pump(40);
+
+            widget.SetFloatingVisible(true);
+            Assert(Observe(() => widget.Opacity is > .05 and < .95, 300), "showing the card should fade it in through Motion");
+            Pump(320);
+            Near(widget.Opacity, 1, .01, "card entrance settle");
+
+            var body = (StackPanel)widget.FindName("BodyPanel");
+            var compact = (TextBlock)widget.FindName("CompactTimeText");
+            var feedback = (TextBlock)widget.FindName("FeedbackText");
+            var time = (TextBlock)widget.FindName("TimeText");
+            var phase = (TextBlock)widget.FindName("PhaseLabel");
+            var cycle = (TextBlock)widget.FindName("CycleHint");
+            var progress = (ProgressBar)widget.FindName("ProgressBar");
+            var box = (TextBox)widget.FindName("MinutesBox");
+
+            Click(widget, "CollapseButton");
+            Assert(compact.Visibility == Visibility.Visible && Observe(() => compact.Opacity is > .05 and < .95, 200),
+                "collapsing should fade the compact readout in");
+            Pump(260);
+            Click(widget, "CollapseButton");
+            Assert(body.Visibility == Visibility.Visible && Observe(() => body.Opacity is > .05 and < .95, 200),
+                "expanding should rise the body panel in");
+            Pump(280);
+
+            box.Text = "999";
+            box.RaiseEvent(new RoutedEventArgs(TextBox.LostFocusEvent));
+            Assert(feedback.Visibility == Visibility.Visible && Observe(() => feedback.Opacity is > .05 and < .95, 200),
+                "new feedback should enter through Motion");
+            Pump(260);
+
+            Click(widget, "StartPauseButton");
+            widget.AdvanceForTesting(TimeSpan.FromMilliseconds(250));
+            Assert(progress.HasAnimatedProperties, "progress should ease between timer ticks");
+            widget.AdvanceForTesting(TimeSpan.FromMinutes(25) - TimeSpan.FromMilliseconds(250));
+            Assert(time.Text == "05:00" && phase.Text.Contains("短休息"), $"expected the first short break, got {time.Text}/{phase.Text}");
+            Assert(Observe(() => time.Opacity is > .05 and < .95, 200) || Observe(() => phase.Opacity is > .05 and < .95, 200),
+                "phase change should animate the time and phase label");
+            Assert(Observe(() => feedback.Opacity is > .05 and < .95, 200), "phase reminder should re-enter through Motion");
+            Pump(300);
+
+            Click(widget, "StartPauseButton");
+            box.Text = "45";
+            box.RaiseEvent(new RoutedEventArgs(TextBox.LostFocusEvent));
+            Assert(cycle.Text.Contains("短休 10 分") && Observe(() => cycle.Opacity is > .05 and < .95, 200),
+                "changing the recommended tier should animate the cycle hint");
+            Pump(280);
+            widget.Shutdown();
+            shell.Content = null;
+
+            // Reduced motion: fresh widget jumps straight to every resting state.
+            Motion.AnimationOverride = false;
+            var quietHost = new Canvas { Width = 960, Height = 680 };
+            var quiet = new PomodoroWidget();
+            quietHost.Children.Add(quiet);
+            shell.Content = quietHost;
+            Canvas.SetLeft(quiet, 40);
+            Canvas.SetTop(quiet, 70);
+            quiet.Configure(new PomodoroSettings(true, 25));
+            quiet.Visibility = Visibility.Collapsed;
+            quietHost.Measure(new Size(960, 680));
+            quietHost.Arrange(new Rect(0, 0, 960, 680));
+            Pump(40);
+            quiet.SetFloatingVisible(true);
+            Pump(60);
+            var quietBody = (StackPanel)quiet.FindName("BodyPanel");
+            var quietCompact = (TextBlock)quiet.FindName("CompactTimeText");
+            var quietTime = (TextBlock)quiet.FindName("TimeText");
+            var quietFeedback = (TextBlock)quiet.FindName("FeedbackText");
+            var quietCycle = (TextBlock)quiet.FindName("CycleHint");
+            var quietProgress = (ProgressBar)quiet.FindName("ProgressBar");
+            var quietBox = (TextBox)quiet.FindName("MinutesBox");
+
+            Assert(!quiet.HasAnimatedProperties && Math.Abs(quiet.Opacity - 1) < .001,
+                "reduced motion should show the card without a fade");
+            Click(quiet, "CollapseButton");
+            Assert(!quietCompact.HasAnimatedProperties && Math.Abs(quietCompact.Opacity - 1) < .001,
+                "reduced motion should collapse without animating");
+            Click(quiet, "CollapseButton");
+            Assert(!quietBody.HasAnimatedProperties && Math.Abs(quietBody.Opacity - 1) < .001,
+                "reduced motion should expand without animating");
+            quietBox.Text = "999";
+            quietBox.RaiseEvent(new RoutedEventArgs(TextBox.LostFocusEvent));
+            Assert(quietFeedback.Visibility == Visibility.Visible && !quietFeedback.HasAnimatedProperties && Math.Abs(quietFeedback.Opacity - 1) < .001,
+                "reduced motion should show feedback instantly");
+            Click(quiet, "StartPauseButton");
+            quiet.AdvanceForTesting(TimeSpan.FromMilliseconds(250));
+            Assert(!quietProgress.HasAnimatedProperties, "reduced motion should snap progress instead of easing");
+            quiet.AdvanceForTesting(TimeSpan.FromMinutes(25) - TimeSpan.FromMilliseconds(250));
+            Assert(quietTime.Text == "05:00" && !quietTime.HasAnimatedProperties && Math.Abs(quietTime.Opacity - 1) < .001,
+                "reduced motion should snap the phase change");
+            Click(quiet, "StartPauseButton");
+            quietBox.Text = "45";
+            quietBox.RaiseEvent(new RoutedEventArgs(TextBox.LostFocusEvent));
+            Assert(quietCycle.Text.Contains("短休 10 分") && !quietCycle.HasAnimatedProperties && Math.Abs(quietCycle.Opacity - 1) < .001,
+                "reduced motion should snap the cycle hint");
+            quiet.Shutdown();
+            shell.Content = null;
+        }
+        finally
+        {
+            Motion.AnimationOverride = false;
+            shell.Content = null;
+            shell.Left = oldLeft;
+            shell.Top = oldTop;
+            shell.Opacity = oldOpacity;
+        }
+    }
+
     private static void PressDragChecks()
     {
         new PomodoroSettings(true, 25).Save();
@@ -431,6 +566,17 @@ internal static class Program
         Pump(20);
     }
 
+    private static bool Observe(Func<bool> predicate, int timeoutMs, int stepMs = 8)
+    {
+        var deadline = Environment.TickCount64 + timeoutMs;
+        while (true)
+        {
+            if (predicate()) return true;
+            if (Environment.TickCount64 >= deadline) return false;
+            Pump(stepMs);
+        }
+    }
+
     private static void SaveShot(FrameworkElement element, string fileName)
     {
         var left = Canvas.GetLeft(element);
@@ -505,5 +651,11 @@ internal static class Program
     private static void Assert(bool condition, string message)
     {
         if (!condition) throw new Exception("Assertion failed: " + message);
+    }
+
+    private static void Near(double actual, double expected, double tolerance, string label)
+    {
+        if (double.IsNaN(actual) || Math.Abs(actual - expected) > tolerance)
+            throw new Exception($"{label}: expected {expected:0.####} ± {tolerance:0.####}, got {actual:0.####}");
     }
 }
