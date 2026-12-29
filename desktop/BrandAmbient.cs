@@ -23,6 +23,9 @@ internal sealed class BrandAmbient
     // ends above ClearTop; glyphs are born between TopMargin and the bottom margin.
     private const double ClearTop = 175, TopMargin = 232, BottomMargin = 60;
     private const double MinTravel = 30, MaxTravel = 240;
+    // Slow drifting decoration does not need 60 compositor frames a second; 20 fps keeps the
+    // motion fluid while cutting the idle repaint cost of the login panel to a third.
+    private const int AmbientFps = 20;
     // The book bobs a few DIPs over a slow cycle: enough to feel alive, never enough to distract.
     internal const double FloatAmplitude = 3.5;
     private const double FloatHalfSeconds = 3;
@@ -76,8 +79,8 @@ internal sealed class BrandAmbient
         foreach (var glyph in glyphs)
         {
             if (glyph.Text.Parent == null) layer.Children.Add(glyph.Text);
-            glyph.Offset.BeginAnimation(TranslateTransform.YProperty, Loop(glyph.Seconds, glyph.Phase, u => -glyph.Travel * u));
-            glyph.Text.BeginAnimation(UIElement.OpacityProperty, Loop(glyph.Seconds, glyph.Phase, u => glyph.Peak * Fade(u)));
+            glyph.Offset.BeginAnimation(TranslateTransform.YProperty, Throttled(Loop(glyph.Seconds, glyph.Phase, u => -glyph.Travel * u)));
+            glyph.Text.BeginAnimation(UIElement.OpacityProperty, Throttled(Loop(glyph.Seconds, glyph.Phase, u => glyph.Peak * Fade(u))));
         }
         for (var i = 0; i < stars.Length; i++) Breathe(stars[i], .34, 1.5 + i * .45, i * .37);
         for (var i = 0; i < rings.Length; i++) Breathe(rings[i], .4, 3.4 + i * 1.1, i * .5);
@@ -97,7 +100,7 @@ internal sealed class BrandAmbient
             floater.RenderTransform = offset;
         }
         floatOffset = offset;
-        offset.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation
+        offset.BeginAnimation(TranslateTransform.YProperty, Throttled(new DoubleAnimation
         {
             From = 0,
             To = -FloatAmplitude,
@@ -105,7 +108,7 @@ internal sealed class BrandAmbient
             AutoReverse = true,
             RepeatBehavior = RepeatBehavior.Forever,
             EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut },
-        });
+        }));
     }
 
     /// <summary>Detach every clock and remove the decoration; the panel returns to its static design.</summary>
@@ -226,7 +229,7 @@ internal sealed class BrandAmbient
     /// </summary>
     private static void Breathe(FrameworkElement element, double low, double halfSeconds, double phase)
     {
-        element.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation
+        element.BeginAnimation(UIElement.OpacityProperty, Throttled(new DoubleAnimation
         {
             From = 1,
             To = low,
@@ -235,7 +238,13 @@ internal sealed class BrandAmbient
             AutoReverse = true,
             RepeatBehavior = RepeatBehavior.Forever,
             EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut },
-        });
+        }));
+    }
+
+    private static T Throttled<T>(T animation) where T : Timeline
+    {
+        Timeline.SetDesiredFrameRate(animation, AmbientFps);
+        return animation;
     }
 
     private static void Settle(FrameworkElement element)

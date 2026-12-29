@@ -34,22 +34,33 @@ internal sealed class SidebarDotMatrix : FrameworkElement
     private const double MinLevel = .58, Ease = .25, RerollChance = .07;
 
     private readonly Brush[] brushes = new Brush[Levels];
+    // The moving picture dots sit on top of the tiled background dot, so their brushes carry the
+    // alpha needed to composite over it and land on the same colour as one single ellipse did.
+    private readonly Brush[] pictureBrushes = new Brush[Levels];
     private readonly Random random = new(Seed);
     private float[] picture = Array.Empty<float>();
     private float[] value = Array.Empty<float>();
     private float[] target = Array.Empty<float>();
+    private int[] animatedDots = Array.Empty<int>();
     private int columns, rows;
     private double gridOriginX, gridOriginY;
     private DispatcherTimer? timer;
+    private DrawingBrush? backgroundTile;
+    private double backgroundTileX, backgroundTileY;
 
     public SidebarDotMatrix()
     {
+        var alphas = new double[Levels];
         for (var i = 0; i < Levels; i++)
         {
-            var alpha = OffAlpha + (OnAlpha - OffAlpha) * i / (Levels - 1);
-            var brush = new SolidColorBrush(Color.FromArgb((byte)Math.Round(alpha * 255), 0x96, 0xE6, 0xCC));
+            alphas[i] = Math.Round((OffAlpha + (OnAlpha - OffAlpha) * i / (Levels - 1)) * 255d) / 255d;
+            var brush = new SolidColorBrush(Color.FromArgb((byte)Math.Round(alphas[i] * 255), 0x96, 0xE6, 0xCC));
             brush.Freeze();
             brushes[i] = brush;
+            var over = i == 0 ? 0 : Math.Clamp((alphas[i] - alphas[0]) / (1 - alphas[0]), 0, 1);
+            var layer = new SolidColorBrush(Color.FromArgb((byte)Math.Round(over * 255), 0x96, 0xE6, 0xCC));
+            layer.Freeze();
+            pictureBrushes[i] = layer;
         }
         Build();
         Loaded += (_, _) =>
@@ -106,6 +117,8 @@ internal sealed class SidebarDotMatrix : FrameworkElement
 
     private void OnTick(object? sender, EventArgs e)
     {
+        // A minimized window cannot show the shimmer; skip the model step and the repaint request.
+        if (!IsVisible || Window.GetWindow(this) is { WindowState: WindowState.Minimized }) return;
         // A few dots pick a new resting brightness each tick and every dot eases toward its own,
         // so the shimmer is irregular but never harsh: no dot jumps, and none goes dark.
         for (var i = 0; i < value.Length; i++)
@@ -163,6 +176,11 @@ internal sealed class SidebarDotMatrix : FrameworkElement
             var shaped = t * t * (3 - 2 * t);
             picture[dot] = (float)Math.Clamp((.35 + .65 * shaped) * (.55 + .45 * Math.Min(1, coverage * 1.5)), 0, 1);
         }
+        // Only the book's own dots are repainted every tick; the rest are one tiled background.
+        var animated = new List<int>();
+        for (var i = 0; i < picture.Length; i++)
+            if (picture[i] > 0) animated.Add(i);
+        animatedDots = animated.ToArray();
     }
 
     /// <summary>The brand book, drawn at <see cref="Scale"/> into a bitmap.</summary>
@@ -208,6 +226,44 @@ internal sealed class SidebarDotMatrix : FrameworkElement
         return (-offset.Y, rail.ActualHeight - offset.Y);
     }
 
+    /// <summary>
+    /// One faint dot tiled across the rail: the whole static grid becomes a single brush fill
+    /// instead of thousands of ellipse draws per frame. Tiles share the picture's grid phase.
+    /// </summary>
+    private DrawingBrush BackgroundTile(double offsetX, double offsetY, double railTop)
+    {
+        var phaseX = PositiveModulo(offsetX, Pitch);
+        var phaseY = PositiveModulo(offsetY, Pitch);
+        var viewportX = phaseX + Math.Floor(-phaseX / Pitch) * Pitch;
+        var viewportY = phaseY + Math.Floor((railTop - phaseY) / Pitch) * Pitch;
+        if (backgroundTile != null && Math.Abs(viewportX - backgroundTileX) < 0.001 && Math.Abs(viewportY - backgroundTileY) < 0.001)
+            return backgroundTile;
+        var dot = new GeometryDrawing(brushes[0], null, new EllipseGeometry(new Point(Pitch / 2, Pitch / 2), Radius, Radius));
+        var group = new DrawingGroup();
+        group.Children.Add(dot);
+        group.Freeze();
+        var tile = new DrawingBrush(group)
+        {
+            TileMode = TileMode.Tile,
+            ViewboxUnits = BrushMappingMode.Absolute,
+            Viewbox = new Rect(0, 0, Pitch, Pitch),
+            ViewportUnits = BrushMappingMode.Absolute,
+            Viewport = new Rect(viewportX, viewportY, Pitch, Pitch),
+            Stretch = Stretch.Fill,
+        };
+        tile.Freeze();
+        backgroundTile = tile;
+        backgroundTileX = viewportX;
+        backgroundTileY = viewportY;
+        return tile;
+    }
+
+    private static double PositiveModulo(double value, double period)
+    {
+        var rest = value % period;
+        return rest < 0 ? rest + period : rest;
+    }
+
     protected override void OnRender(DrawingContext context)
     {
         if (picture.Length == 0) return;
@@ -216,26 +272,21 @@ internal sealed class SidebarDotMatrix : FrameworkElement
         var offsetX = ActualWidth - SpineInset - BookCenterX * Scale + gridOriginX;
         var offsetY = (ActualHeight - (ArtBottom - ArtTop) * Scale) / 2 - ArtTop * Scale + gridOriginY;
         var (railTop, railBottom) = RailBounds();
-        // One grid covers the whole rail; the picture is simply the part of it that has artwork.
-        var firstColumn = (int)Math.Floor(-offsetX / Pitch) - 1;
-        var lastColumn = (int)Math.Ceiling((ActualWidth - offsetX) / Pitch) + 1;
-        var firstRow = (int)Math.Floor((railTop - offsetY) / Pitch) - 1;
-        var lastRow = (int)Math.Ceiling((railBottom - offsetY) / Pitch) + 1;
-        for (var row = firstRow; row <= lastRow; row++)
-        for (var column = firstColumn; column <= lastColumn; column++)
+        var railHeight = railBottom - railTop;
+        if (railHeight > 0)
+            context.DrawRectangle(BackgroundTile(offsetX, offsetY, railTop), null,
+                new Rect(0, railTop, ActualWidth, railHeight));
+        // Only the book's own dots move; every other dot of the rail is part of the tiled background.
+        foreach (var index in animatedDots)
         {
+            var column = index % columns;
+            var row = index / columns;
             var x = offsetX + (column + .5) * Pitch;
             var y = offsetY + (row + .5) * Pitch;
             if (x < -Radius || x > ActualWidth + Radius || y < railTop - Radius || y > railBottom + Radius) continue;
-            // Only the book's own dots move; every other dot of the rail is drawn at rest.
-            var level = 0f;
-            if (column >= 0 && column < columns && row >= 0 && row < rows)
-            {
-                var index = row * columns + column;
-                if (picture[index] > 0) level = picture[index] * value[index];
-            }
-            var brush = brushes[(int)Math.Round(Math.Clamp(level, 0, 1) * (Levels - 1))];
-            context.DrawEllipse(brush, null, new Point(x, y), Radius, Radius);
+            var level = (int)Math.Round(Math.Clamp(picture[index] * value[index], 0, 1) * (Levels - 1));
+            if (level == 0) continue;
+            context.DrawEllipse(pictureBrushes[level], null, new Point(x, y), Radius, Radius);
         }
     }
 }

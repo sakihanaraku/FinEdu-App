@@ -349,6 +349,8 @@ public partial class MainWindow : Window
     // The welcome illustration drifts a couple of DIPs and returns to rest, never touching layout.
     internal const double WelcomeBookFloatAmplitude = 2.5;
     internal const int WelcomeBookFloatHalfMs = 2800;
+    // A slow 2.5 DIP bob over 2.8 s stays fluid at 20 fps and does not pin the compositor at 60.
+    private const int WelcomeBookFloatFps = 20;
     private bool welcomeBookFloating;
     private int scrollRequest;
     private bool followConversation = true;
@@ -385,7 +387,7 @@ public partial class MainWindow : Window
         Motion.AnimationSettingChanged += OnMotionSettingChanged;
         Activated += (_, _) => RefreshWaitingAnimations();
         Deactivated += (_, _) => RefreshWaitingAnimations();
-        StateChanged += (_, _) => RefreshWaitingAnimations();
+        StateChanged += (_, _) => { RefreshWaitingAnimations(); SyncWelcomeBookFloat(); };
         suggestionSettings = SuggestionSettings.Load();
         Prompt.AddHandler(TextCompositionManager.PreviewTextInputStartEvent,
             new TextCompositionEventHandler(SuggestionCompositionStarted), true);
@@ -3109,7 +3111,8 @@ public partial class MainWindow : Window
     private void SyncWelcomeBookFloat()
     {
         if (WelcomeBook.RenderTransform is not TranslateTransform { IsFrozen: false } offset) return;
-        var running = Motion.Enabled && WelcomeBook.IsLoaded && WelcomeBook.IsVisible;
+        var running = Motion.Enabled && WelcomeBook.IsLoaded && WelcomeBook.IsVisible &&
+            Window.GetWindow(this) is not { WindowState: WindowState.Minimized };
         if (running == welcomeBookFloating) return;
         welcomeBookFloating = running;
         if (!running)
@@ -3118,7 +3121,7 @@ public partial class MainWindow : Window
             offset.Y = 0;
             return;
         }
-        offset.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation
+        var floatAnimation = new DoubleAnimation
         {
             From = 0,
             To = -WelcomeBookFloatAmplitude,
@@ -3126,7 +3129,9 @@ public partial class MainWindow : Window
             AutoReverse = true,
             RepeatBehavior = RepeatBehavior.Forever,
             EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut },
-        });
+        };
+        Timeline.SetDesiredFrameRate(floatAnimation, WelcomeBookFloatFps);
+        offset.BeginAnimation(TranslateTransform.YProperty, floatAnimation);
     }
 
     private void RefreshWaitingAnimations()
