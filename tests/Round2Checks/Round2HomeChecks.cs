@@ -59,13 +59,48 @@ internal static partial class Program
             Assert(server.R2Log.Contains("GET /round2/bookmarks/overview?limit=4") && server.R2Log.Contains("GET /round2/bookmarks/guidance"),
                 "the welcome area reads the merged recent list and guidance from the bookmark service");
             Assert(main.Round2RecentPanel.Visibility == Visibility.Visible, "the 近期 panel is visible in the original welcome area");
-            Assert(main.Round2GuidancePanel.Visibility == Visibility.Visible, "the first-run guidance is visible in the welcome area");
             var recentText = VisualText(main.Round2RecentPanel);
             Assert(recentText.Contains("最近一次数学会话") && recentText.Contains("数学"), $"recent conversations are listed with their subject: {recentText}");
             Assert(recentText.Contains("最近会话") && recentText.Contains("今日学习"), "the list explains what is and is not included");
             var guideText = VisualText(main.Round2GuidancePanel);
             Assert(guideText.Contains("划选文字") && guideText.Contains("书签"), $"guidance hints are listed: {guideText}");
+            void AssertGuidancePlacement()
+            {
+                var tips = main.Round2GuidancePanel;
+                var origin = tips.TranslatePoint(new Point(), main.TaskArea);
+                var examples = main.HomeExamples.TranslatePoint(new Point(main.HomeExamples.ActualWidth, 0), main.TaskArea);
+                var composer = main.Composer.TranslatePoint(new Point(main.Composer.ActualWidth, main.Composer.ActualHeight), main.TaskArea);
+                Assert(tips.IsVisible && tips.ActualWidth > 0 &&
+                    origin.X > examples.X && Math.Abs(origin.Y - examples.Y) < 1 &&
+                    origin.Y > composer.Y && origin.X + tips.ActualWidth <= composer.X + 1,
+                    "guidance is below the composer, aligned beside the examples and inside the composer width");
+            }
+            AssertGuidancePlacement();
             Stage10Shot(main, "01-welcome-home.png");
+
+            var fullHeight = main.Height;
+            var fullWidth = main.Width;
+            main.Height = main.MinHeight;
+            main.Width = main.MinWidth;
+            Pump(200);
+            AssertGuidancePlacement();
+            var welcomeScroll = main.Empty;
+            Assert(welcomeScroll.ViewportHeight > 0 && welcomeScroll.ScrollableHeight > 0,
+                "on a short window the welcome content scrolls instead of clipping");
+            var headerTop = main.ChatWelcome.TranslatePoint(new Point(), welcomeScroll).Y;
+            Assert(welcomeScroll.VerticalOffset == 0 && headerTop >= -0.5 && headerTop < welcomeScroll.ViewportHeight,
+                $"the initial viewport starts at the welcome header (header y={headerTop}, offset={welcomeScroll.VerticalOffset})");
+            var composerTop = main.Composer.TranslatePoint(new Point(), main.TaskArea).Y;
+            welcomeScroll.ScrollToBottom();
+            Pump(150);
+            Assert(welcomeScroll.VerticalOffset > 0 && welcomeScroll.VerticalOffset == welcomeScroll.ScrollableHeight,
+                "recent items remain reachable at the bottom of the welcome viewport");
+            Assert(main.Composer.TranslatePoint(new Point(), main.TaskArea).Y == composerTop,
+                "scrolling the welcome content does not move the composer");
+            welcomeScroll.ScrollToTop();
+            main.Height = fullHeight;
+            main.Width = fullWidth;
+            Pump(200);
 
             // 2) 逐条关闭：写服务端、立即消失、其它提示保留；回到欢迎区不再重复。
             ClickId(main.Round2GuidancePanel, "Round2GuidanceDismiss_chat.selection");
@@ -92,6 +127,7 @@ internal static partial class Program
             server.Complete(job.Id);
             WaitForAssistantAnswer(main, "先看第 3 题");
             Pump(350);
+            Assert(!main.Round2GuidancePanel.IsVisible, "guidance does not appear in an active conversation");
             var answer = LatestNormalAnswer(main);
             Assert(answer != null, "an assistant answer is rendered in the conversation");
             var bookmarkButton = AllVisual<Button>(main).FirstOrDefault(b =>

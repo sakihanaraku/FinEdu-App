@@ -1607,7 +1607,9 @@
                             Style="{StaticResource GhostCompact}"
                             Margin="0,0,0,6" Click="JumpToLatestClick" Visibility="Collapsed"
                             Content="↓  回到最新"/>
-                    <StackPanel Grid.Row="3" x:Name="Empty" VerticalAlignment="Center" HorizontalAlignment="Center">
+                    <ScrollViewer Grid.Row="3" x:Name="Empty" VerticalAlignment="Center"
+                                  VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                    <StackPanel HorizontalAlignment="Center">
                         <TextBlock x:Name="TaskEmptyIcon" Text="&#xE8F1;" Foreground="#468A82" FontFamily="Segoe MDL2 Assets" FontSize="32" HorizontalAlignment="Center"/>
                         <StackPanel x:Name="ChatWelcome">
                             <Canvas x:Name="WelcomeBook" HorizontalAlignment="Center" Width="64" Height="58" IsHitTestVisible="False">
@@ -1635,9 +1637,7 @@
                                        HorizontalAlignment="Center" TextWrapping="Wrap" TextAlignment="Center" Foreground="{StaticResource Muted}" FontSize="12" Margin="0,8,0,0"/>
                         </StackPanel>
                         <TextBlock x:Name="EmptyText" Text="输入问题，或从示例开始" HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" MaxWidth="620" FontSize="13.5" Foreground="{StaticResource Muted}" Margin="0,10,0,0"/>
-                        <!-- 4A 欢迎区：首次使用引导（可逐条关闭，不重复出现）与近期（永久书签 + 最近会话，服务端合并去重）。 -->
-                        <StackPanel x:Name="Round2GuidancePanel" Visibility="Collapsed" Margin="0,12,0,0" Width="560" HorizontalAlignment="Center"
-                                    AutomationProperties.AutomationId="Round2GuidancePanel"/>
+                        <!-- 4A 欢迎区：近期（永久书签 + 最近会话，服务端合并去重）。 -->
                         <StackPanel x:Name="Round2RecentPanel" Visibility="Collapsed" Margin="0,12,0,0" Width="560" HorizontalAlignment="Center"
                                     AutomationProperties.AutomationId="Round2RecentPanel">
                             <DockPanel Margin="2,0,2,6">
@@ -1684,8 +1684,7 @@
                                 <TextBlock Text="全部永久书签" FontWeight="SemiBold" FontSize="12.5" Foreground="#1F6F63" Margin="2,0,0,5"/>
                                 <TextBlock x:Name="Round2AllBookmarksEmpty" Visibility="Collapsed" Text="还没有永久书签。可在会话回答下点「书签」保存位置。"
                                            Foreground="{StaticResource Muted}" FontSize="11.5" TextWrapping="Wrap" Margin="2,2,0,6"/>
-                                <ScrollViewer MaxHeight="300" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-                                    <ItemsControl x:Name="Round2AllBookmarksList" Focusable="False" AutomationProperties.AutomationId="Round2AllBookmarksList">
+                                <ItemsControl x:Name="Round2AllBookmarksList" Focusable="False" AutomationProperties.AutomationId="Round2AllBookmarksList">
                                         <ItemsControl.ItemTemplate>
                                             <DataTemplate>
                                                 <Border x:Name="Round2AllCard" Background="#F7FAFA" BorderBrush="#9CCFC3" BorderThickness="1" CornerRadius="8" Padding="10,7" Margin="0,0,0,6">
@@ -1710,11 +1709,11 @@
                                                 </DataTemplate.Triggers>
                                             </DataTemplate>
                                         </ItemsControl.ItemTemplate>
-                                    </ItemsControl>
-                                </ScrollViewer>
+                                </ItemsControl>
                             </StackPanel>
                         </StackPanel>
                     </StackPanel>
+                    </ScrollViewer>
                     <Border Grid.Row="4" x:Name="DeliveryPanel" Visibility="Collapsed" Margin="0,12,0,0"
                             AutomationProperties.AutomationId="DeliveryPanel">
                         <StackPanel>
@@ -1867,31 +1866,38 @@
                                TextTrimming="CharacterEllipsis" Margin="10,0,8,0"
                                AutomationProperties.AutomationId="HomeContextStatus"/>
                 </DockPanel>
-                <StackPanel Margin="0,8,0,0" HorizontalAlignment="Left" Width="560" MaxWidth="780">
-                    <TextBlock Text="可以试试" FontSize="11.5" Foreground="{StaticResource Muted}" Margin="10,0,0,4"/>
-
-        <StackPanel x:Name="ChatExamples" Orientation="Vertical" HorizontalAlignment="Stretch" Margin="0" Visibility="Collapsed">
+                <Grid Margin="0,8,8,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="36*"/>
+                        <ColumnDefinition Width="64*"/>
+                    </Grid.ColumnDefinitions>
+                    <StackPanel x:Name="HomeExamples" Margin="0,0,12,0">
+                        <TextBlock Text="可以试试" FontSize="11.5" Foreground="{StaticResource Muted}" Margin="10,0,0,4"/>
+                        <StackPanel x:Name="ChatExamples" Visibility="Collapsed">
                             <Button x:Name="TutorExample1" Content="如何导入一次函数？" Click="UseExample" Style="{StaticResource HomeSuggestion}" AutomationProperties.AutomationId="TutorExample1"/>
                             <Button x:Name="TutorExample2" Content="怎样讲清浮力的方向？" Click="UseChatExample" Style="{StaticResource HomeSuggestion}" AutomationProperties.AutomationId="TutorExample2"/>
                             <Button x:Name="TutorExample3" Content="怎样设计小组讨论？" Click="UseChatExample" Style="{StaticResource HomeSuggestion}" AutomationProperties.AutomationId="TutorExample3"/>
                         </StackPanel>
-        <StackPanel x:Name="CoachExamples" Margin="0" Visibility="Collapsed">
-            <Button x:Name="CoachQuestion" Click="UseExample" Content="单利和复利有什么区别？" Style="{StaticResource HomeSuggestion}"/>
-            <Button Click="UseCoachExample" Content="帮我做一次目标诊断" Style="{StaticResource HomeSuggestion}" Tag="【目标诊断】我的目标是提高初二数学成绩；每周可学 5 小时；目前函数和几何比较薄弱，请先出 5 道诊断题。"/>
-            <Button Click="UseCoachExample" Content="生成本周学习计划" Style="{StaticResource HomeSuggestion}" Tag="【周计划】根据我的画像，生成本周学习计划草案。"/>
-            <Button Click="UseCoachExample" Content="批改我的作答" Style="{StaticResource HomeSuggestion}" Tag="【批改归档】我的作答："/>
-            <WrapPanel Margin="8,4,0,0">
-                <Button Click="UseCoachExample" Content="今日学习卡" Style="{StaticResource SecondaryCompact}" FontSize="11.5" Margin="0,0,6,4" Tag="【每日学习】给我今天的 3 项学习任务。"/>
-                <Button Click="UseCoachExample" Content="主动回忆" Style="{StaticResource SecondaryCompact}" FontSize="11.5" Margin="0,0,6,4" Tag="【主动回忆】从本周知识点和到期错题出 5 道题，先不给答案。"/>
-                <Button Click="UseCoachExample" Content="周复盘" Style="{StaticResource SecondaryCompact}" FontSize="11.5" Margin="0,0,6,4" Tag="【周复盘】汇总本周进度与错题，生成学习周报。"/>
-            </WrapPanel>
-        </StackPanel>
-        <StackPanel x:Name="OtherExamples" Margin="0" Visibility="Collapsed">
-            <Button x:Name="OtherExample1" Click="HomeSuggestionClick" Style="{StaticResource HomeSuggestion}" Content=""/>
-            <Button x:Name="OtherExample2" Click="HomeSuggestionClick" Style="{StaticResource HomeSuggestion}" Content=""/>
-            <Button x:Name="OtherExample3" Click="HomeSuggestionClick" Style="{StaticResource HomeSuggestion}" Content=""/>
-        </StackPanel>
-                </StackPanel>
+                        <StackPanel x:Name="CoachExamples" Visibility="Collapsed">
+                            <Button x:Name="CoachQuestion" Click="UseExample" Content="单利和复利有什么区别？" Style="{StaticResource HomeSuggestion}"/>
+                            <Button Click="UseCoachExample" Content="帮我做一次目标诊断" Style="{StaticResource HomeSuggestion}" Tag="【目标诊断】我的目标是提高初二数学成绩；每周可学 5 小时；目前函数和几何比较薄弱，请先出 5 道诊断题。"/>
+                            <Button Click="UseCoachExample" Content="生成本周学习计划" Style="{StaticResource HomeSuggestion}" Tag="【周计划】根据我的画像，生成本周学习计划草案。"/>
+                            <Button Click="UseCoachExample" Content="批改我的作答" Style="{StaticResource HomeSuggestion}" Tag="【批改归档】我的作答："/>
+                            <WrapPanel Margin="8,4,0,0">
+                                <Button Click="UseCoachExample" Content="今日学习卡" Style="{StaticResource SecondaryCompact}" FontSize="11.5" Margin="0,0,6,4" Tag="【每日学习】给我今天的 3 项学习任务。"/>
+                                <Button Click="UseCoachExample" Content="主动回忆" Style="{StaticResource SecondaryCompact}" FontSize="11.5" Margin="0,0,6,4" Tag="【主动回忆】从本周知识点和到期错题出 5 道题，先不给答案。"/>
+                                <Button Click="UseCoachExample" Content="周复盘" Style="{StaticResource SecondaryCompact}" FontSize="11.5" Margin="0,0,6,4" Tag="【周复盘】汇总本周进度与错题，生成学习周报。"/>
+                            </WrapPanel>
+                        </StackPanel>
+                        <StackPanel x:Name="OtherExamples" Visibility="Collapsed">
+                            <Button x:Name="OtherExample1" Click="HomeSuggestionClick" Style="{StaticResource HomeSuggestion}" Content=""/>
+                            <Button x:Name="OtherExample2" Click="HomeSuggestionClick" Style="{StaticResource HomeSuggestion}" Content=""/>
+                            <Button x:Name="OtherExample3" Click="HomeSuggestionClick" Style="{StaticResource HomeSuggestion}" Content=""/>
+                        </StackPanel>
+                    </StackPanel>
+                    <StackPanel x:Name="Round2GuidancePanel" Grid.Column="1" VerticalAlignment="Top" Visibility="Collapsed"
+                                AutomationProperties.AutomationId="Round2GuidancePanel"/>
+                </Grid>
             </StackPanel>
 
             <!-- Workspace picker popup -->
